@@ -308,20 +308,20 @@
       }
     },
     "operations.troubleshooting": {
-      "digest": "102d565093f2763a83c074adcb331847c47247aed6b2aedba820a1748c843cd5",
-      "reviewedAt": "2026-11-17T19:24:16.125Z",
+      "digest": "a0bf4ac46a29b393d1afb050a8b87305142f259ae09f255210631cc0337ab6dc",
+      "reviewedAt": "2026-11-20T23:18:51.317Z",
       "components": {
         "text": {
-          "digest": "e20982a1b92997cebc27f1f3a35b95394db455f569905f136e9c65f8d81b94db",
-          "reviewedAt": "2026-11-17T19:24:16.125Z"
+          "digest": "b227311d7a1152aa42aeda1a050b62a188589ba1fcc134d8560a1fdbf127528a",
+          "reviewedAt": "2026-11-20T23:18:51.317Z"
         },
         "screenshots": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-17T19:24:16.125Z"
+          "reviewedAt": "2026-11-20T23:18:51.317Z"
         },
         "icons": {
           "digest": "ae932c322c289595d8bdcd210d6aa29ef9b8f72cab9da767a637df9ecc25dd09",
-          "reviewedAt": "2026-11-17T19:24:16.125Z"
+          "reviewedAt": "2026-11-20T23:18:51.317Z"
         }
       }
     },

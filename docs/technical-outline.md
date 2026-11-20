@@ -1300,12 +1300,12 @@ Map-backed fMP4 playlists can use extensionless initialization and media URLs. T
 Caption segments can have a UTF-8 byte-order mark or contain only the WebVTT header.
 RTSP live Programs accept `rtsp://` and `rtsps://` URLs. The native input client trusts peers
 selected by an administrator and uses FFmpeg and FFprobe for RTSPS certificate handling. Moirai
-resolves source addresses when the worker reaches an airing. Diagnostics retain the address and
-mask embedded credentials and signed playback capabilities. If DNS returns multiple admitted
-addresses, playback and recovery pin a peer that accepts a TCP connection to the configured port
-or the protocol default (554 for RTSP and 322 for RTSPS). When an active live input fails, Moirai
-checks for video with bounded retries while viewer demand and the airing remain current, then
-restarts the worker after the feed returns.
+resolves source addresses when the worker reaches an airing. Diagnostics retain the scheme, host,
+and path and mask RTSP user info, query strings, and signed playback capabilities. If DNS returns
+multiple admitted addresses, playback and recovery pin a peer that accepts a TCP connection to the
+configured port or the protocol default (554 for RTSP and 322 for RTSPS). When an active live input
+fails, Moirai checks for video with bounded retries while viewer demand and the airing remain
+current, then restarts the worker after the feed returns.
 The worker retains the fallback warnings used for recovery when a custom log filter is set.
 A failure detected before airtime is held until the scheduled start. An idle worker retains the
 failure until a viewer arrives or the airing ends. An unavailable RTSP source resolves to a

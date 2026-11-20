@@ -13,7 +13,7 @@ Open the dashboard and inspect the playback status. Confirm the channel worker i
 
 ## Diagnose black or silent playback
 
-Check Logs for the failed item and its scheduled time. For temporary on-screen diagnostics, set `MOIRAI_DEBUG=true` in the server environment and restart Moirai. When the playback engine cannot select or play an item, its fallback can show the reason to viewers, including file paths and FFmpeg error details. Set `MOIRAI_DEBUG=false` and restart to turn these cards off. This setting is off by default and is independent of `MOIRAI_LOG_LEVEL`.
+Check Logs for the failed item and its scheduled time. For temporary on-screen diagnostics, set `MOIRAI_DEBUG=true` in the server environment and restart Moirai. When the playback engine cannot select or play an item, its fallback can show the reason to viewers, including file paths and FFmpeg error details. Moirai masks RTSP usernames, passwords, and query strings on these cards. Set `MOIRAI_DEBUG=false` and restart to turn these cards off. This setting is off by default and is independent of `MOIRAI_LOG_LEVEL`.
 
 Debug cards do not replace your configured fallback video for schedule gaps. They appear only when the engine itself substitutes fallback after a selection or playback failure, or an uncovered interval.
 

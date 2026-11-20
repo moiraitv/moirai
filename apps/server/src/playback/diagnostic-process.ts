@@ -3,13 +3,15 @@ import path from 'node:path';
 
 /** Remove credentials and local playback capabilities without hiding ordinary source addresses. */
 export function redactPlaybackDiagnostic(message: string, truncated = false): string {
-	// Match the whole URL so a nested address or route in a camera's query is left alone.
+	// Match the whole URL so nested addresses are handled as part of the source URL.
 	return message.replace(/(?:(?<=\\n)|\b)(?:https?|rtsps?):\/\/[^\s"\\<>]+|(?:(?<=\\n)|(?<![^\s"'(]))\/api\/v1\/internal\/[^\s"\\<>]+/giu, (address, offset: number) => {
 		if (/^rtsps?:\/\//iu.test(address)) {
 			if (truncated && offset + address.length === message.length) {
 				address = address.replace(/^(rtsps?:\/\/)[^/?#@]*$/iu, '$1[redacted]');
 			}
-			return address.replace(/^(rtsps?:\/\/)[^/?#]*@/iu, '$1[redacted]@');
+			return address
+				.replace(/^(rtsps?:\/\/)[^/?#]*@/iu, '$1[redacted]@')
+				.replace(/\?.*$/u, '?[redacted]');
 		}
 
 		const route = address.replace(/^http:\/\/127\.0\.0\.1:\d+(?=\/)/u, '');

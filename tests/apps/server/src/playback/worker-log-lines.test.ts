@@ -44,7 +44,7 @@ describe('playback worker diagnostics', () => {
 		expect(messages).toEqual(['Film 🎬 /api/v1/internal/external-media/resolve?program=fixture&sig=[Redacted]']);
 	});
 
-	it('keeps RTSP source addresses while redacting user info and HLS resource capabilities', () => {
+	it('keeps RTSP hosts and paths while redacting user info, query strings, and HLS resource capabilities', () => {
 		const messages: string[] = [];
 		const lines = new WorkerLogLines(message => messages.push(message));
 		lines.write(Buffer.from('An RTSP input rtsp://fixture:synthetic@camera.example/'));
@@ -54,7 +54,7 @@ describe('playback worker diagnostics', () => {
 		lines.finish();
 		expect(messages).toEqual([
 			'An RTSP input rtsp://[redacted]@camera.example/private-source failed',
-			'rtsp://camera.example/api/v1/internal/external-media/resource/stream?sig=harbor&label=me@home',
+			'rtsp://camera.example/api/v1/internal/external-media/resource/stream?[redacted]',
 			'http://127.0.0.1:32100/api/v1/internal/external-media/resource/[redacted]',
 		]);
 	});
@@ -71,7 +71,7 @@ describe('playback worker diagnostics', () => {
 		lines.write(encoded.subarray(0, split));
 		lines.write(encoded.subarray(split));
 		expect(messages.map(message => JSON.parse(message))).toEqual([
-			{ ...event, message: `optimized pipeline: -i ${quote}${scheme}://[redacted]@camera.example/live?sig=harbor&label=fixture's-stream${quote}` },
+			{ ...event, message: `optimized pipeline: -i ${quote}${scheme}://[redacted]@camera.example/live?[redacted]${quote}` },
 		]);
 	});
 
@@ -103,16 +103,16 @@ describe('playback worker diagnostics', () => {
 		try {
 			engine.logChildOutput.call(owner, session);
 			child.stdout.emit('data', Buffer.from('Input http://127.0.0.1:32100/api/v1/internal/media?si'));
-			child.stderr.emit('data', Buffer.from('Failure http://127.0.0.1:32100/api/v1/internal/media?sig=synthetic-stderr'));
+			child.stderr.emit('data', Buffer.from('Failure http://127.0.0.1:32100/api/v1/internal/media?sig=synthetic-stderr rtsps://camera.example/live?token=synthetic-query'));
 			child.stdout.emit('data', Buffer.from('g=synthetic-stdout\n'));
 			child.stderr.emit('end');
 			child.stdout.emit('end');
 			await logs.close();
 			const stored = await logs.page({ limit: 20 });
 			expect(stored.entries).toHaveLength(2);
-			expect(JSON.stringify(stored)).not.toMatch(/synthetic-(stdout|stderr)/);
+			expect(JSON.stringify(stored)).not.toMatch(/synthetic-(stdout|stderr|query)/);
 			expect(stored.entries.every((entry) => entry.message.includes('sig=[Redacted]'))).toBe(true);
-			expect(diagnostics).toEqual(['Failure http://127.0.0.1:32100/api/v1/internal/media?sig=[Redacted]\n']);
+			expect(diagnostics).toEqual(['Failure http://127.0.0.1:32100/api/v1/internal/media?sig=[Redacted] rtsps://camera.example/live?[redacted]\n']);
 		}
 		finally {
 			await logs.close();

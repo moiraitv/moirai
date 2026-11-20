@@ -16,10 +16,11 @@ it.skipIf(!supportsDiagnosticLaunchers)('retains reports for ordinary inputs and
 		const binaries = { ffmpegPath: process.execPath, ffprobePath: process.execPath };
 		const { ffmpegPath, ffprobePath } = await createDiagnosticLaunchers(binaries, root, output, true);
 		const fallback = path.join(output, 'fallback.ass');
-		const address = 'rtsp://camera.example/api/v1/internal/external-media/resource/stream?sig=harbor&name=front';
+		const address = 'rtsp://camera.example/live';
+		const queryUrl = 'rtsps://camera.example/harbor?token=synthetic-camera-token&name=front';
 		const protectedUrl = 'rtsp://fixture:synthetic@camera.example/live?name=front';
 		const signedUrl = 'http://127.0.0.1:32100/api/v1/internal/external-media/index.m3u8?sig=synthetic-capability';
-		await writeFile(fallback, `Dialogue: ${protectedUrl}\\N${signedUrl}\n`);
+		await writeFile(fallback, `Dialogue: ${protectedUrl}\\N${queryUrl}\\N${signedUrl}\n`);
 		const report = 'file=report.log';
 		const env = { ...process.env, FFREPORT: report };
 		const script = 'process.stdout.write(JSON.stringify([process.env.FFREPORT ?? null, process.argv[1]]))';
@@ -29,13 +30,14 @@ it.skipIf(!supportsDiagnosticLaunchers)('retains reports for ordinary inputs and
 		};
 		expect(await probe(ffmpegPath!, address)).toEqual([report, address]);
 		expect(await readFile(fallback, 'utf8')).toContain(protectedUrl);
+		expect(await probe(ffmpegPath!, queryUrl)).toEqual([null, queryUrl]);
 		expect(await probe(ffprobePath!, protectedUrl)).toEqual([null, protectedUrl]);
 		expect(await probe(ffmpegPath!, signedUrl)).toEqual([null, signedUrl]);
 
 		const card = `subtitles=${fallback}`;
 		expect(await probe(ffmpegPath!, card)).toEqual([report, card]);
 		expect(await readFile(fallback, 'utf8')).toBe(
-			'Dialogue: rtsp://[redacted]@camera.example/live?name=front\\Nhttp://127.0.0.1:32100/api/v1/internal/external-media/index.m3u8?sig=[Redacted]\n',
+			'Dialogue: rtsp://[redacted]@camera.example/live?[redacted]\\Nrtsps://camera.example/harbor?[redacted]\\Nhttp://127.0.0.1:32100/api/v1/internal/external-media/index.m3u8?sig=[Redacted]\n',
 		);
 	}
 	finally {
