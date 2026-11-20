@@ -375,6 +375,26 @@ export const themeProgramConfigSchema = similarityProgramConfigSchema.omit({ sou
 /** Settings accepted by semantic previews and immutable recommendation decisions. */
 export const semanticProgramConfigSchema = z.discriminatedUnion('type', [similarityProgramConfigSchema, themeProgramConfigSchema]);
 
+/** Network input formats that can be scheduled as primary programming. */
+export const externalMediaSourceTypeSchema = z.enum(['http-file', 'rtsp-live', 'hls-live']);
+/** Format and timing semantics of a scheduled external source. */
+export type ExternalMediaSourceType = z.infer<typeof externalMediaSourceTypeSchema>;
+/** Bound submitted source addresses without including them in validation messages. */
+export const externalMediaUrlSchema = z.string().trim().min(1).max(4096).describe('Configured external media source URL');
+/** Author a seekable file with a fixed duration or a live source that fills its window. */
+export const externalMediaProgramConfigSchema = z.object({
+	type: z.literal('external-media'),
+	sourceType: externalMediaSourceTypeSchema,
+	resolverId: z.uuid().optional(),
+	durationMs: z.number().int().positive().max(MAX_MEDIA_DURATION_MILLISECONDS).optional(),
+	graphicsAssignment: graphicsAssignmentSchema.optional(),
+	audioPreferences: z.never().optional(),
+	subtitlePreferences: z.never().optional(),
+}).refine(config => (config.sourceType === 'http-file') === (config.durationMs !== undefined), {
+	path: ['durationMs'], message: 'A duration is required for video files and must be omitted for live feeds',
+}).refine(config => config.resolverId === undefined || config.sourceType === 'hls-live', {
+	path: ['resolverId'], message: 'Resolvers are available for live HLS sources only',
+});
 /** Validate the program config contract at runtime. */
 export const programConfigSchema = z.discriminatedUnion('type', [
 	similarityProgramConfigSchema,
@@ -388,6 +408,7 @@ export const programConfigSchema = z.discriminatedUnion('type', [
 		strategy: selectionStrategySchema,
 	}),
 	sequenceProgramConfigSchema,
+	externalMediaProgramConfigSchema,
 ]);
 /** Shared wire contract for program config. */
 export type ProgramConfig = z.infer<typeof programConfigSchema>;
@@ -400,10 +421,20 @@ export const programCreateSchema = z.object({
 });
 /** Validate the program update contract at runtime. */
 export const programUpdateSchema = programCreateSchema.partial();
+/** Accept a source URL separately from the Program's scheduling fields. */
+export const programCreateRequestSchema = programCreateSchema.extend({ sourceUrl: externalMediaUrlSchema.optional() });
+/** Update an External Media format and URL together, or rotate only its URL. */
+export const programUpdateRequestSchema = programCreateRequestSchema.partial();
 /** Shared wire contract for program create. */
 export type ProgramCreate = z.infer<typeof programCreateSchema>;
 /** Shared wire contract for program update. */
 export type ProgramUpdate = z.infer<typeof programUpdateSchema>;
+/** Management input for a new Program. */
+export type ProgramCreateRequest = z.infer<typeof programCreateRequestSchema>;
+/** Management input for a partial Program update. */
+export type ProgramUpdateRequest = z.infer<typeof programUpdateRequestSchema>;
+/** Saved source URL for one Program in the management interface. */
+export const externalMediaSourceResponseSchema = z.object({ sourceUrl: z.string().min(1).nullable() });
 
 /** Quick-channel scenario backed by one built-in library category. */
 export const quickChannelScenarioSchema = z.enum(['movies', 'shows', 'music-videos']);
@@ -532,6 +563,8 @@ export interface ProgramGroupAdditionResult {
 /** Shared wire contract for scheduling program. */
 export interface SchedulingProgram extends ProgramCreate {
 	id: string;
+	hasSourceUrl?: boolean | undefined;
+	sourceUrl?: string | null | undefined;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -1127,6 +1160,7 @@ export interface TimelineSegment {
 	title: string;
 	subtitle?: string | undefined;
 	playbackPath: string | null;
+	externalSourceType?: ExternalMediaSourceType | undefined;
 	playbackParts?: Array<{ playbackPath: string; durationSeconds: number }>;
 	start: string;
 	finish: string;

@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+/** Video encoder used when an item cannot be copied. */
+export const COPY_VIDEO_FALLBACK_FORMAT = 'h264';
+/** Audio encoder used when an item cannot be copied. */
+export const COPY_AUDIO_FALLBACK_FORMAT = 'aac';
+
 /** Validate the audio normalization contract at runtime. */
 export const audioNormalizationSchema = z.object({
 	format: z.enum(['aac', 'ac3']).nullable().default('aac'),
@@ -75,7 +80,18 @@ export type EncodingProfile = z.infer<typeof encodingProfileSchema>;
 
 /** Stable initial default; changing the saved default never rewrites existing channels. */
 export const DEFAULT_ENCODING_PROFILE_ID = '10000000-0000-4000-8000-000000001080';
-/** Built-in progressive, square-pixel 16:9 presets with H.264 video and AAC stereo audio. */
+/** Camera settings that preserve source video and encode compatible audio without loudness analysis. */
+export const CAMERA_PASSTHROUGH_ENCODING_PROFILE = {
+	id: '10000000-0000-4000-8000-000000010001',
+	...encodingProfileCreateSchema.parse({
+		name: 'Camera Passthrough',
+		description: 'Copy compatible camera video and encode AAC audio without loudness normalization.',
+		audio: { normalizeLoudness: false },
+		video: { format: null },
+	}),
+};
+
+/** Built-in profiles used for channel assignments, including the camera passthrough preset. */
 export const BUILTIN_ENCODING_PROFILES = [
 	{ id: '10000000-0000-4000-8000-000000000480', name: '480p', width: 854, height: 480, description: 'Lowest bandwidth, widest compatibility.', bitrateKbps: 1500 },
 	{ id: '10000000-0000-4000-8000-000000000576', name: '576p', width: 1024, height: 576, description: 'Common for standard definition content.', bitrateKbps: 2000 },
@@ -86,4 +102,4 @@ export const BUILTIN_ENCODING_PROFILES = [
 ].map((preset) => ({
 	id: preset.id,
 	...encodingProfileCreateSchema.parse({ name: preset.name, description: preset.description, audio: {}, video: { width: preset.width, height: preset.height, bitrateKbps: preset.bitrateKbps, bufferKbps: preset.bitrateKbps * 2 } }),
-}));
+})).concat(CAMERA_PASSTHROUGH_ENCODING_PROFILE);

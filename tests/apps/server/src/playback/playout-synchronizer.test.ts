@@ -21,6 +21,84 @@ function loggerFixture(): FastifyBaseLogger {
 }
 
 describe('playout synchronizer', () => {
+	it.each(['before the affected airing', 'after the boundary during preparation', 'after the worker has reached the boundary'] as const)('checks the old source before publishing a cutover %s', async (timing) => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-playout-cutover-'));
+		const boundary = '2026-10-02T01:00:00Z';
+		const before = '2026-10-02T00:59:59Z';
+		const channel = { ...channelCreateSchema.parse({ number: '1', name: 'Cutover' }), id: randomUUID(),
+			createdAt: before, updatedAt: before };
+		const affected = randomUUID();
+		const unrelated = randomUUID();
+		const segment = (programId: string, start: string, finish: string, externalSourceType: 'hls-live' | 'rtsp-live') => ({
+			programId, start, finish, externalSourceType,
+		});
+		let segments = [
+			segment(unrelated, '2026-10-02T00:00:00Z', boundary, 'hls-live'),
+			segment(affected, boundary, '2026-10-02T02:00:00Z', 'hls-live'),
+		];
+		const repository = {
+			getChannel: async () => channel,
+			getProgram: async (id: string) => ({ config: { type: 'external-media', sourceType: id === affected ? 'rtsp-live' : 'hls-live' } }),
+		} as unknown as Repository;
+		const workers = new SchedulingWorkerPool(0, 32, { repository } as ConstructorParameters<typeof SchedulingWorkerPool>[2]);
+		vi.spyOn(workers, 'databaseBacked', 'get').mockReturnValue(true);
+		const filename = '20261002T000000.000000000+0000_20261003T000000.000000000+0000.json';
+		const output = path.join(root, channel.id, filename);
+		let replacement = false;
+		vi.spyOn(workers, 'playoutRead').mockImplementation(async request => {
+			if (request.kind === 'playout-preparation') {
+				const guide = { channels: [{ preview: { segments } }] } as unknown as ScheduleGuide;
+				return { channel, guide, programs: [] };
+			}
+			if (replacement && timing === 'after the boundary during preparation') {
+				vi.setSystemTime(new Date(boundary));
+			}
+			return new Map([[filename, JSON.stringify({ items: segments })]]);
+		});
+		const synchronizer = new PlayoutSynchronizer(
+			repository,
+			root,
+			'UTC',
+			60,
+			async () => {},
+			{ resolve: async () => ({}) } as unknown as FallbackFillerStore,
+			{ publish: vi.fn() },
+			loggerFixture(),
+			workers,
+		);
+		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
+		const restart = vi.fn(async (_id, _mode, _external, cutover) => {
+			if (cutover) {
+				expect(JSON.parse(await readFile(output, 'utf8')).items[1].externalSourceType).toBe('hls-live');
+			}
+		});
+		synchronizer.beforeSubtitleModeChange = restart;
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date(before));
+		try {
+			await synchronizer.syncChannel(channel.id);
+			restart.mockClear();
+			replacement = true;
+			segments = [segments[0]!, { ...segments[1]!, externalSourceType: 'rtsp-live' }];
+			if (timing === 'after the worker has reached the boundary') {
+				synchronizer.consumerProgress = () => Date.parse(boundary);
+			}
+			synchronizer.handleEvent({
+				protocolVersion: LIVE_EVENT_PROTOCOL_VERSION, eventId: randomUUID(), occurredAt: before,
+				type: 'timeline.changed', data: { channelId: channel.id, status: 'ready', sourceTypeCutover: true },
+			});
+			await synchronizer.syncChannel(channel.id, true);
+			expect(restart.mock.calls.filter(call => call[3] === true)).toHaveLength(timing === 'before the affected airing' ? 0 : 1);
+			expect(JSON.parse(await readFile(output, 'utf8')).items[1].externalSourceType).toBe('rtsp-live');
+		}
+		finally {
+			vi.useRealTimers();
+			await synchronizer.close();
+			await workers.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it.each([
 		['another channel timeline', false], ['another channel edit', false], ['scan progress', false],
 		['embedding progress', false], ['guide template', false], ['guide template with text graphics', true], ['watcher status', false],

@@ -140,6 +140,7 @@ export interface MaterializedSegmentRecord {
 export interface TimelineCommit {
 	expectedRevision?: number;
 	expectedCommittedAt?: string | null;
+	expectedExternalSourceCutover?: string | null;
 	guideOccurrences?: import('@moirai/shared').GuideOccurrence[];
 	channelId: string;
 	windowStart: string;
@@ -152,6 +153,13 @@ export interface TimelineCommit {
 	segments: MaterializedSegmentRecord[];
 	issues: RecordedTimelineIssue[];
 	committedAt: string;
+}
+
+/** Durable request to rebuild one channel from a saved source type change. */
+export interface ExternalSourceCutover {
+	channelId: string;
+	revision: string;
+	requestedAt: string;
 }
 
 /** Hierarchical media metadata normalized by a library source adapter. */

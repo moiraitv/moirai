@@ -8,7 +8,7 @@ import { FILLER_STAGES, effectiveFillerAssignments, simulateFiller, type FillerA
 import { fillerBudgetSummary } from '../../filler-budget';
 import LoadingState from '../LoadingState.vue';
 
-const props = defineProps<{ assignments: FillerAssignments; overrides?: FillerOverrides; heading: string }>();
+const props = defineProps<{ assignments: FillerAssignments; overrides?: FillerOverrides; heading: string; tailOnly?: boolean }>();
 const selected = ref<FillerKind>('mid-roll');
 const radioName = useId();
 const presets = ref<AnyFillerPreset[]>([]);
@@ -54,10 +54,11 @@ onMounted(load);
 <template>
 	<section class="filler-assignments editor-surface" role="group" :aria-label="heading">
 		<div class="template-panel-heading"><div><p class="eyebrow">Filler assignments</p><h2>{{ heading }}</h2></div></div>
-		<p class="filler-example-caption">Example movie · 137 minutes of content · starts at 20:03</p>
+		<p v-if="!tailOnly" class="filler-example-caption">Example movie · 137 minutes of content · starts at 20:03</p>
 		<LoadingState v-if="!loaded && !error" label="Loading filler presets…" />
 		<p v-if="error" class="notice error">{{ error }} <button type="button" @click="load">Retry</button></p>
-		<template v-if="loaded">
+		<slot v-if="loaded && tailOnly" name="tail" />
+		<template v-else-if="loaded">
 			<div class="filler-example" aria-label="Illustrative movie timeline">
 				<div class="filler-example-track">
 					<template v-for="(span, index) in spans" :key="index">

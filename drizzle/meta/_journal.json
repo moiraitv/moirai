@@ -330,6 +330,41 @@
       "when": 1789784900000,
       "tag": "0046_jellyfin_playback_reporting",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1789785000000,
+      "tag": "0047_external_media_programs",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1795057200000,
+      "tag": "0048_camera_passthrough_encoding_profile",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1795057300000,
+      "tag": "0049_rtsp_probe_hints",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1795057400000,
+      "tag": "0050_external_resolvers",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1795057500000,
+      "tag": "0051_external_source_cutovers",
+      "breakpoints": true
     }
   ]
 }

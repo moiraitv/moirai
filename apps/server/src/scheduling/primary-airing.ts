@@ -11,7 +11,7 @@ export type PrimaryAiring = { selected: SelectionResult; plan: AiringPlan | null
 	| { selected: null; rejection: BoundaryRejection | null; handoff: Temporal.Instant };
 
 /** Bound late-first selection without changing legacy template or explicit truncation behavior. */
-function primaryFitSeconds(
+export function primaryFitSeconds(
 	slot: ScheduleSlot,
 	boundary: ScheduleBoundary,
 	layerTransition: boolean,
@@ -34,12 +34,32 @@ function primaryFitSeconds(
 }
 
 /** Return whether a finite finish-left boundary may hand off before its nominal time. */
-function canStartIncomingEarly(boundary: ScheduleBoundary, cursor: Temporal.Instant, end: Temporal.Instant): boolean {
+export function canStartIncomingEarly(boundary: ScheduleBoundary, cursor: Temporal.Instant, end: Temporal.Instant): boolean {
 	return boundary.policy === 'finish-left'
 		&& boundary.maxDriftSeconds !== null
 		&& boundary.fallback === 'favor-right'
 		&& Temporal.Instant.compare(cursor, end) <= 0
 		&& durationBetween(cursor, end) <= (boundary.earlyStartMaxDriftSeconds ?? 0);
+}
+
+/** Decide whether an outgoing finite item may complete, overrun, or be cut at a handoff. */
+export function primaryBoundaryFit(
+	slot: ScheduleSlot,
+	boundary: ScheduleBoundary,
+	layerTransition: boolean,
+	naturalFinish: Temporal.Instant,
+	end: Temporal.Instant,
+	reserved = false,
+): { finishLeft: boolean; truncate: boolean } {
+	const overrunSeconds = durationBetween(end, naturalFinish);
+	const eligibleForOverrun = slot.startEligibility.type === 'allow-overrun'
+		|| (slot.startEligibility.type === 'within-drift' && overrunSeconds <= slot.startEligibility.maxDriftSeconds);
+	return {
+		finishLeft: !reserved && boundary.policy === 'finish-left' && (layerTransition || eligibleForOverrun)
+			&& (boundary.maxDriftSeconds === null || overrunSeconds <= boundary.maxDriftSeconds),
+		truncate: layerTransition ? boundary.fallback === 'truncate-left'
+			: slot.startEligibility.type === 'allow-truncate' || (eligibleForOverrun && boundary.fallback === 'truncate-left'),
+	};
 }
 
 /** Fixed rules and cursor identity shared by the primary airings of one interval. */
@@ -136,13 +156,7 @@ export function proposePrimaryAiring(
 		return { selected, plan, finish: naturalFinish, endsPrimary: false };
 	}
 
-	const overrunSeconds = durationBetween(end, naturalFinish);
-	const eligibleForOverrun = slot.startEligibility.type === 'allow-overrun'
-		|| (slot.startEligibility.type === 'within-drift' && overrunSeconds <= slot.startEligibility.maxDriftSeconds);
-	const finishLeft = !reserved && boundary.policy === 'finish-left' && (layerTransition || eligibleForOverrun)
-		&& (boundary.maxDriftSeconds === null || overrunSeconds <= boundary.maxDriftSeconds);
-	const truncate = layerTransition ? boundary.fallback === 'truncate-left'
-		: slot.startEligibility.type === 'allow-truncate' || (eligibleForOverrun && boundary.fallback === 'truncate-left');
+	const { finishLeft, truncate } = primaryBoundaryFit(slot, boundary, layerTransition, naturalFinish, end, reserved);
 	const firstPrimaryIndex = plan?.spans.findIndex(span => span.role === 'primary') ?? 0;
 	const preMilliseconds = plan?.spans.slice(0, firstPrimaryIndex).reduce((total, span) => total + spanDurationMilliseconds(span.sourceStartSeconds, span.sourceFinishSeconds), 0) ?? 0;
 	if (!finishLeft && truncate && preMilliseconds >= end.epochMilliseconds - cursor.epochMilliseconds) {

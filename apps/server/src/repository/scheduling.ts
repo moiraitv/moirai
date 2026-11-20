@@ -18,6 +18,7 @@ import type {
 import type { MoiraiDatabase } from '../db/index.js';
 import {
 	channelSchedules,
+	externalSourceCutovers,
 	libraries,
 	mediaGroups,
 	mediaItemGenres,
@@ -28,6 +29,7 @@ import {
 } from '../db/schema.js';
 import { indexSchedulingCatalog, schedulingCatalogScope, reachableSchedulingPrograms } from '../scheduling/catalog.js';
 import type {
+	ExternalSourceCutover,
 	MaterializedSegmentRecord,
 	OccupiedMediaInterval,
 	TimelineCommit,
@@ -47,6 +49,7 @@ import {
 import { SchedulingConfigurationRepository } from './scheduling-config.js';
 import { resolveSchedulingMediaAliases, withSchedulingCursorAliases } from './scheduling-cursor-aliases.js';
 import { catalogDisplayMetadata } from './catalog-records.js';
+import { consumeExternalSourceCutover } from './external-program-source.js';
 
 /** Bound multi-row timeline writes below SQLite statement parameter limits. */
 const TIMELINE_COMMIT_BATCH_SIZE = 500;
@@ -97,6 +100,7 @@ function publicMaterializationStatus(
 
 /** Columns required to reconstruct a public timeline segment without snapshot JSON. */
 const timelineSegmentColumns = {
+	externalSourceType: materializedTimelineSegments.externalSourceType,
 	id: materializedTimelineSegments.id,
 	airing: materializedTimelineSegments.airing,
 	role: materializedTimelineSegments.role,
@@ -120,6 +124,7 @@ const timelineSegmentColumns = {
 
 /** Guide list rows omit playback payloads that the timeline does not render. */
 const guideListSegmentColumns = {
+	externalSourceType: materializedTimelineSegments.externalSourceType,
 	id: materializedTimelineSegments.id,
 	airing: materializedTimelineSegments.airing,
 	role: materializedTimelineSegments.role,
@@ -167,6 +172,7 @@ function materializedSegmentRecord(
 			mediaItemId: row.mediaItemId,
 			title: row.title,
 			playbackPath: row.playbackPath ?? null,
+			...(row.externalSourceType ? { externalSourceType: row.externalSourceType } : {}),
 			playbackParts: row.playbackParts && row.playbackParts.length > 0
 				? row.playbackParts
 				: row.playbackPath
@@ -1025,9 +1031,17 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 			.run();
 	}
 
+	/** Read outstanding source type changes before taking a snapshot of authored schedules. */
+	listExternalSourceCutovers(): ExternalSourceCutover[] {
+		return this.db.select().from(externalSourceCutovers).all();
+	}
+
 	/** Commit generated rows and their exact tail cursor state as one SQLite transaction. */
 	commitMaterializedTimeline(input: TimelineCommit): void {
 		this.db.transaction((tx) => {
+			if (input.expectedExternalSourceCutover !== undefined) {
+				consumeExternalSourceCutover(tx, input.channelId, input.expectedExternalSourceCutover);
+			}
 			if (input.expectedCommittedAt !== undefined || input.expectedRevision !== undefined) {
 				const current = tx.select({ committedAt: timelineMaterializations.committedAt, revision: timelineMaterializations.revision, fingerprint: timelineMaterializations.inputFingerprint })
 					.from(timelineMaterializations).where(eq(timelineMaterializations.channelId, input.channelId)).get();
@@ -1074,6 +1088,7 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 							role: segment.role,
 							title: segment.title,
 							playbackPath: segment.playbackPath,
+							externalSourceType: segment.externalSourceType,
 							playbackParts: segment.playbackParts,
 							airing: segment.airing ?? null,
 							programAncestry: segment.programAncestry ?? [],

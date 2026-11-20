@@ -13,6 +13,7 @@ import { parseGraphics } from '@server/graphics/document.js';
 import { graphicsExamples } from '@server/graphics/examples.js';
 import { renderGraphicsSampleClip } from '@server/graphics/preview.js';
 import { GraphicsSnapshots } from '@server/graphics/snapshots.js';
+import { resumeRtspGraphics } from '@server/graphics/rtsp-playout.js';
 import { Repository } from '@server/repository/index.js';
 
 const engine = process.env.MOIRAI_TEST_GRAPHICS_ENGINE;
@@ -86,6 +87,11 @@ it.skipIf(!engine || !existsSync(engine))('streams signed clock pixels with alph
 		};
 		const actual = await frame(await download(canvas.source.uri, 6000));
 		expect(actual).toEqual(await frame(await download(alternate.source.uri, 0)));
+		const [resumed] = resumeRtspGraphics({ start, layers: [canvas] }, start + 6000, service);
+		if (resumed?.kind !== 'canvas') {
+			throw new Error('Expected a clock rebased for the RTSP join');
+		}
+		expect(await frame(await download(resumed.source.uri, 0))).toEqual(actual);
 		expect(actual[3]).toBe(0);
 		const { stdout: timestamps } = await runGraphicsProcess('ffprobe', [
 			'-v', 'error', '-show_entries', 'frame=pts_time', '-of', 'csv=p=0', await download(canvas.source.uri, 6250),

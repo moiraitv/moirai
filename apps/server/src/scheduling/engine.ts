@@ -3,6 +3,7 @@ import { legacyTailPresetId, type FillerSettings } from '@moirai/shared';
 import { TimelineMaterializationLimitError } from './limits.js';
 export { TimelineMaterializationLimitError } from './limits.js';
 import { proposePrimaryAiring } from './primary-airing.js';
+import { scheduleExternalAirings } from './external-airing.js';
 import { commitStandaloneFiller, planSlotRoll, reportSlotRoll, reserveSlotOutro } from './slot-rolls.js';
 import { durationBetween, plusSeconds, segment } from './timeline-segment.js';
 import { commitAiring } from './airing-commit.js';
@@ -252,7 +253,23 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 			// Resolve the interval's bookends before selecting primary items. Only emit the intro
 			// after finding a primary airing that can start behind it.
 			const commitContext = { channelId: input.channelId, state, appendSegment };
-			const rolls = slot.programId === null ? null : resolveAiringFiller(
+			const program = slot.programId ? programs.get(slot.programId) : undefined;
+			const external = program?.config.type === 'external-media' ? { ...program, config: program.config } : null;
+			if (!resumingFiller && external) {
+				const airing = scheduleExternalAirings(external, input.channelId, resolved, cursor, nominalEnd, windowEnd, appendSegment);
+				cursor = airing.cursor;
+				resolvedEnd = airing.handoff;
+				primaryCount += airing.count;
+				if (airing.rejection && primaryCount === 0 && !retainedPrimary) {
+					// A fully replaced external Program needs a diagnostic even if filler covers the slot.
+					const finish = Temporal.Instant.compare(nominalEnd, windowEnd) < 0 ? nominalEnd : windowEnd;
+					addIssue(context, { ...airing.rejection, occurrence: { start: cursor.toString(), finish: finish.toString(), boundaryOrigin } });
+				}
+				else if (airing.rejection) {
+					boundaryRejection = airing.rejection;
+				}
+			}
+			const rolls = slot.programId === null || external ? null : resolveAiringFiller(
 				slot,
 				template,
 				input.schedule,

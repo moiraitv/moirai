@@ -72,6 +72,7 @@ export default defineConfig({
 				items: [
 					{ text: 'Credit templates', link: '/playback/credit-templates' },
 					{ text: 'Encoding profiles', link: '/playback/encoding-profiles' },
+					{ text: 'External resolvers', link: '/playback/external-resolvers' },
 					{ text: 'Guide templates', link: '/playback/guide-templates' },
 				],
 			},

@@ -83,6 +83,8 @@ Hover over a guide block to see a 30-minute zoomed timeline of its actual items,
 
 The **Program** choice supplies the content-selection rules for the slot. The adjacent **Edit** button opens that reusable ![](/icons/list-video.svg) Program, so changes can affect other places that use it too.
 
+An [External Media Program](/scheduling/programs#external-media-programs) can supply a video file or a live feed for the slot. A live feed hands off when the slot ends. For an external source, **Slot filler** shows only **Tail filler**, which can fill time left after a video file. Selecting a library Program again restores the slot’s pre-roll, mid-roll, and post-roll controls.
+
 Choose **No program — fall through** when this part of a layered schedule should leave room for a lower-priority layer (used by ![](/icons/tv-minimal-play.svg) Channel Schedules). This does not provide media by itself; check the resolved preview to see what actually fills the time.
 
 Open **Advanced scheduling behavior** on a slot with a ![](/icons/list-video.svg) Program to configure playback progress, item starts, its outgoing boundary, and filler.

@@ -2,6 +2,8 @@ import { storageFailureMessage } from '../operations/storage-errors.js';
 import { DatabaseWriteQueueFullError } from '../repository/writer.js';
 import { MidRollPresetError } from '../repository/mid-roll-presets.js';
 import { MediaServerPersistenceError } from '../repository/media-servers.js';
+import { ExternalResolverError } from '../repository/external-resolvers.js';
+import { ExternalResolverExecutionError } from '../media/external-resolver-runtime.js';
 import { EncodingProfileError } from '../repository/encoding-profiles.js';
 import { CreditTemplateError } from '../repository/credit-templates.js';
 import { GuideTemplateError } from '../repository/guide-templates.js';
@@ -103,6 +105,7 @@ export function publicError(error: unknown, requestId: string): PublicError {
 	if (
 		error instanceof CreditTemplateError
 		|| error instanceof EncodingProfileError
+		|| error instanceof ExternalResolverError
 		|| error instanceof GuideTemplateError
 		|| error instanceof MidRollPresetError
 		|| error instanceof MediaServerPersistenceError
@@ -132,6 +135,10 @@ export function publicError(error: unknown, requestId: string): PublicError {
 			undefined,
 			'1',
 		);
+	}
+
+	if (error instanceof ExternalResolverExecutionError) {
+		return response(requestId, 502, 'request_failed', error.message, true);
 	}
 
 	if (error instanceof MediaPreviewError) {

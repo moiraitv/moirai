@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
-import { channelCreateSchema } from '@moirai/shared';
+import { CAMERA_PASSTHROUGH_ENCODING_PROFILE, channelCreateSchema } from '@moirai/shared';
 import { createDatabase } from '@server/db/index.js';
 import { Repository } from '@server/repository/index.js';
 import { materializeScheduleGuide, readCommittedChannelScheduleGuide } from '@server/guide/schedule-guide.js';
@@ -767,6 +767,35 @@ it('adds descriptions to existing presets while preserving authored metadata and
 	});
 });
 
+it('adds the camera preset without replacing a same-name profile, default, or channel assignment', async () => {
+	const { id, name, ...settings } = CAMERA_PASSTHROUGH_ENCODING_PROFILE;
+	const custom = {
+		...settings,
+		name: name.toUpperCase(),
+		video: { ...settings.video, format: 'hevc' as const, width: 640 },
+	};
+	let channelId: string;
+	let customId: string;
+	await upgradeFrom('0047_external_media_programs', async (_sqlite, database) => {
+		const repo = new Repository(database.db);
+		const { profile } = await repo.encodingProfiles.save(custom);
+		customId = profile.id;
+		await repo.encodingProfiles.setDefault(customId);
+		const channel = await repo.createChannel(channelCreateSchema.parse({ number: '42', name: 'Existing camera' }), true);
+		channelId = channel.id;
+	}, async (_sqlite, database) => {
+		const repo = new Repository(database.db);
+		const profiles = await repo.encodingProfiles.list();
+		expect(profiles.find(profile => profile.id === id)).toMatchObject({
+			...settings, name: `${name} (built-in 1)`, isBuiltin: true, isDefault: false,
+		});
+		expect(profiles.find(profile => profile.id === customId)).toMatchObject({
+			...custom, isBuiltin: false, isDefault: true,
+		});
+		expect(await repo.getChannel(channelId)).toMatchObject({ encodingProfileId: customId, audio: custom.audio, video: custom.video });
+	});
+});
+
 it('installs the built-in credit design without replacing an existing same-name template', async () => {
 	const { BUILTIN_CREDIT_TEMPLATE } = await import('@moirai/shared');
 	await upgradeFrom('0022_encoding_profile_descriptions', (sqlite) => {
@@ -1065,7 +1094,7 @@ it.each([false, true])('repairs only elapsed subsecond prefixes without changing
 			expect(repair.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 		}
 		expect(sqlite.prepare("SELECT * FROM materialized_timeline_segments WHERE role = 'primary' ORDER BY id").all())
-			.toEqual(originalSegments.map(segment => ({ ...segment, filler_preset_id: null })));
+			.toEqual(originalSegments.map(segment => ({ ...segment, filler_preset_id: null, external_source_type: null })));
 		expect(sqlite.prepare('SELECT * FROM selection_states ORDER BY consumer_key').all()).toEqual(originalStates);
 		expect(sqlite.prepare('SELECT * FROM channel_schedules ORDER BY channel_id').all()).toEqual(originalSchedules);
 		for (const original of originalStatuses) {
@@ -1200,5 +1229,56 @@ it('adds disabled Jellyfin reporting while preserving saved connections from the
 		const repository = new Repository(database.db);
 		expect((await repository.mediaServers.getMediaServer('server-id'))!.playbackReportingEnabled).toBe(false);
 		expect(await repository.mediaServers.playbackReportingConnections()).toEqual([]);
+	}, true);
+});
+
+it('upgrades existing Programs with empty external source fields', async () => {
+	const config = { type: 'content', source: { type: 'item', itemId: '393a98b9-71cf-40a2-a2e6-5f1c89e0ae33' },
+		strategy: { type: 'sequential' } };
+	await upgradeFrom('0046_jellyfin_playback_reporting', sqlite => {
+		sqlite.prepare('INSERT INTO scheduling_programs (id, name, name_key, config) VALUES (?, ?, ?, ?)')
+			.run('c2ceacea-3bd1-42b8-aeb0-9d11167559fa', 'Prior Program', 'prior program', JSON.stringify(config));
+	}, async (sqlite, database) => {
+		expect(sqlite.prepare('SELECT external_media_url FROM scheduling_programs').get()).toEqual({ external_media_url: null });
+		expect((await new Repository(database.db).listPrograms())[0]).toMatchObject({ name: 'Prior Program', config });
+	}, true);
+});
+
+it('sets up RTSP probe caching without changing saved sources from the previous database', async () => {
+	const url = 'rtsp://camera.example/upgrade';
+	const programId = '3ec40c1c-4439-4b79-8a40-57d3c9905ef6';
+	await upgradeFrom('0048_camera_passthrough_encoding_profile', sqlite => {
+		sqlite.prepare('INSERT INTO scheduling_programs (id, name, name_key, config, external_media_url) VALUES (?,?,?,?,?)').run(
+			programId,
+			'Camera',
+			'camera',
+			JSON.stringify({ type: 'external-media', sourceType: 'rtsp-live' }),
+			url,
+		);
+	}, (_sqlite, database) => {
+		const repository = new Repository(database.db);
+		expect(repository.rtspProbeHints.source(programId, Date.now())).toEqual({ url, cached: null });
+	});
+});
+
+it('upgrades saved source types and channel assignments to support editing in place', async () => {
+	const sourceUrl = 'https://media.example/upgrade';
+	const previous = { type: 'external-media', sourceType: 'hls-live' } as const;
+	let programId: string;
+	let channelId: string;
+	await upgradeFrom('0050_external_resolvers', async (_sqlite, database) => {
+		const repository = new Repository(database.db);
+		programId = (await repository.createProgram({ name: 'Upgrade feed', config: previous }, sourceUrl)).id;
+		channelId = (await repository.createChannel(channelCreateSchema.parse({ number: '1', name: 'Upgrade channel' }))).id;
+		await repository.setChannelSchedule(channelId, { defaultTemplateId: null, defaultProgramId: programId, layers: [], defaultFiller: null });
+	}, async (_sqlite, database) => {
+		const repository = new Repository(database.db);
+		expect(await repository.getProgram(programId)).toMatchObject({ config: previous });
+		expect(await repository.getChannelSchedule(channelId)).toMatchObject({ defaultProgramId: programId });
+		expect(repository.listExternalSourceCutovers()).toEqual([]);
+		const file = { type: 'external-media', sourceType: 'http-file', durationMs: 12_000 } as const;
+		expect(await repository.updateProgram(programId, { config: file })).toMatchObject({ id: programId, config: file });
+		expect(await repository.externalMediaSource(programId, 'http-file')).toBe(sourceUrl);
+		expect(repository.listExternalSourceCutovers()).toMatchObject([{ channelId }]);
 	}, true);
 });

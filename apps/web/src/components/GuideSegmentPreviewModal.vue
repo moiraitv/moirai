@@ -127,7 +127,7 @@ const roleLabel = computed(() => {
 							This item is no longer in the current index. Its committed guide metadata is shown.
 						</p>
 						<p
-							v-else-if="detail.media?.availability !== 'available'"
+							v-else-if="detail.media && detail.media.availability !== 'available'"
 							class="notice warning"
 						>
 							The media source is temporarily unavailable.

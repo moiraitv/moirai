@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it } from 'vitest';
-import { BUILTIN_ENCODING_PROFILES, DEFAULT_ENCODING_PROFILE_ID, channelCreateSchema, encodingProfileCreateSchema } from '@moirai/shared';
+import { BUILTIN_ENCODING_PROFILES, CAMERA_PASSTHROUGH_ENCODING_PROFILE, COPY_VIDEO_FALLBACK_FORMAT, DEFAULT_ENCODING_PROFILE_ID, channelCreateSchema, encodingProfileCreateSchema } from '@moirai/shared';
 import { toEtvChannelConfig } from '@moirai/ersatztv-contract';
 import { createDatabase } from '@server/db/index.js';
 import { Repository } from '@server/repository/index.js';
@@ -125,4 +125,17 @@ it('persists descriptions without refreshing channels for metadata-only edits', 
 	expect(saved.channelIds).toEqual([]);
 	expect((await repo.encodingProfiles.list()).find((entry) => entry.id === profile.id)?.description).toBe('Music videos');
 	expect(await repo.getChannel(channel.id)).toEqual(channel);
+});
+
+it('applies the camera preset as video copy with fixed AAC audio on the worker', async () => {
+	const repo = repository();
+	const existing = await repo.createChannel(channelCreateSchema.parse({ number: '42', name: 'Camera' }), true);
+	const channel = await repo.updateChannel(existing.id, { encodingProfileId: CAMERA_PASSTHROUGH_ENCODING_PROFILE.id });
+	expect(channel).toMatchObject({ video: { format: null }, audio: { format: 'aac', normalizeLoudness: false } });
+	expect(toEtvChannelConfig({ ...channel!, video: { ...channel!.video, accel: null } })).toMatchObject({
+		normalization: {
+			video: { mode: 'copy', format: COPY_VIDEO_FALLBACK_FORMAT },
+			audio: { mode: 'transcode', format: 'aac', normalize_loudness: false },
+		},
+	});
 });

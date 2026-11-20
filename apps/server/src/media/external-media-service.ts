@@ -1,0 +1,390 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { createConnection, isIPv6 } from 'node:net';
+import type { IncomingMessage } from 'node:http';
+import type { EtvGraphicsLayer } from '@moirai/ersatztv-contract';
+import { promisify } from 'node:util';
+import { DIRECT_EXTERNAL_RESOLVER_ID, MAX_MEDIA_DURATION_MILLISECONDS, type ExternalMediaSourceType, type ExternalResolverCreate } from '@moirai/shared';
+import { externalMediaWorkerUrl, EXTERNAL_MEDIA_WORKER_PREFIX } from '../playback/external-media-reference.js';
+import type { Repository } from '../repository/index.js';
+import { externalMediaAddresses, externalMediaUrl, pinnedExternalLookup } from './external-media-url.js';
+import { externalPlaylistText, openExternalMedia } from './external-media-http.js';
+import { rewriteExternalHls } from './external-hls.js';
+import { ExternalResolverExecutionError, ExternalResolverRuntime, resolverAllowedOrigin } from './external-resolver-runtime.js';
+import { ResolvedHlsSession, type ResolvedHlsTarget } from './resolved-hls-session.js';
+import { redactPlaybackDiagnostic } from '../playback/diagnostic-process.js';
+import { RtspProbeHints } from './rtsp-probe-hints.js';
+import { ExternalHlsResources, HLS_RESOURCE_TTL_MS, type ExternalHlsFeed, type ExternalHlsResource } from './external-hls-resources.js';
+
+/** A private address scoped to one duration probe. */
+interface DurationProbe {
+	url: URL;
+	expires: number;
+}
+
+/** Bound one probe including subprocess startup, network, probing, and output collection. */
+const PROBE_TIMEOUT_MS = 10_000;
+/** Limit concurrent health and duration probes independently of HLS leases. */
+const MAX_PROBES = 2;
+/** Bound cached scripted resolutions across Programs even when channel schedules change. */
+const MAX_RESOLVED_HLS_PROGRAMS = 256;
+/** Bound scripted rendition paths and editor verification of nested playlists. */
+const MAX_RESOLVED_HLS_DEPTH = 8;
+/** FFprobe metadata fields required by the pinned worker's native hint contract. */
+const RTSP_HINT_ENTRIES = 'format=format_name:stream=codec_type,index,codec_name,width,height,pix_fmt,r_frame_rate,profile,field_order,'
+	+ 'sample_aspect_ratio,display_aspect_ratio,color_range,color_space,color_transfer,color_primaries,channels:stream_side_data=side_data_type,rotation,dv_profile';
+/** Resolve a bounded ffprobe invocation without retaining its diagnostic output. */
+const runProbe = promisify(execFile);
+
+/**
+ * Own the private external-media transport and probe admission. Source addresses only enter
+ * playback through this service and playlist children are addressed by short-lived opaque IDs.
+ */
+export class ExternalMediaService {
+	origin = '';
+	/** Persist RTSP topology without adding metadata collection to a tune. */
+	readonly rtspHints: RtspProbeHints;
+	/** Decorations authored on a dynamic item must be returned in the worker callback. */
+	rtspGraphics: (itemId: string, startedAt: number) => EtvGraphicsLayer[] | undefined = () => undefined;
+	private readonly resources = new ExternalHlsResources();
+	private readonly resolverRuntime = new ExternalResolverRuntime();
+	private readonly resolved = new Map<string, ResolvedHlsSession>();
+	private readonly durationProbes = new Map<string, DurationProbe>();
+	private probes = 0;
+
+	constructor(
+		private readonly repository: Repository,
+		readonly secret: string,
+		private readonly ffprobePath: string,
+	) {
+		this.rtspHints = new RtspProbeHints(
+			repository.rtspProbeHints,
+			secret,
+			(url, signal) => this.rtspSource(url, signal),
+			(signal, collect) => this.collectRtspHint(signal, collect),
+			() => this.probes < MAX_PROBES,
+		);
+	}
+
+	/** Load the source for a saved Program without falling through across source formats. */
+	async source(programId: string, sourceType: ExternalMediaSourceType): Promise<URL | null> {
+		const raw = await this.repository.externalMediaSource(programId, sourceType);
+		return raw ? externalMediaUrl(raw, sourceType) : null;
+	}
+
+	/** Serve the signed root, using the existing direct path when no custom resolver is assigned. */
+	async hlsPlaylist(programId: string, feed: ExternalHlsFeed, signal: AbortSignal): Promise<string | null> {
+		const active = this.resolved.get(programId);
+		if (active) {
+			return this.resolvedPlaylist({ ...feed, resolver: active }, signal);
+		}
+
+		const saved = this.repository.externalResolvers.hlsSource(programId);
+		if (!saved?.url) {
+			return null;
+		}
+		const url = externalMediaUrl(saved.url, 'hls-live');
+		if (!saved.resolverId || saved.resolverId === DIRECT_EXTERNAL_RESOLVER_ID) {
+			return this.playlist(url, url.origin, feed, signal);
+		}
+		if (!saved.resolver?.enabled) {
+			throw new ExternalResolverExecutionError('The external resolver is unavailable or disabled');
+		}
+
+		const cutoff = Date.now() - HLS_RESOURCE_TTL_MS;
+		for (const [id, session] of this.resolved) {
+			if (session.lastAccessedAt < cutoff) {
+				this.invalidateResolverProgram(id);
+			}
+		}
+		if (this.resolved.size >= MAX_RESOLVED_HLS_PROGRAMS) {
+			throw new ExternalResolverExecutionError('Resolved HLS capacity is busy');
+		}
+		const resolver = new ResolvedHlsSession(saved.resolverId, url, saved.resolver, this.resolverRuntime);
+		this.resolved.set(programId, resolver);
+		return this.resolvedPlaylist({ ...feed, resolver }, signal);
+	}
+
+	/** Stop old script revisions immediately after their durable configuration changes. */
+	invalidateResolverProgram(programId: string): void {
+		this.resolved.get(programId)?.close();
+		this.resolved.delete(programId);
+	}
+
+	/** Keep issued rendition URLs usable after unrelated edits to the Program. */
+	reconcileResolverProgram(programId: string): void {
+		const session = this.resolved.get(programId);
+		if (session) {
+			const saved = this.repository.externalResolvers.hlsSource(programId);
+			if (!session.matchesSource(saved?.url, saved?.resolverId) || !session.matchesSettings(saved?.resolver ?? null)) {
+				this.invalidateResolverProgram(programId);
+			}
+		}
+	}
+
+	/** Revoke old execution settings after an edit while preserving sessions on a rename. */
+	reconcileResolver(resolverId: string): void {
+		let settings: ReturnType<Repository['externalResolvers']['get']> | undefined;
+		for (const [id, session] of this.resolved) {
+			if (session.resolverId === resolverId) {
+				if (settings === undefined) {
+					settings = this.repository.externalResolvers.get(resolverId);
+				}
+				if (!session.matchesSettings(settings)) {
+					this.invalidateResolverProgram(id);
+				}
+			}
+		}
+	}
+
+	/** Release cached authority and stop helpers when playback services close. */
+	closeResolvers(): void {
+		this.resolverRuntime.close();
+		for (const id of this.resolved.keys()) {
+			this.invalidateResolverProgram(id);
+		}
+	}
+
+	/** Validate a draft manifest through the same sandbox and upstream origin policy as playback. */
+	async testResolver(resolver: ExternalResolverCreate, input: URL, signal: AbortSignal) {
+		const result = await this.resolverRuntime.run(resolver, input, true, signal);
+		const request = AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
+		let playlistUrl = result.url;
+		for (let depth = 0; depth <= MAX_RESOLVED_HLS_DEPTH; depth += 1) {
+			const { response, url } = await openExternalMedia(playlistUrl, resolverAllowedOrigin(playlistUrl, resolver), request);
+			try {
+				if (response.statusCode !== 200) {
+					throw new Error('Source playlist could not be read');
+				}
+				let rendition: URL | undefined;
+				rewriteExternalHls(await externalPlaylistText(response), url, (target, kind) => {
+					resolverAllowedOrigin(target, resolver);
+					if (kind === 'playlist') {
+						rendition ??= target;
+					}
+					return target.href;
+				});
+				if (!rendition) {
+					return { origin: result.url.origin, expiresAt: result.expiresAt };
+				}
+				playlistUrl = rendition;
+			}
+			finally {
+				response.destroy();
+			}
+		}
+		throw new Error('The HLS source has too many nested playlists');
+	}
+
+	/** Pin the RTSP control connection to a reachable peer when DNS offers multiple addresses. */
+	async rtspSource(url: URL, signal: AbortSignal): Promise<string> {
+		const addresses = await externalMediaAddresses(url, true, signal);
+		signal.throwIfAborted();
+		let address = addresses[0]!.address;
+		if (addresses.length > 1) {
+			const defaultPort = url.protocol === 'rtsps:' ? 322 : 554;
+			const socket = createConnection({ host: url.hostname, port: Number(url.port || defaultPort),
+				autoSelectFamily: true, lookup: pinnedExternalLookup(addresses), signal });
+			try {
+				await once(socket, 'connect');
+				address = socket.remoteAddress!;
+			}
+			finally {
+				socket.destroy();
+			}
+		}
+
+		const target = new URL(url);
+		target.hostname = isIPv6(address) ? `[${address}]` : address;
+		return target.href;
+	}
+
+	/** Renew a regularly refreshed rendition within the parent capability's lifetime. */
+	resource(id: string): ExternalHlsResource | null {
+		return this.resources.get(id);
+	}
+
+	/** Read an address only while its signed duration probe remains valid. */
+	probeSource(id: string): URL | undefined {
+		const probe = this.durationProbes.get(id);
+		return probe && probe.expires > Date.now() ? probe.url : undefined;
+	}
+
+	/** Publish a standard live playlist only after every media and rendition URL is admitted. */
+	async playlist(url: URL, allowedOrigin: string | null, feed: ExternalHlsFeed, signal: AbortSignal): Promise<string> {
+		const request = AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
+		const { url: base, response, privateOrigin } = await openExternalMedia(url, allowedOrigin, request);
+		try {
+			if (response.statusCode !== 200) {
+				throw new Error('Source playlist could not be read');
+			}
+			return this.publishPlaylist(await externalPlaylistText(response), base, privateOrigin, feed, request);
+		}
+		finally {
+			response.destroy();
+		}
+	}
+
+	/** Dispatch a playlist resource through its original direct or scripted path. */
+	resourcePlaylist(resource: ExternalHlsResource, signal: AbortSignal): Promise<string> {
+		return resource.feed.resolver
+			? this.resolvedPlaylist(resource.feed, signal, resource.resolved)
+			: this.playlist(resource.url, resource.allowedOrigin, resource.feed, signal);
+	}
+
+	/** Resolve the latest playlist before rewriting its relative links. */
+	private async resolvedPlaylist(feed: ExternalHlsFeed, signal: AbortSignal, target?: ResolvedHlsTarget): Promise<string> {
+		const manifest = await feed.resolver!.playlist(target, signal);
+		return this.publishPlaylist(
+			manifest.text,
+			manifest.url,
+			manifest.privateOrigin,
+			feed,
+			signal,
+			{ parent: target?.path ?? [], generation: manifest.generation },
+		);
+	}
+
+	/** Issue a complete manifest with opaque segment capabilities and stable scripted rendition URLs. */
+	private publishPlaylist(
+		text: string,
+		base: URL,
+		privateOrigin: string | null,
+		feed: ExternalHlsFeed,
+		signal: AbortSignal,
+		resolved?: { parent: string[]; generation: number },
+	): string {
+		const validUntil = Math.min(feed.expires, Date.now() + HLS_RESOURCE_TTL_MS);
+		const batch = new Map<string, ExternalHlsResource>();
+		const playlist = rewriteExternalHls(text, base, (target, kind, fallbackSuffix, identity) => {
+			const path = resolved ? [...resolved.parent, identity] : undefined;
+			if (path && path.length > MAX_RESOLVED_HLS_DEPTH) {
+				throw new Error('The HLS source has too many nested playlists');
+			}
+			const allowedOrigin = feed.resolver ? feed.resolver.allow(target) : privateOrigin;
+			const key = path ? ['external-hls-resolved', feed.scope, kind, path, kind === 'segment' ? target.href : null]
+				: ['external-hls', feed.scope, privateOrigin, kind, target.href];
+			const id = createHmac('sha256', this.secret).update(JSON.stringify(key)).digest('base64url');
+			const previous = batch.get(id);
+			if (previous && previous.url.href !== target.href) {
+				throw new Error('The HLS rendition is ambiguous');
+			}
+			batch.set(id, { url: target, allowedOrigin, feed, kind, validUntil,
+				...(path ? { resolved: { path, url: target, generation: resolved!.generation } } : {}) });
+			const suffix = kind === 'playlist' ? '.m3u8'
+				: /\.(?:web)?vtt$/iu.test(target.pathname) ? '.vtt'
+					: /\.(?:m4s|mp4|m4a|ts|aac|mp3|ac3|eac3|ec3)$/iu.exec(target.pathname)?.[0] ?? fallbackSuffix;
+			return `${this.origin}${EXTERNAL_MEDIA_WORKER_PREFIX}/resource/${id}${suffix}`;
+		});
+		signal.throwIfAborted();
+		this.resources.publish(feed, batch);
+		return playlist;
+	}
+
+	/** Resolve a checked file or HLS segment while preserving upstream range semantics. */
+	async media(url: URL, allowedOrigin: string | null, signal: AbortSignal, range?: string, resource?: ExternalHlsResource): Promise<IncomingMessage> {
+		if (resource?.resolved && resource.feed.resolver) {
+			return resource.feed.resolver.media(resource.resolved, signal, range);
+		}
+		const { response } = await openExternalMedia(url, allowedOrigin, signal, range);
+		return response;
+	}
+
+	/** Probe a finite source through the same restricted transport used during playback. */
+	async duration(url: URL, signal: AbortSignal): Promise<number> {
+		if (this.probes >= MAX_PROBES) {
+			throw new Error('External source probes are busy');
+		}
+		const id = randomUUID();
+		const expires = Date.now() + PROBE_TIMEOUT_MS;
+		const uri = externalMediaWorkerUrl(this.origin, this.secret, id, 'http-file', 'probe', expires);
+		this.durationProbes.set(id, { url, expires });
+		this.probes += 1;
+		try {
+			const { format, streams } = await this.probe(uri, ['-protocol_whitelist', 'http,tcp',
+				'-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts'], ['-show_entries', 'format=duration:stream=codec_type'], signal);
+			const durationMs = Math.round(Number(format?.duration) * 1_000);
+			if (!streams?.some(stream => stream.codec_type === 'video') || !Number.isSafeInteger(durationMs)
+				|| durationMs < 1 || durationMs > MAX_MEDIA_DURATION_MILLISECONDS) {
+				throw new Error('Could not detect a supported video duration');
+			}
+			return durationMs;
+		}
+		finally {
+			this.durationProbes.delete(id);
+			this.probes -= 1;
+			this.rtspHints.kick();
+		}
+	}
+
+	/** Verify that the current live source is delivering video packets before restarting a worker. */
+	async healthy(programId: string, type: ExternalMediaSourceType, signal: AbortSignal): Promise<boolean> {
+		if (type === 'http-file' || signal.aborted || this.probes >= MAX_PROBES) {
+			return false;
+		}
+		const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
+		this.probes += 1;
+		try {
+			const url = await this.source(programId, type);
+			if (!url) {
+				return false;
+			}
+			const rtsp = type === 'rtsp-live';
+			const uri = rtsp ? await this.rtspSource(url, probeSignal)
+				: externalMediaWorkerUrl(this.origin, this.secret, programId, type, 'health', Date.now() + PROBE_TIMEOUT_MS);
+			const input = rtsp ? ['-timeout', '5000000', '-protocol_whitelist', 'rtp,rtsp,udp,tcp,tls,crypto']
+				: ['-protocol_whitelist', 'http,tcp'];
+			const { streams } = await this.probe(uri, input, ['-count_packets', '-read_intervals', '%+#1',
+				'-select_streams', 'v:0', '-show_entries', 'stream=nb_read_packets'], probeSignal);
+			return streams?.some(stream => Number(stream.nb_read_packets) > 0) ?? false;
+		}
+		catch {
+			return false;
+		}
+		finally {
+			this.probes -= 1;
+			this.rtspHints.kick();
+		}
+	}
+
+	/** Admit metadata collection to the same bounded pool as health and duration checks. */
+	private async collectRtspHint(
+		signal: AbortSignal,
+		collect: (probeSignal: AbortSignal, probe: (uri: string) => Promise<unknown>) => Promise<void>,
+	): Promise<void> {
+		if (signal.aborted || this.probes >= MAX_PROBES) {
+			return;
+		}
+		const budget = AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
+		this.probes += 1;
+		try {
+			await collect(budget, uri => this.probe(uri, ['-timeout', '5000000',
+				'-protocol_whitelist', 'rtp,rtsp,udp,tcp,tls,crypto'], ['-show_entries', RTSP_HINT_ENTRIES], budget));
+		}
+		finally {
+			this.probes -= 1;
+		}
+	}
+
+	/** Run ffprobe for an admitted request and discard diagnostics that may contain source URLs. */
+	private async probe(uri: string, input: string[], output: string[], signal: AbortSignal): Promise<{
+		format?: { duration?: string }; streams?: Array<{ codec_type?: string; nb_read_packets?: string }>;
+	}> {
+		try {
+			const env = { ...process.env };
+			if (redactPlaybackDiagnostic(uri) !== uri) {
+				delete env.FFREPORT;
+			}
+			const { stdout } = await runProbe(
+				this.ffprobePath,
+				['-v', 'error', ...input, '-i', uri, ...output, '-of', 'json'],
+				{ signal, timeout: PROBE_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 128 * 1_024, env },
+			);
+			return JSON.parse(stdout);
+		}
+		catch {
+			throw new Error('Could not probe the external source');
+		}
+	}
+}

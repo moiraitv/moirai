@@ -74,7 +74,7 @@ defineExpose({ focusProgram });
 					<span class="program-definition-badges"><b class="program-type-badge" :class="`type-${programs[row.index]!.config.type}`">{{ programTypeLabel(programs[row.index]!.config.type) }}</b><span class="program-subtype-badge" :title="programDefinition(programs[row.index]!, allPrograms)">{{ programDefinition(programs[row.index]!, allPrograms) }}</span></span>
 				</button>
 				<ProgramThumbnails :items="statuses.get(programs[row.index]!.id)?.previewItems ?? []" />
-				<span class="program-management-count" :title="programUnavailableTooltip(statuses.get(programs[row.index]!.id))">{{ statuses.get(programs[row.index]!.id)?.previewPending ? 'Preparing…' : statuses.get(programs[row.index]!.id)?.indexedItemCount ?? '—' }}</span>
+				<span class="program-management-count" :title="programUnavailableTooltip(statuses.get(programs[row.index]!.id))">{{ programs[row.index]!.config.type === 'external-media' ? '—' : statuses.get(programs[row.index]!.id)?.previewPending ? 'Preparing…' : statuses.get(programs[row.index]!.id)?.indexedItemCount ?? '—' }}</span>
 				<span class="program-management-usage">{{ usages.get(programs[row.index]!.id) ?? 0 }}<small> references</small></span>
 				<ActionMenu :menu-class="row.start - (virtualizer.scrollOffset ?? 0) > (virtualizer.scrollRect?.height ?? 0) - programActionsSpace ? 'program-actions-above' : ''" :label="`Actions for ${programs[row.index]!.name}`"><template #trigger><Ellipsis :size="18" /></template><RouterLink :to="{ path: `/schedules/programs/${programs[row.index]!.id}`, query: route.query }">Edit Program</RouterLink><button type="button" @click="emit('delete', programs[row.index]!)">Delete Program</button></ActionMenu>
 			</article>

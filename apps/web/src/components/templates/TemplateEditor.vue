@@ -116,9 +116,11 @@ const editingId = computed(() => savedIdentity.value ?? (
 			? null
 			: String(route.params.id ?? '')));
 const programs = computed(() => scheduling.overview?.programs ?? []);
+const fillerPrograms = computed(() => programs.value.filter(program => program.config.type !== 'external-media'));
 const templates = computed(() => scheduling.overview?.templates ?? []);
 const selectedSlot = computed(() =>
 	draft.value?.slots.find((slot) => slot.id === selectedSlotId.value));
+const externalSlot = computed(() => programs.value.find(program => program.id === selectedSlot.value?.programId)?.config.type === 'external-media');
 const selectedBoundary = computed(() =>
 	draft.value?.boundaries.find((boundary) => boundary.leftSlotId === selectedSlotId.value));
 const sortedSlots = computed(() =>
@@ -1187,24 +1189,24 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 											</div>
 										</fieldset>
 										<GraphicsAssignmentEditor v-if="selectedSlot.programId" v-model="selectedSlot.graphicsAssignment" description="Applies only when content plays in this slot." @update:model-value="markChanged" />
-										<FillerAssignmentsEditor v-if="selectedSlot.programId" heading="Slot filler" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultFiller }" :overrides="{ 'pre-roll': selectedSlot.preRoll, 'mid-roll': selectedSlot.midRoll, 'post-roll': selectedSlot.postRoll, tail: selectedSlot.filler }">
-											<template #pre-roll><SlotFillerEditor v-model="selectedSlot.preRoll" kind="pre-roll" heading="Slot pre-roll" :programs="programs" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+										<FillerAssignmentsEditor v-if="selectedSlot.programId" heading="Slot filler" :tail-only="externalSlot" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultFiller }" :overrides="{ 'pre-roll': selectedSlot.preRoll, 'mid-roll': selectedSlot.midRoll, 'post-roll': selectedSlot.postRoll, tail: selectedSlot.filler }">
+											<template #pre-roll><SlotFillerEditor v-model="selectedSlot.preRoll" kind="pre-roll" heading="Slot pre-roll" :programs="fillerPrograms" @update:model-value="markChanged" @edit-program="editProgram" /></template>
 											<template #mid-roll><SlotFillerEditor
-												v-model="selectedSlot.midRoll" :programs="programs"
+												v-model="selectedSlot.midRoll" :programs="fillerPrograms"
 												@update:model-value="markChanged" @edit-program="editProgram" /></template>
-											<template #post-roll><SlotFillerEditor v-model="selectedSlot.postRoll" kind="post-roll" heading="Slot post-roll" :programs="programs" @update:model-value="markChanged" @edit-program="editProgram" /></template>
-											<template #tail><SlotTailFillerEditor v-model="selectedSlot.filler" :programs="programs" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+											<template #post-roll><SlotFillerEditor v-model="selectedSlot.postRoll" kind="post-roll" heading="Slot post-roll" :programs="fillerPrograms" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+											<template #tail><SlotTailFillerEditor v-model="selectedSlot.filler" :programs="fillerPrograms" @update:model-value="markChanged" @edit-program="editProgram" /></template>
 										</FillerAssignmentsEditor>
 									</AnimatedDisclosure>
 								</section>
 
 								<FillerAssignmentsEditor heading="Template default filler" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultFiller }">
-									<template #pre-roll><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="programs" heading="Template default pre-roll" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+									<template #pre-roll><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="fillerPrograms" heading="Template default pre-roll" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
 									<template #mid-roll><FillerAssignmentEditor
-										v-model="draft.defaultMidRoll" :programs="programs" heading="Template default mid-roll" eyebrow="Template behavior"
+										v-model="draft.defaultMidRoll" :programs="fillerPrograms" heading="Template default mid-roll" eyebrow="Template behavior"
 										@update:model-value="markChanged" @edit-program="editProgram" /></template>
-									<template #post-roll><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="programs" heading="Template default post-roll" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
-									<template #tail><TailFillerEditor v-model="draft.defaultFiller" :programs="programs" heading="Template default tail filler" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+									<template #post-roll><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="fillerPrograms" heading="Template default post-roll" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+									<template #tail><TailFillerEditor v-model="draft.defaultFiller" :programs="fillerPrograms" heading="Template default tail filler" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
 								</FillerAssignmentsEditor>
 								<GraphicsAssignmentEditor v-model="draft.graphicsAssignment" description="Applies when this Template is active." @update:model-value="markChanged" />
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	CHANNEL_EXTERNAL_LOGO_MAX_LENGTH,
 	CHANNEL_NUMBER_PATTERN,
+	CHANNEL_STARTUP_SEGMENTS,
 	channelCreateSchema,
 	channelUpdateSchema,
 	effectiveChannelTvgId,
@@ -14,6 +15,17 @@ describe('channel external contracts', () => {
 		expect(channelUpdateSchema.parse({ enabled: false }).enabled).toBe(false);
 		expect(channelUpdateSchema.parse({ name: 'Renamed' })).not.toHaveProperty('enabled');
 		expect(channelUpdateSchema.safeParse({ enabled: 'false' }).success).toBe(false);
+	});
+
+	it('accepts whole startup segment counts without changing them on unrelated patches', () => {
+		const { min, max, default: standard } = CHANNEL_STARTUP_SEGMENTS;
+		expect(channelUpdateSchema.parse({ name: 'Renamed' })).not.toHaveProperty('readySegmentCount');
+		for (const readySegmentCount of [min, standard, max]) {
+			expect(channelCreateSchema.parse({ number: '1', name: 'Camera', readySegmentCount }).readySegmentCount).toBe(readySegmentCount);
+		}
+		for (const readySegmentCount of [min - 1, max + 1, standard + 0.5]) {
+			expect(channelUpdateSchema.safeParse({ readySegmentCount }).success).toBe(false);
+		}
 	});
 
 	it('defaults new channels to Automatic while preserving explicit None', () => {

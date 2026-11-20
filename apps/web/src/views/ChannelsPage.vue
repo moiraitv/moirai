@@ -27,6 +27,7 @@ import {
 	Plus,
 	ImagePlus,
 	RadioTower,
+	SlidersHorizontal,
 	Trash2,
 	Upload,
 	Video,
@@ -35,6 +36,8 @@ import {
 	CHANNEL_LOGO_MAX_BYTES,
 	CHANNEL_LOGO_MAX_DIMENSION,
 	CHANNEL_NUMBER_PATTERN,
+	CHANNEL_STARTUP_SEGMENTS,
+	COPY_VIDEO_FALLBACK_FORMAT,
 	channelCreateSchema,
 	managedChannelLogoId,
 	type Channel,
@@ -97,6 +100,7 @@ const fallbackStatus = ref<FallbackFillerStatus | null>(null);
 const fallbackFile = ref<File | null>(null);
 const fallbackExpanded = useDisclosureState('channel-fallback', false);
 const guideTemplateExpanded = useDisclosureState('channel-guide-template', false);
+const advancedExpanded = useDisclosureState('channel-advanced', false);
 const removeFallbackOnSave = ref(false);
 const fallbackLoading = ref(false);
 const saving = ref(false);
@@ -169,11 +173,19 @@ const defaults = (): ChannelCreate => ({
 	ffprobePath: null,
 	disabledFilters: [],
 	preferredFilters: [],
+	readySegmentCount: undefined,
 });
 const form = reactive<ChannelCreate>(defaults());
+const startupSegments = computed({
+	get: () => form.readySegmentCount ?? CHANNEL_STARTUP_SEGMENTS.default,
+	set: (value: number) => {
+		form.readySegmentCount = value === CHANNEL_STARTUP_SEGMENTS.default && formBaseline.value?.readySegmentCount === undefined
+			? undefined : value;
+	},
+});
 const { prediction: accelerationPrediction, text: accelerationPredictionText } = useHardwareAccelerationPrediction(
 	() => showForm.value && form.video.accel === 'automatic' ? {
-		format: form.video.format,
+		format: form.video.format ?? COPY_VIDEO_FALLBACK_FORMAT,
 		bitDepth: form.video.bitDepth,
 		width: form.video.width,
 		height: form.video.height,
@@ -1180,6 +1192,25 @@ useDraftProtection(() => showForm.value && channelFormDirty.value && retained.un
 							:disabled="saving || deleting"
 							@validation-error="error = $event"
 						/>
+					</FormDisclosure>
+					<FormDisclosure v-model:open="advancedExpanded" class="channel-advanced-disclosure">
+						<template #summary>
+							<span class="form-disclosure-icon" aria-hidden="true"><SlidersHorizontal :size="26" /></span>
+							<span class="form-disclosure-copy"><strong>Advanced</strong></span>
+							<ChevronDown class="form-disclosure-chevron" :size="22" aria-hidden="true" />
+						</template>
+						<div class="channel-advanced-fields">
+							<label>
+								<span>Startup segments</span>
+								<input
+									v-model.number="startupSegments" type="range" :min="CHANNEL_STARTUP_SEGMENTS.min"
+									:max="CHANNEL_STARTUP_SEGMENTS.max" step="1" :aria-valuetext="`${startupSegments} segments`"
+									aria-describedby="channel-startup-segments-help" :disabled="saving || deleting"
+								/>
+								<small class="channel-startup-segments-value" aria-hidden="true">{{ startupSegments }}</small>
+							</label>
+							<small id="channel-startup-segments-help">Wait for this many HLS segments before starting playback. Fewer segments can start sooner but may cause more buffering. Default {{ CHANNEL_STARTUP_SEGMENTS.default }}.</small>
+						</div>
 					</FormDisclosure>
 					<p v-if="error" class="notice error">{{ error }}</p>
 				</div>

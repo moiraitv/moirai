@@ -26,6 +26,7 @@ export function useProgramEditorBootstrap(options: ProgramEditorBootstrapOptions
 	const editingId = computed(() => savedIdentity.value ?? options.identity() ?? null);
 	const programs = shallowRef<SchedulingProgram[]>([]);
 	const editorBaseline = computed(() => programs.value.find(program => program.id === editingId.value));
+	const savedSourceUrl = computed(() => editorBaseline.value?.sourceUrl ?? '');
 	let sequence = 0;
 
 	/** Restore the latest requested draft only after its saved definitions and libraries arrive. */
@@ -54,9 +55,16 @@ export function useProgramEditorBootstrap(options: ProgramEditorBootstrapOptions
 				missingProgram.value = true;
 				return;
 			}
-			await options.restoreDraft(baseline);
+			const program = baseline?.config.type === 'external-media' ? await api.program(baseline.id) : baseline;
+			if (owner !== sequence) {
+				return;
+			}
+			if (program !== baseline && program) {
+				rememberSavedProgram(program);
+			}
+			await options.restoreDraft(program);
 			if (owner === sequence) {
-				options.onDraftReady(baseline);
+				options.onDraftReady(program);
 			}
 		}
 		catch (cause) {
@@ -71,6 +79,11 @@ export function useProgramEditorBootstrap(options: ProgramEditorBootstrapOptions
 		}
 	}
 
+	/** Keep the current Program and its canonical source URL as the editor baseline. */
+	function rememberSavedProgram(program: SchedulingProgram): void {
+		programs.value = [...programs.value.filter(entry => entry.id !== program.id), program];
+	}
+
 	watch(options.identity, id => {
 		if (id !== undefined && (id === null || id !== savedIdentity.value)) {
 			savedIdentity.value = null;
@@ -81,5 +94,6 @@ export function useProgramEditorBootstrap(options: ProgramEditorBootstrapOptions
 	onScopeDispose(() => {
 		sequence += 1;
 	});
-	return { editingId, savedIdentity, editorReady, editorOpen, initialLoading, initialError, missingProgram, programs, editorBaseline, loadEditor };
+	return { editingId, savedIdentity, editorReady, editorOpen, initialLoading, initialError, missingProgram,
+		programs, editorBaseline, loadEditor, savedSourceUrl, rememberSavedProgram };
 }

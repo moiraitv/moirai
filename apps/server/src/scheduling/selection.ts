@@ -807,6 +807,9 @@ export function selectProgram(
 		const media = chooseSimilarity(programId, consumerKey, state, context, fitSeconds, fitMode);
 		return media ? { media, state, programAncestry: [...ancestry, programId] } : null;
 	}
+	if (program.config.type === 'external-media') {
+		return null;
+	}
 
 	const fingerprints = stateFingerprints(program, context);
 	const record = stateFor(

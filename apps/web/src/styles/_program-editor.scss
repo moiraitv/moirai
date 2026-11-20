@@ -15,11 +15,14 @@
 	overflow: auto;
 }
 
-.program-editor-layout {
-	min-height: 0;
+.program-editor-scroll > .resource-usage-layout > .resource-usage-main {
 	display: grid;
-	grid-template-columns: 195px minmax(0, 1fr);
-	overflow: auto;
+	align-self: stretch;
+}
+
+.program-editor-layout {
+	display: grid;
+	grid-template-columns: 224px minmax(0, 1fr);
 }
 
 .program-editor-rail {

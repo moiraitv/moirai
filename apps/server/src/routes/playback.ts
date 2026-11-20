@@ -1,4 +1,3 @@
-import { createReadStream } from 'node:fs';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
@@ -37,6 +36,9 @@ const sessionFileParamsSchema = z.object({
 	channelId: z.uuid(),
 	filename: z.string().min(1).max(180),
 });
+
+/** Identify a generated segment independently of numbered filenames reused by workers. */
+const sessionFileQuerySchema = z.object({ generation: z.uuid().optional() });
 
 /** Bounded preference-summary query. */
 const viewingPreferenceQuerySchema = z.object({
@@ -262,6 +264,7 @@ export function registerPlaybackRoutes(
 			authentication: 'public',
 			description: 'Returns a playlist, WebVTT captions, or an MPEG-TS segment based on the validated filename.',
 			params: sessionFileParamsSchema,
+			querystring: sessionFileQuerySchema,
 			response: {
 				200: multiContentResponse('Generated playback artifact', {
 					'application/vnd.apple.mpegurl': textBodySchema,
@@ -273,17 +276,32 @@ export function registerPlaybackRoutes(
 		}),
 	}, async (request, reply) => {
 		const { channelId, filename } = sessionFileParamsSchema.parse(request.params);
-		let file: string;
+		const { generation } = sessionFileQuerySchema.parse(request.query);
+		let artifact: Awaited<ReturnType<PlaybackEngine['openSessionFile']>>;
 		try {
-			file = await playback.sessionFile(channelId, filename, playbackClient(request));
+			artifact = await playback.openSessionFile(channelId, filename, playbackClient(request), generation);
 		}
 		catch {
 			throw app.httpErrors.notFound('Session file not found');
 		}
-		return reply
+		const playlist = filename.endsWith('.m3u8');
+		reply
 			.type(sessionContentType(filename))
-			.header('Cache-Control', filename.endsWith('.m3u8') ? 'no-cache' : 'private, max-age=30')
-			.header('X-Content-Type-Options', 'nosniff')
-			.send(createReadStream(file));
+			.header('Cache-Control', playlist ? 'no-cache' : generation ? 'private, max-age=30' : 'no-store')
+			.header('X-Content-Type-Options', 'nosniff');
+		if (playlist) {
+			try {
+				const contents = await artifact.handle.readFile('utf8');
+				const published = playback.sessionPlaylist(channelId, artifact.generation, contents);
+				if (published === null) {
+					throw app.httpErrors.notFound('Session file not found');
+				}
+				return reply.send(published);
+			}
+			finally {
+				await artifact.handle.close();
+			}
+		}
+		return reply.send(artifact.handle.createReadStream());
 	});
 }

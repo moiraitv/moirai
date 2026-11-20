@@ -23,6 +23,9 @@ it('accepts inherited credits on Convert channels while preserving explicit over
 	const template = await repository.createScheduleTemplate(scheduleTemplateCreateSchema.parse({ name: 'Daily', boundaries: [{ id: randomUUID(), leftSlotId: slotId, rightSlotId: slotId, targetSeconds: 86400, policy: 'hard', maxDriftSeconds: 0, fallback: 'reject-start' }], slots: [{ id: slotId, startSeconds: 0, programId: sequence.id }] }));
 	const channel = await repository.createChannel(channelCreateSchema.parse({ number: '1', name: 'Converted', subtitleMode: 'convert' }));
 	const schedule = channelScheduleConfigSchema.parse({ defaultTemplateId: template.id });
+	if (leaf.config.type !== 'content') {
+		throw new Error('Expected content fixture');
+	}
 	await expect(repository.setChannelSchedule(channel.id, schedule)).resolves.toBeTruthy();
 	await repository.updateProgram(leaf.id, { config: { ...leaf.config, subtitlePreferences: { creditsTemplateId: null } } });
 	await expect(repository.setChannelSchedule(channel.id, schedule)).resolves.toMatchObject({ channelId: channel.id });
@@ -43,7 +46,10 @@ async function fixture() {
 	databases.push(database);
 	const repository = new Repository(database.db);
 	const leaf = await repository.createProgram({ name: 'Leaf', config: { type: 'content', source: { type: 'item', itemId: randomUUID() }, strategy: { type: 'sequential' } } });
-	return { database, repository, leaf };
+	if (leaf.config.type !== 'content') {
+		throw new Error('Expected content fixture');
+	}
+	return { database, repository, leaf: { ...leaf, config: leaf.config } };
 }
 
 async function assign(repository: Repository, programId: string) {

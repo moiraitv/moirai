@@ -4,6 +4,7 @@ import type { AnyFillerPreset, AnyFillerPresetCreate, FillerKind } from '@moirai
 import type { MidRollPreset, MidRollPresetCreate } from '@moirai/shared';
 import { XMLTV_EPG_DAYS, type AiProgress, type AiProgressDetails } from '@moirai/shared';
 import { readAiSelection } from './ai-selection-stream';
+import type { ExternalResolver, ExternalResolverCreate, ExternalResolverSummary, ExternalResolverTestResult } from '@moirai/shared';
 import { aiGenerationSchema, type AiGeneration, type AiGenerationRequest } from '@moirai/shared';
 import type { AiContentSelectionRequest, AiContentSelectionResponse, AiStatus, AiSettingsSave, AiSettingsStatus, AiProvider, SequencePreview } from '@moirai/shared';
 import type { ProgramConfig, SchedulingProgramStatus } from '@moirai/shared';
@@ -46,13 +47,13 @@ import type {
 	MediaItemDetail,
 	MediaSort,
 	MediaSourcePickerResult,
-	ProgramCreate,
+	ProgramCreateRequest,
 	ProgramContentBrowseRequest,
 	QuickChannelQueryPreviewRequest,
 	QuickChannelSetupCreate,
 	ProgramItemAddition,
 	ProgramItemAdditionResult,
-	ProgramUpdate,
+	ProgramUpdateRequest,
 	ScheduleGuide,
 	GuideSegmentDetail,
 	ScheduleTemplate,
@@ -290,6 +291,13 @@ export const api = {
 	createMidRollPreset: (body: MidRollPresetCreate) => request<MidRollPreset>('/api/v1/mid-roll-presets', { method: 'POST', body: JSON.stringify(body) }),
 	updateMidRollPreset: (id: string, body: MidRollPresetCreate) => request<MidRollPreset>(`/api/v1/mid-roll-presets/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
 	deleteMidRollPreset: (id: string) => request<void>(`/api/v1/mid-roll-presets/${id}`, { method: 'DELETE' }),
+	externalResolvers: () => request<ExternalResolverSummary[]>('/api/v1/external-resolvers'),
+	externalResolver: (id: string) => request<ExternalResolver>(`/api/v1/external-resolvers/${id}`),
+	createExternalResolver: (body: ExternalResolverCreate) => request<ExternalResolver>('/api/v1/external-resolvers', { method: 'POST', body: JSON.stringify(body) }),
+	updateExternalResolver: (id: string, body: ExternalResolverCreate) => request<ExternalResolver>(`/api/v1/external-resolvers/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+	deleteExternalResolver: (id: string) => request<void>(`/api/v1/external-resolvers/${id}`, { method: 'DELETE' }),
+	testExternalResolver: (resolver: ExternalResolverCreate, inputUrl: string, signal: AbortSignal) =>
+		request<ExternalResolverTestResult>('/api/v1/external-resolvers/test', { method: 'POST', body: JSON.stringify({ resolver, inputUrl }), signal }),
 	encodingProfiles: () => request<EncodingProfile[]>('/api/v1/encoding-profiles'),
 	createEncodingProfile: (body: EncodingProfileCreate) => request<EncodingProfile>('/api/v1/encoding-profiles', { method: 'POST', body: JSON.stringify(body) }),
 	updateEncodingProfile: (id: string, body: EncodingProfileCreate) => request<EncodingProfile>(`/api/v1/encoding-profiles/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -518,6 +526,7 @@ export const api = {
 	schedulingOverview: () => request<SchedulingOverview>('/api/v1/scheduling/overview'),
 	schedulingConfiguration: () => request<SchedulingOverview>('/api/v1/scheduling/overview?includeProgramStatuses=false'),
 	programs: () => request<SchedulingProgram[]>('/api/v1/programs'),
+	program: (id: string, signal?: AbortSignal) => request<SchedulingProgram>(`/api/v1/programs/${id}`, signal ? { signal } : undefined),
 	aiStatus: () => request<AiStatus>('/api/v1/ai'),
 	aiSettings: () => request<AiSettingsStatus>('/api/v1/ai/settings'),
 	saveAiSettings: (body: AiSettingsSave) => request<AiSettingsStatus>('/api/v1/ai/settings', { method: 'PUT', body: JSON.stringify(body) }),
@@ -540,12 +549,16 @@ export const api = {
 			...(signal ? { signal } : {}),
 			body: JSON.stringify(body),
 		}, response => readAiSelection(response, onProgress)),
-	createProgram: (body: ProgramCreate) =>
+	detectExternalMediaDuration: (body: { sourceUrl: string } | { programId: string }, signal: AbortSignal) =>
+		request<{ durationMs: number }>('/api/v1/programs/external-media/duration', {
+			method: 'POST', body: JSON.stringify(body), signal,
+		}),
+	createProgram: (body: ProgramCreateRequest) =>
 		request<SchedulingProgram>('/api/v1/programs', {
 			method: 'POST',
 			body: JSON.stringify(body),
 		}),
-	updateProgram: (id: string, body: ProgramUpdate) =>
+	updateProgram: (id: string, body: ProgramUpdateRequest) =>
 		request<SchedulingProgram>(`/api/v1/programs/${id}`, {
 			method: 'PATCH',
 			body: JSON.stringify(body),

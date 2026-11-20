@@ -6,6 +6,7 @@ import { graphicsAssignmentsForSegment, graphicsPreparationBudget, isGraphicsEli
 import { GraphicsSnapshotBusyError, type GraphicsSnapshots } from './snapshots.js';
 import { graphicsContexts, graphicsTiming, prepareGraphicsLayer } from './render.js';
 import { GraphicsAttachmentBoundsUnavailable, transformedGraphics } from './transforms.js';
+import { externalPlayoutSegmentId } from '../playback/external-media-reference.js';
 
 /** A schema-validated document emitted by the scheduling worker. */
 interface PlayoutDocument {
@@ -58,7 +59,7 @@ export async function decorateGraphics(
 	snapshots: GraphicsSnapshots,
 	ffprobe = 'ffprobe',
 	timeZone = 'UTC',
-	clock?: GraphicsClock,
+	clock?: Pick<GraphicsClock, 'layer'>,
 	contexts?: Map<string, GraphicsContext>,
 ): Promise<{ files: Map<string, string>; issue?: string; used: Map<string, number> }> {
 	const started = performance.now();
@@ -74,7 +75,7 @@ export async function decorateGraphics(
 	const candidates = documents.flatMap(({ document }) => document.items).filter(item => Date.parse(item.finish) > now);
 	for (const item of candidates) {
 		// Physical parts and daily clips append their identifiers to the original segment ID.
-		const segment = segmentById.get(item.id.replace(/:\d{4}-\d{2}-\d{2}(?::\d+)?$/, ''));
+		const segment = segmentById.get(externalPlayoutSegmentId(item.id) ?? item.id.replace(/:\d{4}-\d{2}-\d{2}(?::\d+)?$/, ''));
 		if (!segment || !isGraphicsEligible(segment)) {
 			continue;
 		}

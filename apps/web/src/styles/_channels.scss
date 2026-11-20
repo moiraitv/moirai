@@ -666,6 +666,35 @@ legend {
 	}
 }
 
+.channel-advanced-fields {
+	display: grid;
+	gap: 0.5rem;
+	padding: 1rem;
+
+	label {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 2ch;
+		align-items: center;
+		column-gap: 0.75rem;
+
+		span {
+			grid-column: 1 / -1;
+		}
+	}
+
+	input[type='range'] {
+		width: 100%;
+		margin: 0;
+		padding: 0;
+		accent-color: var(--accent);
+	}
+
+	.channel-startup-segments-value {
+		text-align: end;
+		font-variant-numeric: tabular-nums;
+	}
+}
+
 .channel-editor-modal {
 	.channel-schedule-link {
 		margin-bottom: 1rem;

@@ -68,6 +68,9 @@ export function helpTopicForPath(pathname: string): string {
 	if (pathname.startsWith('/channels')) {
 		return 'channels.manage';
 	}
+	if (pathname.startsWith('/playback/external-resolvers')) {
+		return 'playback.external-resolvers';
+	}
 	if (pathname.startsWith('/playback/credit-templates')) {
 		return 'playback.credit-templates';
 	}

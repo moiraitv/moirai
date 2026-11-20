@@ -74,7 +74,7 @@ These are the application defaults. The Docker image overrides `MOIRAI_HOST` to 
 | `MOIRAI_PLAYBACK_STREAM_DIR` | `<data>/streams` | Ephemeral HLS worker output |
 | `MOIRAI_PLAYBACK_PLAYOUT_DIR` | `<data>/playout` | Private validated daily playout documents |
 | `MOIRAI_PLAYOUT_SYNC_INTERVAL_SECONDS` | `60` | Seconds between playback schedule updates |
-| `MOIRAI_PLAYBACK_READY_TIMEOUT_MS` | `30000` | Deadline for a new HLS worker to become ready |
+| `MOIRAI_PLAYBACK_READY_TIMEOUT_MS` | `30000` | Base deadline for a new HLS worker to become ready. Moirai adds time for a channel buffer above three segments and a bounded grace period for external live input. |
 | `MOIRAI_PLAYBACK_STOP_GRACE_MS` | `5000` | Grace before a channel worker is force-stopped |
 | `ETV_NEXT_DIR` | Unset | Optional alternate developer checkout for Next |
 

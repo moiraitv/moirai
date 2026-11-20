@@ -169,7 +169,7 @@ export function writerRepository(repository: Repository, writer: DatabaseWriter)
 						}
 						const result = await writer.execute(
 							{ domain, method: property, args } as WriteCommand,
-							domain === 'semantic' || domain === 'preferences' || (domain === 'root'
+							domain === 'semantic' || domain === 'preferences' || (domain === 'rtspProbeHints' && property === 'discard') || (domain === 'root'
 								&& ['recoverInterruptedScans', 'beginScan', 'reconcileScan', 'applyMissingItemPresence', 'failScan', 'cancelScan', 'pruneScanHistory', 'markTimelinePending', 'markTimelineFailed', 'commitMaterializedTimeline', 'recordViewingPreference', 'pruneViewingPreferences', 'setWatcherStatus', 'markChangeDetected'].includes(property)),
 						);
 						if (domain === 'semantic' || domain === 'preferences' || domain === 'fillerPresets'

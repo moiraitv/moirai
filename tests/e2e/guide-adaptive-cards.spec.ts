@@ -34,7 +34,7 @@ async function installAdaptiveFixture(page: Page): Promise<void> {
 	});
 	await page.route('**/api/v1/channels/*/guide-segments/*', async route => {
 		await route.fulfill({ json: {
-			segment: { title: 'Selected short item', start: '2026-10-21T00:00:01Z', finish: '2026-10-21T00:01:01Z' },
+			segment: { title: 'Selected short item', start: '2026-10-21T00:00:01Z', finish: '2026-10-21T00:01:01Z', externalSourceType: 'hls-live' },
 			media: null, catalogItemPresent: false,
 			source: { role: 'primary', programId: null, templateId: 'fixture', programName: null, templateName: null, libraryId: null, libraryName: null },
 		} });
@@ -63,6 +63,15 @@ async function expectContainedCards(page: Page): Promise<void> {
 		expect(row[0]!.width).toBeLessThan(1);
 	}
 }
+
+test('omits the catalog availability warning for an external Guide airing', async ({ page }) => {
+	await installAdaptiveFixture(page);
+	await page.goto('/guide');
+	await page.locator('button.guide-listing-strip').nth(1).press('Enter');
+	const detail = page.getByRole('dialog', { name: 'Selected short item' });
+	await expect(detail).toBeVisible();
+	await expect(detail.getByText('The media source is temporarily unavailable.', { exact: true })).toHaveCount(0);
+});
 
 for (const width of [390, 1440]) {
 	test(`adapts Guide cards without overlap at ${width}px`, async ({ page }) => {

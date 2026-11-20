@@ -151,19 +151,26 @@ export async function openGraphicsClock(timeZone: string) {
 	const secret = randomBytes(32);
 	const formatter = graphicsTimeFormatter(timeZone, true);
 	const active = new Set<AbortController>();
-	const server = createServer((request, response) => {
-		const match = /^\/clock\/([\w-]{1,512})\.([a-f0-9]{64})$/.exec(request.url ?? '');
+	/** Recover render settings only from a descriptor issued by this clock. */
+	function signedSettings(path: string): ClockRequest | undefined {
+		const match = /^\/clock\/([\w-]{1,512})\.([a-f0-9]{64})$/.exec(path);
 		const token = match?.[1];
-		if (request.method !== 'GET' || !token
-			|| !timingSafeEqual(Buffer.from(match[2]!, 'hex'), signature(token))) {
+		if (!token || !timingSafeEqual(Buffer.from(match[2]!, 'hex'), signature(token))) {
+			return undefined;
+		}
+		return clockRequest.safeParse(JSON.parse(Buffer.from(token, 'base64url').toString('utf8'))).data;
+	}
+
+	const server = createServer((request, response) => {
+		const settings = request.method === 'GET' ? signedSettings(request.url ?? '') : undefined;
+		if (!settings) {
 			response.writeHead(404).end();
 			return;
 		}
 
-		const settings = clockRequest.safeParse(JSON.parse(Buffer.from(token, 'base64url').toString('utf8')));
 		const offsetHeader = request.headers['x-etv-offset-ms'];
 		const offset = typeof offsetHeader === 'string' && /^\d{1,8}$/.test(offsetHeader) ? Number(offsetHeader) : NaN;
-		if (!settings.success || !Number.isFinite(offset) || offset >= settings.data.duration || active.size >= 256) {
+		if (!Number.isFinite(offset) || offset >= settings.duration || active.size >= 256) {
 			response.writeHead(503).end();
 			return;
 		}
@@ -173,7 +180,7 @@ export async function openGraphicsClock(timeZone: string) {
 		const controller = new AbortController();
 		active.add(controller);
 		response.once('close', () => controller.abort());
-		void pipeline(Readable.from(clockFrames(settings.data, offset, formatter, controller.signal)), response, { signal: controller.signal }).catch(() => response.destroy()).finally(() => active.delete(controller));
+		void pipeline(Readable.from(clockFrames(settings, offset, formatter, controller.signal)), response, { signal: controller.signal }).catch(() => response.destroy()).finally(() => active.delete(controller));
 	});
 
 	/** Authenticate a bounded render request without storing state for every published item. */
@@ -190,6 +197,12 @@ export async function openGraphicsClock(timeZone: string) {
 	});
 	const port = (server.address() as AddressInfo).port;
 
+	/** Sign a render window including the wall-clock time at its first frame. */
+	function clockUri(settings: ClockRequest): string {
+		const token = Buffer.from(JSON.stringify(settings)).toString('base64url');
+		return `http://127.0.0.1:${port}/clock/${token}.${signature(token).toString('hex')}`;
+	}
+
 	return {
 		/** Produce an internal source descriptor with probe metadata and no disk lease. */
 		async layer(layer: ClockLayer, start: number, duration: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string): Promise<EtvCanvasGraphicsLayer | null> {
@@ -202,17 +215,26 @@ export async function openGraphicsClock(timeZone: string) {
 				...layer.badge, start, duration, width: size.width, height: size.height,
 				opacity: layer.opacity,
 			});
-			const token = Buffer.from(JSON.stringify(settings)).toString('base64url');
 			return {
 				kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x, y } },
 				source: {
-					source_type: 'http', uri: `http://127.0.0.1:${port}/clock/${token}.${signature(token).toString('hex')}`,
+					source_type: 'http', uri: clockUri(settings),
 					reconnect: false, timeout_us: 5_000_000,
 					probe_hint: { format_name: 'apng', video: [{
 						codec: 'apng', width: size.width, height: size.height, pix_fmt: 'rgba', stream_index: 0, frame_rate: '1/1',
 					}] },
 				},
 			};
+		},
+		/** Keep the published end while rebasing a dynamic item's clock to the join position. */
+		resume(layer: EtvCanvasGraphicsLayer, offset: number): EtvCanvasGraphicsLayer | undefined {
+			const address = URL.parse(layer.source.uri);
+			const settings = address && signedSettings(address.pathname);
+			if (!settings || offset < 0 || offset >= settings.duration) {
+				return undefined;
+			}
+			const uri = clockUri({ ...settings, start: settings.start + offset, duration: settings.duration - offset });
+			return { ...layer, source: { ...layer.source, uri } };
 		},
 		/** End producers before releasing the loopback listener. */
 		async close(): Promise<void> {

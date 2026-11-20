@@ -1,5 +1,6 @@
 import type { PreparedAudio } from './audio-selection.js';
 import type { PreparedSubtitles } from './subtitle-assets.js';
+import { externalFileRevision, externalMediaWorkerUrl } from './external-media-reference.js';
 import { Temporal } from '@js-temporal/polyfill';
 import {
 	toEtvPlayout,
@@ -25,6 +26,7 @@ export const FALLBACK_ITEM_MAX_MILLISECONDS = 5 * 60 * 1_000;
 export interface RemoteMediaPublishOptions {
 	origin: string;
 	secret: string;
+	fileRevisions?: ReadonlyMap<string, string>;
 }
 
 /** Effective fallback selected for one channel. */
@@ -74,6 +76,32 @@ export function playoutItems(
 	const finish = Temporal.Instant.compare(segmentFinish, windowEnd) > 0 ? windowEnd : segmentFinish;
 	if (Temporal.Instant.compare(start, finish) >= 0) {
 		return [];
+	}
+
+	if (segment.externalSourceType && segment.programId) {
+		if (!remoteMedia) {
+			throw new Error('External media needs a signed playback address');
+		}
+		const id = `external:${segment.id}:${date}`;
+		const uri = externalMediaWorkerUrl(
+			remoteMedia.origin,
+			remoteMedia.secret,
+			segment.programId,
+			segment.externalSourceType,
+			id,
+			finish.epochMilliseconds + MEDIA_STREAM_GRACE_MILLISECONDS,
+			segment.externalSourceType === 'http-file'
+				? remoteMedia.fileRevisions?.get(segment.programId) ?? externalFileRevision(remoteMedia.secret, null)
+				: undefined,
+		);
+		const live = segment.externalSourceType !== 'http-file';
+		const offset = Math.round((segment.sourceStartSeconds * 1_000) + elapsedMilliseconds(segmentStart, start));
+		const item = { id, uri, start: start.toString(), finish: finish.toString(),
+			inPointMs: live || offset === 0 ? null : offset,
+			outPointMs: live ? null : offset + Math.round(elapsedMilliseconds(start, finish)) };
+		return segment.externalSourceType === 'rtsp-live'
+			? [{ type: 'external-rtsp', ...item }]
+			: [{ type: 'http', live, ...item }];
 	}
 
 	if (segment.role === 'dead-air' || !segment.playbackPath) {

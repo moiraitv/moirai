@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import type { GraphicsAssignment } from '@moirai/shared';
 import GraphicsAssignmentEditor from '../graphics/GraphicsAssignmentEditor.vue';
 import ProgramAiSource from './ProgramAiSource.vue';
 import { useProgramDraft, type SequenceDraftEntry } from './program-draft';
 import { useAuthenticationStore } from '../../stores/authentication';
 import SequenceGuidePreview from './SequenceGuidePreview.vue';
-import { AI_DEFAULT_RESULT_COUNT, type AiResultCount, type SequenceOrdering } from '@moirai/shared';
 import SequenceOrderingEditor from './SequenceOrderingEditor.vue';
 import ResourceUsage from '../ResourceUsage.vue';
 import { useDraftProtection } from '../../draft-protection';
@@ -13,18 +11,17 @@ import PageHelpButton from '../PageHelpButton.vue';
 import { useDisclosureState } from '../../disclosure-state';
 import ProgramMetadataEditor from './ProgramMetadataEditor.vue';
 import ProgramPlaybackPreferences from './ProgramPlaybackPreferences.vue';
-import type { AudioPreferences, SubtitlePreferences } from '@moirai/shared';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
+	AI_DEFAULT_RESULT_COUNT, DEFAULT_SIMILARITY_QUANTITY, DEFAULT_SEMANTIC_EXCLUSION_STRICTNESS, DEFAULT_SIMILARITY_VARIETY,
+	type AiResultCount, type SequenceOrdering, type AudioPreferences, type SubtitlePreferences,
+	type ExternalMediaSourceType, type ProgramConfig, type GraphicsAssignment,
 	catalogProgramItemFilterSchema,
 	mergeContentExclusions,
 	MAX_EXPLICIT_MEDIA_GROUPS,
 	programMetadataSchema,
-	type ContentExclusions,
-	type MediaGenreFacet,
-	type MediaGroup,
-	type MediaItem,
-	type MediaSourcePickerEntry,
+	type ContentExclusions, type MediaGenreFacet, type MediaGroup,
+	type MediaItem, type MediaSourcePickerEntry,
 	type ProgramCreate,
 	type ProgramContentSource,
 	type SchedulingProgram,
@@ -48,9 +45,10 @@ import ProgramPlaybackOrder from './ProgramPlaybackOrder.vue';
 import type { MediaSelectionProps } from './media-selection';
 import MediaSelectionDrawer from './MediaSelectionDrawer.vue';
 import ProgramTypeRail from './ProgramTypeRail.vue';
+import ExternalMediaProgramEditor from './ExternalMediaProgramEditor.vue';
+import { externalMediaDraftFields, externalMediaProgramDraft } from './external-media-program-draft';
 import ProgramSourceBrowser from './ProgramSourceBrowser.vue';
 import SelectionStrategyEditor from './SelectionStrategyEditor.vue';
-import { DEFAULT_SIMILARITY_QUANTITY, DEFAULT_SEMANTIC_EXCLUSION_STRICTNESS, DEFAULT_SIMILARITY_VARIETY } from '@moirai/shared';
 import SimilarityProgramEditor from './SimilarityProgramEditor.vue';
 import SequenceProgramEditor from './SequenceProgramEditor.vue';
 import { itemsInReferenceOrder, manualOrderFromDisplay, mergeVisibleManualOrder } from './selected-media-order';
@@ -80,6 +78,7 @@ const scheduling = useSchedulingStore();
 const librariesStore = useLibrariesStore();
 const channelsStore = useChannelsStore();
 const saving = ref(false);
+const externalProbePending = ref(false);
 let allowRouteLeave = false;
 const error = ref('');
 const aiConfigured = ref(false);
@@ -110,7 +109,8 @@ let selectedGroupsLoadSequence = 0;
 let unsubscribeLiveEvents: (() => void) | undefined;
 const genres = ref<MediaGenreFacet[]>([]);
 const queryPreviewRevision = ref(0);
-const { editingId, savedIdentity, editorReady, editorOpen, initialLoading, initialError, missingProgram, programs, editorBaseline, loadEditor }
+const { editingId, savedIdentity, editorReady, editorOpen, initialLoading, initialError, missingProgram,
+	programs, editorBaseline, loadEditor, savedSourceUrl, rememberSavedProgram }
 	= useProgramEditorBootstrap({
 		identity: () => props.embedded ? props.programId ?? undefined
 			: route.params.id === 'new' ? null : typeof route.params.id === 'string' ? route.params.id : undefined,
@@ -243,7 +243,11 @@ const form = reactive({
 	audioPreferences: {} as AudioPreferences,
 	name: '',
 	metadataRows: [] as Array<{ id: string; key: string; value: string }>,
-	type: 'content' as 'content' | 'sequence' | 'similarity' | 'theme',
+	type: 'content' as ProgramConfig['type'],
+	externalSourceType: 'http-file' as ExternalMediaSourceType,
+	externalUrl: '',
+	externalDuration: 0,
+	externalResolverId: '',
 	sourceProgramId: '',
 	theme: '',
 	variety: DEFAULT_SIMILARITY_VARIETY,
@@ -300,13 +304,15 @@ const metadataValid = computed(() => form.metadataRows.length === Object.keys(me
 	&& programMetadataSchema.safeParse(metadata.value).success);
 const originalSnapshot = ref(draftSnapshot());
 const previewProgramNames = computed(() => new Map(programs.value.map(program => [program.id, program.name])));
-const isDirty = computed(() => metadataDirty.value || draftSnapshot() !== originalSnapshot.value);
+const pendingSourceUrl = computed(() => form.externalUrl.trim() !== savedSourceUrl.value);
+const isDirty = computed(() => metadataDirty.value || draftSnapshot() !== originalSnapshot.value || pendingSourceUrl.value);
 const aiDraft = useProgramDraft(form, () => draftIdentity.value, () => `moirai:ai-draft:${authentication.state?.identity?.id ?? 'anonymous'}:${draftIdentity.value}`, () => isDirty.value, () => metadataDirty.value);
-const { generation: aiGeneration, warning: aiDraftWarning } = aiDraft;
+const { generation: aiGeneration } = aiDraft;
+const hasPendingChanges = computed(() => isDirty.value || Boolean(aiGeneration.value));
 
 /** Compare the active draft while retaining alternate Sequence quantities for mode switches. */
 function draftSnapshot(): string {
-	const draft = { ...form, metadataRows: undefined, aiResultLimit: AI_DEFAULT_RESULT_COUNT };
+	const draft = { ...form, externalUrl: undefined, metadataRows: undefined, aiResultLimit: AI_DEFAULT_RESULT_COUNT };
 	if (form.type === 'sequence') {
 		const ordering = sequenceOrdering();
 		return JSON.stringify({ ...draft, entries: sequenceEntries(), seed: 'seed' in ordering ? ordering.seed : '' });
@@ -327,6 +333,8 @@ function resetForm(program?: SchedulingProgram): void {
 	form.graphicsAssignment = program?.config.graphicsAssignment;
 	form.subtitlePreferences = cloneContractValue(program?.config.subtitlePreferences ?? {});
 	form.type = program?.config.type ?? 'content';
+	form.externalUrl = program?.sourceUrl ?? '';
+	Object.assign(form, externalMediaDraftFields(program?.config));
 	form.excludedItemIds = program?.config.type === 'similarity' || program?.config.type === 'theme' ? [...program.config.excludedItemIds ?? []] : [];
 	form.theme = program?.config.type === 'theme' ? program.config.theme : '';
 	form.sourceProgramId = program?.config.type === 'similarity' ? program.config.sourceProgramId : '';
@@ -449,7 +457,7 @@ async function openDraft(program?: SchedulingProgram, restore = true): Promise<v
 /** Load genre facets or paged source choices while discarding superseded responses. */
 async function loadSourceOptions(): Promise<void> {
 	const sequence = ++sourceLoadSequence;
-	if (!form.libraryId || form.type === 'sequence' || form.type === 'similarity'
+	if (!form.libraryId || form.type === 'sequence' || form.type === 'similarity' || form.type === 'external-media'
 		|| (form.type === 'content' && form.sourceType === 'ai')) {
 		sourceEntries.value = [];
 		genres.value = [];
@@ -863,27 +871,11 @@ function sequenceEntries() {
 	});
 }
 
-/** Append a sequence entry using the first program other than the one being edited. */
-function addSequenceEntry(): void {
-	const candidate = programs.value.find((program) => program.id !== editingId.value);
-	if (candidate) {
-		form.entries.push({ id: randomUuid(), programId: candidate.id, count: 1, chance: 100 });
-	}
-}
-
-/** Move one sequence entry by a bounded offset while preserving authored order. */
-function moveEntry(index: number, offset: number): void {
-	const target = index + offset;
-	if (target < 0 || target >= form.entries.length) {
-		return;
-	}
-
-	const [entry] = form.entries.splice(index, 1);
-	form.entries.splice(target, 0, entry!);
-}
-
 /** Build the validated request body from the current editor form. */
 function payload(): ProgramCreate {
+	if (form.type === 'external-media') {
+		return externalMediaProgramDraft(form.name, form.externalSourceType, form.externalDuration, form.graphicsAssignment, form.externalUrl, form.externalResolverId);
+	}
 	if (form.type === 'similarity' || form.type === 'theme') {
 		return { name: form.name, config: { ...(form.type === 'theme' ? { type: 'theme', libraryId: form.libraryId, theme: form.theme, filter: form.filter } as const : { type: 'similarity', sourceProgramId: form.sourceProgramId, filter: form.filter } as const),
 			excludedItemIds: form.excludedItemIds, variety: form.variety, quantity: form.quantity, softPreferences: form.softPreferences,
@@ -989,7 +981,8 @@ const { deleting, resetProgram, deleteProgram } = useProgramResourceActions({
 
 const subtitlesInvalid = ref(false);
 const programSaveDisabled = computed(() =>
-	!editorReady.value || saving.value || deleting.value || Boolean(aiGeneration.value) || subtitlesInvalid.value || !metadataValid.value || !isProgramDraftValid(payload)
+	!editorReady.value || saving.value || deleting.value || externalProbePending.value || Boolean(aiGeneration.value)
+	|| (form.type !== 'external-media' && subtitlesInvalid.value) || !metadataValid.value || !isProgramDraftValid(payload)
 	|| (Boolean(editingId.value) && !isDirty.value));
 
 /** Commit the Program, leaving navigation to the active route guard when requested. */
@@ -1001,13 +994,16 @@ async function save(stayOnPage = false): Promise<boolean> {
 	saving.value = true;
 	error.value = '';
 	try {
-		const fields = metadataDirty.value ? { metadata: metadata.value } : {};
+		const fields = {
+			...(metadataDirty.value ? { metadata: metadata.value } : {}),
+			...(form.type === 'external-media' && pendingSourceUrl.value ? { sourceUrl: form.externalUrl.trim() } : {}),
+		};
 		const operation = editingId.value
 			? api.updateProgram(editingId.value, draftSnapshot() === originalSnapshot.value ? fields : { ...payload(), ...fields })
 			: api.createProgram({ ...payload(), ...fields });
 		const saved = await operation;
 		aiDraft.clear();
-		programs.value = [...programs.value.filter(program => program.id !== saved.id), saved];
+		rememberSavedProgram(saved);
 		const requestedCount = form.aiResultLimit;
 		resetForm(saved);
 		form.aiResultLimit = requestedCount;
@@ -1062,8 +1058,8 @@ async function closeEditor(): Promise<void> {
 		return;
 	}
 	await closeUnsavedEditor({
-		blocked: saving.value || deleting.value, dirty: isDirty.value || Boolean(aiGeneration.value),
-		retainedDraft: aiDraft, isDirty: () => isDirty.value,
+		blocked: saving.value || deleting.value,
+		dirty: hasPendingChanges.value, isDirty: () => isDirty.value, retainedDraft: aiDraft,
 		key: `unsaved-program:${editingId.value ?? 'new'}`, message: 'Save this program before closing?',
 		save, discard: () => props.embedded ? emit('close') : leaveEditor(),
 	});
@@ -1075,8 +1071,8 @@ async function confirmRouteLeave(): Promise<boolean> {
 		return true;
 	}
 	return confirmDraftNavigation({
-		blocked: saving.value || deleting.value, dirty: isDirty.value || Boolean(aiGeneration.value),
-		retainedDraft: aiDraft, isDirty: () => isDirty.value,
+		blocked: saving.value || deleting.value,
+		dirty: hasPendingChanges.value, isDirty: () => isDirty.value, retainedDraft: aiDraft,
 		key: `unsaved-program:${editingId.value ?? 'new'}`, message: 'Save this program before leaving?', save: () => save(true),
 	});
 }
@@ -1109,7 +1105,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
 	unsubscribeLiveEvents?.();
 });
-useDraftProtection(() => editorOpen.value && editorReady.value && (isDirty.value || Boolean(aiGeneration.value)) && aiDraft.unsafe.value);
+useDraftProtection(() => editorOpen.value && editorReady.value && hasPendingChanges.value && aiDraft.unsafe.value);
 watch(() => [form.type, form.sourceType], () => {
 	if (form.type !== 'content' || !supportsContentExclusions.value) {
 		form.contentExclusions = { itemIds: [], groupIds: [] };
@@ -1142,7 +1138,7 @@ watch(() => [form.type, form.sourceType], () => {
 			>
 				<ResourceEditorHeader close-label="Close program editor" :disabled="saving || deleting" @close="closeEditor">
 					<p class="eyebrow">
-						{{ !editorReady ? 'Program editor' : editingId ? `Edit ${form.type} rule` : 'New program' }}
+						{{ !editorReady ? 'Program editor' : editingId ? form.type === 'external-media' ? 'Edit external media' : `Edit ${form.type} rule` : 'New program' }}
 					</p>
 					<div class="resource-editor-title-with-help"><h2 id="program-editor-title">
 						{{ initialLoading ? 'Loading Program' : editingId ? 'Edit Program' : 'Create Program' }}
@@ -1151,7 +1147,7 @@ watch(() => [form.type, form.sourceType], () => {
 						{{
 							form.type === 'content'
 								? 'Define what content can play and how it should be selected.'
-								: form.type === 'theme' ? 'Find media matching a theme in a target library.' : form.type === 'similarity' ? 'Select related media from a Specific media items or AI Program.' : 'Arrange reusable programs in a custom repeating order.'
+								: form.type === 'theme' ? 'Find media matching a theme in a target library.' : form.type === 'similarity' ? 'Select related media from a Specific media items or AI Program.' : form.type === 'external-media' ? 'Schedule a video file or live feed from a URL.' : 'Arrange reusable programs in a custom repeating order.'
 						}}
 					</p>
 				</ResourceEditorHeader>
@@ -1168,13 +1164,14 @@ watch(() => [form.type, form.sourceType], () => {
 							<p v-if="error" class="notice error">{{ error }}</p>
 							<label class="program-name-field resource-primary-field">
 								<span>Name</span>
-								<small>A descriptive name for this {{ form.type }} rule.</small>
+								<small>{{ form.type === 'external-media' ? 'This name appears in the guide.' : `A descriptive name for this ${form.type} rule.` }}</small>
 								<input
 									v-model="form.name"
 									autocapitalize="words"
 									required
 									:placeholder="
-										form.type === 'content' ? 'e.g. Primetime Movies' : 'e.g. Evening Lineup'
+										form.type === 'external-media' ? 'e.g., Driveway Camera'
+										: form.type === 'content' ? 'e.g. Primetime Movies' : 'e.g. Evening Lineup'
 									"
 								/>
 							</label>
@@ -1304,6 +1301,8 @@ watch(() => [form.type, form.sourceType], () => {
 							</template>
 
 							<SimilarityProgramEditor v-else-if="form.type === 'similarity' || form.type === 'theme'" v-model:excluded-item-ids="form.excludedItemIds" v-model:filter="form.filter" v-model:theme="form.theme" v-model:library-id="form.libraryId" v-model:source-program-id="form.sourceProgramId" v-model:variety="form.variety" v-model:quantity="form.quantity" v-model:soft-preferences="form.softPreferences" v-model:exclusion-text="form.exclusionText" v-model:exclusion-strictness="form.exclusionStrictness" :genres="genres" :filters-loading="sourceLoading" :filters-loaded="sourceLoaded" :type="form.type" :libraries="librariesStore.libraries" :read-only-source="Boolean(editingId)" :programs="programs" :status="statuses.get(editingId ?? '')" />
+							<ExternalMediaProgramEditor
+								v-else-if="form.type === 'external-media'" v-model:source-type="form.externalSourceType" v-model:resolver-id="form.externalResolverId" v-model:source-url="form.externalUrl" v-model:duration-seconds="form.externalDuration" v-model:probing="externalProbePending" :program-id="editingId" :saved-source-url="savedSourceUrl" :saved-source-type="editorBaseline?.config.type === 'external-media' ? editorBaseline.config.sourceType : undefined" :disabled="saving || deleting" />
 							<SequenceProgramEditor
 								v-else
 								v-model:entries="form.entries"
@@ -1311,26 +1310,22 @@ watch(() => [form.type, form.sourceType], () => {
 								:chance="form.sequenceOrdering === 'chance'"
 								:programs="programs"
 								:editing-id="editingId"
-								@add="addSequenceEntry"
-								@move="moveEntry"
-								@remove="form.entries.splice($event, 1)"
 							/>
 							<SequenceOrderingEditor v-if="form.type === 'sequence'" v-model="form.sequenceOrdering" v-model:seed="form.seed" />
 							<SequenceGuidePreview v-if="form.type === 'sequence'" :config="payload().config" :program-id="editingId ?? undefined" :program-names="previewProgramNames" />
-							<ProgramPlaybackPreferences v-model:open="subtitlesOpen" v-model:audio="form.audioPreferences" v-model:subtitles="form.subtitlePreferences" :program-id="editingId" :reset-revision="draftRevision" :step="form.type === 'content' || form.type === 'sequence' ? 3 : 2" @validation-change="subtitlesInvalid = $event" />
+							<ProgramPlaybackPreferences v-if="form.type !== 'external-media'" v-model:open="subtitlesOpen" v-model:audio="form.audioPreferences" v-model:subtitles="form.subtitlePreferences" :program-id="editingId" :reset-revision="draftRevision" :step="form.type === 'content' || form.type === 'sequence' ? 3 : 2" @validation-change="subtitlesInvalid = $event" />
 							<GraphicsAssignmentEditor v-model="form.graphicsAssignment" description="These graphics follow this Program wherever it plays." />
-							<ProgramMetadataEditor v-model="form.metadataRows" :disabled="saving || deleting" :step="form.type === 'content' || form.type === 'sequence' ? 4 : 3" />
+							<ProgramMetadataEditor v-model="form.metadataRows" :disabled="saving || deleting" :step="form.type === 'external-media' ? 2 : form.type === 'content' || form.type === 'sequence' ? 4 : 3" />
 						</div>
 					</div></ResourceUsage>
 				</div>
 				<ResourceEditorActionBar
-					v-if="editorReady" :pending="!editingId || isDirty"
-					:draft-warning="aiDraftWarning" :draft-restored="aiDraft.recovered.value" :save-label="editingId ? 'Save' : 'Add'"
-					resource-type="Program"
+					v-if="editorReady" :pending="!editingId || isDirty" :save-label="editingId ? 'Save' : 'Add'"
+					:draft-warning="aiDraft.warning.value" :draft-restored="aiDraft.recovered.value"
+					resource-type="Program" :show-delete="!embedded && Boolean(editingId)"
 					:validation-message="subtitlesInvalid ? 'Complete the specific subtitle rules before saving.' : !metadataValid ? 'Correct the metadata keys before saving.' : ''"
-					:show-delete="!embedded && Boolean(editingId)"
 					:busy="saving || deleting" :deleting="deleting"
-					:reset-disabled="!isDirty && !aiGeneration" :save-disabled="programSaveDisabled"
+					:reset-disabled="externalProbePending || (!isDirty && !aiGeneration)" :save-disabled="programSaveDisabled"
 					:saving="saving" save-submits
 					@close="closeEditor"
 					@delete="deleteProgram" @reset="resetProgram"

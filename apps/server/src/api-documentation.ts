@@ -31,7 +31,7 @@ const liveEventDescriptions = [
 	['channel.changed', 'Reports channel creation, updates (including inherited encoding profile changes), and deletion.'],
 	['playback.changed', 'Reports playback process and playout synchronization changes.'],
 	['scheduling.changed', 'Reports program, schedule-template, credit-template, guide-template, and assignment changes. Metadata-only program updates refresh presentation without changing programming.'],
-	['timeline.changed', 'Reports durable timeline materialization health changes.'],
+	['timeline.changed', 'Reports durable timeline materialization health changes and source type cutovers that replaced an on-air item.'],
 ] as const;
 
 /** Build inert route dependencies that must never be touched by documentation generation. */

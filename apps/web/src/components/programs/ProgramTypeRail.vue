@@ -1,6 +1,17 @@
 <script setup lang="ts">
+import type { ProgramConfig } from '@moirai/shared';
+
 /** Program configuration modes supported by the editor. */
-type ProgramType = 'content' | 'sequence' | 'similarity' | 'theme';
+type ProgramType = ProgramConfig['type'];
+
+/** Descriptions for the available editor modes. */
+const options = {
+	content: { title: 'Content', detail: 'Choose what can play' },
+	similarity: { title: 'Similar Items', detail: 'Find related media' },
+	theme: { title: 'Theme', detail: 'Find media matching a theme' },
+	sequence: { title: 'Sequence', detail: 'Arrange programs in a custom order' },
+	'external-media': { title: 'External Media', detail: 'Play a video file or live feed from a URL' },
+};
 
 const props = withDefaults(defineProps<{ modelValue: ProgramType; disabled?: boolean }>(), {
 	disabled: false,
@@ -24,13 +35,13 @@ function select(value: ProgramType): void {
 		<div v-if="disabled" class="program-type-fixed">
 			<span class="program-type-radio" aria-hidden="true"></span>
 			<span class="program-type-copy">
-				<strong>{{ modelValue === 'content' ? 'Content' : modelValue === 'theme' ? 'Theme' : modelValue === 'similarity' ? 'Similar Items' : 'Sequence' }}</strong>
-				<small>{{ modelValue === 'content' ? 'Choose what can play' : modelValue === 'theme' ? 'Find media matching a theme' : modelValue === 'similarity' ? 'Find related media' : 'Arrange programs in a custom order' }}</small>
+				<strong>{{ options[modelValue].title }}</strong>
+				<small>{{ options[modelValue].detail }}</small>
 			</span>
 		</div>
 		<div v-else class="program-type-options" role="radiogroup" aria-labelledby="program-type-heading" aria-describedby="program-type-description">
-			<label v-for="option in [{ value: 'content', title: 'Content', detail: 'Choose what can play' }, { value: 'similarity', title: 'Similar Items', detail: 'Find related media' }, { value: 'theme', title: 'Theme', detail: 'Find media matching a theme' }, { value: 'sequence', title: 'Sequence', detail: 'Arrange programs in a custom order' }] as const" :key="option.value" :class="{ active: modelValue === option.value }">
-				<input :checked="modelValue === option.value" type="radio" :value="option.value" @change="select(option.value)" />
+			<label v-for="(option, value) in options" :key="value" :class="{ active: modelValue === value }">
+				<input :checked="modelValue === value" type="radio" :value="value" @change="select(value)" />
 				<span class="program-type-radio" aria-hidden="true"></span>
 				<span class="program-type-copy"><strong>{{ option.title }}</strong><small>{{ option.detail }}</small></span>
 			</label>

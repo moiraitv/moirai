@@ -14,6 +14,8 @@ await build({
 		'auth-reset': path.join(directory, 'src/auth-reset.ts'),
 		main: path.join(directory, 'src/main.ts'),
 		'graphics-font-worker': path.join(directory, 'src/graphics/font-worker.ts'),
+		'external-resolver-worker': path.join(directory, 'src/media/external-resolver-worker.ts'),
+		'diagnostic-process': path.join(directory, 'src/playback/diagnostic-process.ts'),
 		'credit-worker': path.join(directory, 'src/playback/credit-worker.ts'),
 		'writer.worker': path.join(directory, 'src/repository/writer.worker.ts'),
 		'backup-worker': path.join(directory, 'src/backup/worker.ts'),

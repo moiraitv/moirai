@@ -4,6 +4,11 @@ import { orderCatalogNames } from '../../catalog-name-order';
 /** Presentation metadata shared by the toolbar and inspector registry. */
 export const programTypes = {
 	content: 'Content', similarity: 'Similar Items', theme: 'Theme', sequence: 'Sequence',
+	'external-media': 'External Media',
+};
+/** Labels for supported external inputs. */
+export const externalMediaTypes = {
+	'http-file': 'HTTP(S) video file', 'rtsp-live': 'RTSP live feed', 'hls-live': 'HTTP(S) live HLS',
 };
 /** Resolve a label without hiding future program types. */
 export function programTypeLabel(type: string): string {
@@ -29,6 +34,7 @@ export function programDefinition(program: SchedulingProgram, programs: Map<stri
 		case 'similarity': return `Based on “${programs.get(config.sourceProgramId)?.name ?? 'Missing Program'}”`;
 		case 'theme': return `Prompt: ${config.theme}`;
 		case 'sequence': return `${config.entries.length} ${config.entries.length === 1 ? 'Program' : 'Programs'}`;
+		case 'external-media': return externalMediaTypes[config.sourceType];
 		default: return 'Program definition';
 	}
 }

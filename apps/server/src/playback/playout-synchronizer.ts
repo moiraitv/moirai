@@ -1,10 +1,12 @@
 import type { GraphicsClock } from '../graphics/clock.js';
+import type { EtvGraphicsLayer } from '@moirai/ersatztv-contract';
+import { resumeRtspGraphics, type PublishedRtspGraphics } from '../graphics/rtsp-playout.js';
 import { GraphicsSnapshots, type GraphicsSnapshotRetries } from '../graphics/snapshots.js';
 import { graphicsPreparationBudget, preparePlayoutGraphicsLabels } from '../graphics/segments.js';
 import { graphicsFolder } from '../graphics/assets.js';
 import { decorateGraphics } from '../graphics/playout.js';
 import { ensurePrivateDirectory, protectPrivateFile } from '../operations/private-storage.js';
-import type { PlayoutPreparation } from './playout-preparation.js';
+import { prepareExternalFileRevisions, type PlayoutPreparation } from './playout-preparation.js';
 import type { SchedulingWorkerPool } from '../scheduling/worker-pool.js';
 import { prepareMediaStreams, type PreparedMediaStreams } from './audio-selection.js';
 import { SubtitleAssets, type PreparedSubtitles } from './subtitle-assets.js';
@@ -13,7 +15,7 @@ import { lstat, readFile, readdir, realpath, rename, rm, unlink, writeFile } fro
 import path from 'node:path';
 import { Temporal } from '@js-temporal/polyfill';
 import type { FastifyBaseLogger } from 'fastify';
-import { XMLTV_EPG_DAYS, type Channel, type LiveEvent } from '@moirai/shared';
+import { XMLTV_EPG_DAYS, type Channel, type ExternalMediaSourceType, type LiveEvent } from '@moirai/shared';
 import { buildEtvPlayoutFiles, type RemoteMediaPublishOptions } from './playout-output.js';
 import type { FallbackFillerStore } from './fallback-filler-store.js';
 import type { LiveEventPublisher } from '../operations/live-events.js';
@@ -42,6 +44,14 @@ export interface PlayoutSynchronizationFailure {
 	failedAt: string;
 }
 
+/** Identify the source format a worker can reach in the currently published playout. */
+interface PublishedExternalAiring {
+	start: number;
+	finish: number;
+	programId: string;
+	sourceType: ExternalMediaSourceType;
+}
+
 /**
  * Materialize committed rolling timelines as validated daily ErsatzTV playout documents. The
  * synchronizer coalesces per-channel writes, atomically replaces output, removes deleted-channel
@@ -50,6 +60,7 @@ export interface PlayoutSynchronizationFailure {
 export class PlayoutSynchronizer {
 	private readonly active = new Map<string, Promise<string>>();
 	private readonly pending = new Set<string>();
+	private readonly externalCutovers = new Map<string, string>();
 	private readonly liveChannels = new Set<string>();
 	private readonly configurationWrites = new Map<string, Promise<unknown>>();
 	private readonly subtitleModes = new Map<string, Channel['subtitleMode']>();
@@ -68,8 +79,10 @@ export class PlayoutSynchronizer {
 	consumerProgress: (channelId: string) => number | undefined = () => undefined;
 	private readonly graphicsLeases = new Map<string, Map<string, number>>();
 	private readonly graphicsRetries = new Map<string, GraphicsSnapshotRetries>();
-	/** Stop a worker using an incompatible subtitle mode before publishing replacement playout. */
-	beforeSubtitleModeChange: (id: string, mode: Channel['subtitleMode']) => Promise<void> = async () => {};
+	private readonly externalChannels = new Map<string, PublishedExternalAiring[]>();
+	private readonly rtspGraphics = new Map<string, Map<string, PublishedRtspGraphics>>();
+	/** Stop an incompatible worker before publishing replacement playout. */
+	beforeSubtitleModeChange: (id: string, mode: Channel['subtitleMode'], external?: boolean, sourceTypeCutover?: boolean) => Promise<void> = async () => {};
 
 	constructor(
 		private readonly repository: Repository,
@@ -108,6 +121,48 @@ export class PlayoutSynchronizer {
 	/** Return the rendering mode used by the latest prepared channel playout. */
 	subtitleMode(channel: Channel): Channel['subtitleMode'] {
 		return this.subtitleModes.get(channel.id) ?? (channel.subtitlePreferences?.creditsTemplateId ? 'burn' : channel.subtitleMode);
+	}
+
+	/** Report whether the published schedule includes any external media inputs. */
+	hasExternalMedia(channelId: string): boolean {
+		return this.externalChannels.has(channelId);
+	}
+
+	/** Report whether a channel launch starts inside a live source's published window. */
+	hasLiveExternalMediaAt(channelId: string, now: number): boolean {
+		return this.externalChannels.get(channelId)?.some(({ sourceType, start, finish }) =>
+			sourceType !== 'http-file' && start <= now && now < finish) ?? false;
+	}
+
+	/** Check the old source near the worker's cursor immediately before replacing its documents. */
+	private async reachedSupersededSource(channelId: string): Promise<boolean> {
+		const now = Date.now();
+		const cursor = Math.max(now, this.consumerProgress(channelId) ?? now);
+		const candidates = this.externalChannels.get(channelId)?.filter(({ start, finish }) =>
+			start <= cursor && now < finish) ?? [];
+		const programs = new Map<string, ExternalMediaSourceType | undefined>();
+		for (const { programId, sourceType } of candidates) {
+			if (!programs.has(programId)) {
+				const config = (await this.repository.getProgram(programId))?.config;
+				programs.set(programId, config?.type === 'external-media' ? config.sourceType : undefined);
+			}
+			const nextType = programs.get(programId);
+			if (nextType && nextType !== sourceType) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Recover native overlays when a dynamic RTSP item is resolved at airtime. */
+	externalRtspGraphics(itemId: string, startedAt: number): EtvGraphicsLayer[] | undefined {
+		for (const items of this.rtspGraphics.values()) {
+			const published = items.get(itemId);
+			if (published) {
+				return resumeRtspGraphics(published, startedAt, this.graphicsClock);
+			}
+		}
+		return undefined;
 	}
 
 	/** Start periodic synchronization and an immediate initial pass. */
@@ -167,6 +222,9 @@ export class PlayoutSynchronizer {
 			}
 		}
 		else if (event.type === 'timeline.changed' && event.data.status === 'ready') {
+			if (event.data.sourceTypeCutover) {
+				this.externalCutovers.set(event.data.channelId, event.eventId);
+			}
 			void this.syncChannel(event.data.channelId).catch(() => undefined);
 		}
 		else if (event.type === 'channel.changed' && event.data.change !== 'deleted') {
@@ -198,6 +256,9 @@ export class PlayoutSynchronizer {
 		this.graphicsLeases.delete(channelId);
 		this.graphicsRetries.delete(channelId);
 		this.subtitleModes.delete(channelId);
+		this.externalChannels.delete(channelId);
+		this.externalCutovers.delete(channelId);
+		this.rtspGraphics.delete(channelId);
 		await rm(this.channelFolder(channelId), { recursive: true, force: true });
 	}
 
@@ -374,7 +435,9 @@ export class PlayoutSynchronizer {
 				this.pending.add(channelId);
 				return resolvedFolder;
 			}
-			await this.beforeSubtitleModeChange(channelId, subtitleMode);
+			const externalSegments = guide.channels?.flatMap(entry => entry.preview.segments.filter(segment => segment.externalSourceType)) ?? [];
+			const external = externalSegments.length > 0;
+			await this.beforeSubtitleModeChange(channelId, subtitleMode, external);
 			if (!graphics) {
 				this.graphicsRetries.delete(channelId);
 			}
@@ -387,6 +450,27 @@ export class PlayoutSynchronizer {
 			if (inputsChanged()) {
 				this.pending.add(channelId);
 				return resolvedFolder;
+			}
+			const externalCutover = this.externalCutovers.get(channelId);
+			if (externalCutover && await this.reachedSupersededSource(channelId)) {
+				await this.beforeSubtitleModeChange(channelId, subtitleMode, external, true);
+			}
+			if (graphics && externalSegments.some(segment => segment.externalSourceType === 'rtsp-live')) {
+				const items = new Map<string, PublishedRtspGraphics>();
+				for (const document of generated.values()) {
+					const { items: published } = JSON.parse(document) as {
+						items: Array<{ id: string; start: string; source?: { source_type: string }; graphics?: EtvGraphicsLayer[] }>;
+					};
+					for (const item of published) {
+						if (item.source?.source_type === 'dynamic' && item.graphics?.length) {
+							items.set(item.id, { start: Date.parse(item.start), layers: item.graphics });
+						}
+					}
+				}
+				this.rtspGraphics.set(channelId, items);
+			}
+			else {
+				this.rtspGraphics.delete(channelId);
 			}
 			// Register leases before the first atomic rename, even if later publication fails.
 			if (usedGraphics.size) {
@@ -473,6 +557,17 @@ export class PlayoutSynchronizer {
 				}
 			}
 			this.subtitleModes.set(channelId, subtitleMode);
+			if (external) {
+				this.externalChannels.set(channelId, externalSegments.flatMap(segment => segment.programId && segment.externalSourceType
+					? [{ start: Date.parse(segment.start), finish: Date.parse(segment.finish),
+						programId: segment.programId, sourceType: segment.externalSourceType }] : []));
+			}
+			else {
+				this.externalChannels.delete(channelId);
+			}
+			if (externalCutover && this.externalCutovers.get(channelId) === externalCutover) {
+				this.externalCutovers.delete(channelId);
+			}
 			this.logger.debug({ operation: 'playout.publish', durationMs: Math.round(performance.now() - publicationStarted) }, 'Operation completed');
 			return resolvedFolder;
 		});
@@ -528,7 +623,8 @@ export class PlayoutSynchronizer {
 		let usedGraphics = new Map<string, number>();
 		const files = new Map<string, string>();
 		const input: Parameters<typeof buildEtvPlayoutFiles> = [[channel], guide,
-			new Map([[channel.id, fallback]]), subtitles, streams?.audio, streams?.video, this.remoteMedia];
+			new Map([[channel.id, fallback]]), subtitles, streams?.audio, streams?.video,
+			preparedFiles ? undefined : await prepareExternalFileRevisions(this.repository, guide, this.remoteMedia)];
 		let generated = preparedFiles ?? (this.workers ? await this.workers.playout(input, this.liveChannels.has(channel.id)) : buildEtvPlayoutFiles(...input));
 		if (graphics) {
 			try {

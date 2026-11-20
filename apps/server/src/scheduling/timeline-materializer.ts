@@ -18,6 +18,7 @@ import type { LiveEventPublisher } from '../operations/live-events.js';
 import { internalErrorMessage } from '../error-message.js';
 import type { Repository } from '../repository/index.js';
 import type {
+	ExternalSourceCutover,
 	MaterializedSegmentRecord,
 	OccupiedMediaInterval,
 	TimelineMaterializationRecord,
@@ -122,6 +123,14 @@ function finishActiveProgramming(existing: MaterializedSegmentRecord[], at: stri
 		return checkpoint.intervalEnd;
 	}
 	return active?.segment.airing?.finish ?? active?.segment.finish ?? at;
+}
+
+/** Find the committed external item whose saved source can no longer serve its old format. */
+function supersededExternalAiring(existing: MaterializedSegmentRecord[], programs: SchedulingProgram[], at: string): MaterializedSegmentRecord | undefined {
+	const active = existing.find(({ segment }) => segment.externalSourceType
+		&& compareInstants(segment.start, at) <= 0 && compareInstants(segment.finish, at) > 0);
+	const config = active && programs.find(program => program.id === active.segment.programId)?.config;
+	return config?.type === 'external-media' && config.sourceType !== active?.segment.externalSourceType ? active : undefined;
 }
 
 /** Keep exact continuation for the same plan, or recover only committed playback for a rebuild. */
@@ -395,6 +404,8 @@ export class TimelineMaterializer {
 			return;
 		}
 
+		// Read cutover revisions before authored inputs so an in-flight change invalidates this pass.
+		const cutovers = new Map(this.repository.listExternalSourceCutovers?.().map(request => [request.channelId, request]));
 		const records = this.repository.listMaterializationCheckpoints
 			? new Map((await this.repository.listMaterializationCheckpoints()).map(record => [record.channelId, record]))
 			: null;
@@ -412,7 +423,7 @@ export class TimelineMaterializer {
 		const now = Temporal.Now.instant().round({ smallestUnit: 'second', roundingMode: 'ceil' }).toString();
 		const eligibleSchedules = records ? schedules.filter(schedule => {
 			const record = records.get(schedule.channelId);
-			return !record || !timelineDeferred(record, now);
+			return cutovers.has(schedule.channelId) || !record || !timelineDeferred(record, now);
 		}) : schedules;
 		if (eligibleSchedules.length === 0) {
 			return;
@@ -449,9 +460,10 @@ export class TimelineMaterializer {
 		let index = 0;
 		let ready: (() => Promise<void>) | null = null;
 		while (index < orderedSchedules.length || ready) {
-			const upcoming = index < orderedSchedules.length
+			const schedule = orderedSchedules[index++];
+			const upcoming = schedule
 				? this.materializeChannel(
-					orderedSchedules[index++]!,
+					schedule,
 					templates,
 					programs,
 					catalog,
@@ -460,6 +472,7 @@ export class TimelineMaterializer {
 					occupiedMedia,
 					records,
 					fingerprints,
+					cutovers.get(schedule.channelId),
 				)
 				: null;
 			// Observe preparation failures while a previous commit awaits its writer acknowledgement.
@@ -477,10 +490,10 @@ export class TimelineMaterializer {
 			catch (error) {
 				ready = null;
 				const message = internalErrorMessage(error);
-				await this.write({ kind: 'failed', channelId: orderedSchedules[index - 1]!.channelId, message, failedAt: currentTimestamp() });
+				await this.write({ kind: 'failed', channelId: schedule!.channelId, message, failedAt: currentTimestamp() });
 				this.events.publish({
 					type: 'timeline.changed',
-					data: { channelId: orderedSchedules[index - 1]!.channelId, status: 'failed' },
+					data: { channelId: schedule!.channelId, status: 'failed' },
 				});
 			}
 			await yieldToEventLoop();
@@ -498,11 +511,12 @@ export class TimelineMaterializer {
 		occupiedMedia: OccupiedMediaInterval[],
 		records: Map<string, TimelineMaterializationRecord> | null = null,
 		fingerprints = new InputFingerprintContext(),
+		cutover?: ExternalSourceCutover,
 	): Promise<(() => Promise<void>) | null> {
 		// Deferred channels need neither catalog hashing nor state-bearing segment reads.
 		let current = records ? records.get(schedule.channelId) ?? null : await this.repository.getTimelineMaterialization(schedule.channelId);
 		const now = Temporal.Now.instant().round({ smallestUnit: 'second', roundingMode: 'ceil' });
-		if (current && timelineDeferred(current, now)) {
+		if (current && !cutover && timelineDeferred(current, now)) {
 			return null;
 		}
 		const recoveringExpiredTimeline = current && timelineExpired(current, now);
@@ -521,7 +535,7 @@ export class TimelineMaterializer {
 		const currentFingerprint = inputFingerprint(schedule, templates, programs, sourceCatalog, fingerprints);
 
 		// Load the current commit and its state-bearing segments once.
-		if (current && current.health !== 'failed' && !current.pendingSince && !current.applyAfter
+		if (current && !cutover && current.health !== 'failed' && !current.pendingSince && !current.applyAfter
 			&& current.inputFingerprint === currentFingerprint && Temporal.Instant.compare(current.windowEnd, desiredEnd) >= 0
 			&& Temporal.Instant.compare(current.continuationAt, current.windowEnd) >= 0) {
 			return null;
@@ -548,6 +562,7 @@ export class TimelineMaterializer {
 		// Stage changed configuration at the next local-day boundary.
 		if (
 			current
+			&& !cutover
 			&& !retryImmediately
 			&& current.inputFingerprint !== currentFingerprint
 			&& !current.pendingSince
@@ -563,7 +578,7 @@ export class TimelineMaterializer {
 		}
 
 		if (
-			!retryImmediately
+			!cutover && !retryImmediately
 			&& current?.applyAfter
 			&& Temporal.Instant.compare(now, current.applyAfter) < 0
 		) {
@@ -574,9 +589,17 @@ export class TimelineMaterializer {
 		let replaceFrom = desiredStart;
 		let initialState: SelectionStateRecord[];
 		let baseState: SelectionStateRecord[] = [];
+		let interruptedExternal: MaterializedSegmentRecord | undefined;
 		if (current) {
 			baseState = windowBaseState(stateAfter(current.baseState, existing, desiredStart), today.toString());
-			if (recoveringExpiredTimeline) {
+			if (cutover) {
+				const at = compareInstants(cutover.requestedAt, desiredStart) > 0
+					? Temporal.Instant.from(cutover.requestedAt).toString() : desiredStart;
+				interruptedExternal = supersededExternalAiring(existing, programs, at);
+				replaceFrom = interruptedExternal ? at : finishActiveProgramming(existing, at);
+				initialState = stateAfter(current.baseState, existing, replaceFrom);
+			}
+			else if (recoveringExpiredTimeline) {
 				// Resume the retained tail or rebuild from midnight after a longer outage.
 				if (compareInstants(current.continuationAt, desiredStart) > 0) {
 					replaceFrom = current.continuationAt;
@@ -701,6 +724,16 @@ export class TimelineMaterializer {
 				continuation: null,
 			});
 		}
+		if (interruptedExternal && compareInstants(interruptedExternal.segment.start, replaceFrom) < 0) {
+			const original = interruptedExternal.segment;
+			segments.unshift({
+				...interruptedExternal,
+				segment: { ...original, finish: replaceFrom, truncated: true,
+					sourceFinishSeconds: original.sourceFinishSeconds === null ? null
+						: original.sourceStartSeconds + (Date.parse(replaceFrom) - Date.parse(original.start)) / 1_000 },
+				continuation: null,
+			});
+		}
 
 		// Atomically commit the replacement range and notify guide and playout consumers.
 		const committedAt = currentTimestamp();
@@ -748,6 +781,7 @@ export class TimelineMaterializer {
 				await this.write({ kind: 'commit', input: {
 					expectedCommittedAt: current?.committedAt ?? null,
 					expectedRevision: current?.revision ?? 0,
+					expectedExternalSourceCutover: cutover?.revision ?? null,
 					channelId: schedule.channelId,
 					windowStart: desiredStart,
 					windowEnd: desiredEnd,
@@ -763,7 +797,8 @@ export class TimelineMaterializer {
 				} });
 				this.events.publish({
 					type: 'timeline.changed',
-					data: { channelId: schedule.channelId, status: 'ready' },
+					data: { channelId: schedule.channelId, status: 'ready',
+						...(current && cutover ? { sourceTypeCutover: true as const } : {}) },
 				});
 			}
 			catch (error) {

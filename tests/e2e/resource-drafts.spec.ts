@@ -105,6 +105,207 @@ test('dismisses the restored-draft notification automatically and keeps later sa
 	await expect(notice).toHaveCount(0);
 });
 
+test('restores an unsaved plain-text external source URL from the Program draft', async ({ page }) => {
+	await authenticateAdministrator(page);
+	const base = '/schedules/programs';
+	await page.goto(base);
+	await page.getByRole('link', { name: 'New Program', exact: true }).first().click();
+	const editor = page.getByRole('dialog').last();
+	const types = editor.getByRole('radiogroup', { name: 'Program type' });
+	const external = types.getByRole('radio', { name: /^External Media\b/u });
+	await external.press('Space');
+	await editor.getByRole('textbox', { name: /^Name\b/u }).fill('Camera feed');
+	await editor.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('rtsp-live');
+	const url = 'rtsp://camera.example/fixture';
+	const source = editor.getByRole('textbox', { name: 'Source URL', exact: true });
+	await source.fill(url);
+	await expect(source).toHaveAttribute('type', 'text');
+
+	await types.getByRole('radio', { name: /^Sequence\b/u }).press('Space');
+	await expect(source).toBeHidden();
+
+	await editor.getByRole('button', { name: 'Close program editor', exact: true }).click();
+	await expect(page).toHaveURL(base);
+	await expect(editor).toHaveCount(0);
+	await page.reload();
+	await page.getByRole('link', { name: 'New Program', exact: true }).first().click();
+	await expect(editor.getByRole('textbox', { name: /^Name\b/u })).toHaveValue('Camera feed');
+	await external.press('Space');
+	await expect(source).toHaveValue(url);
+});
+
+test('shows the saved External Media source URL in the editor and Program summary', async ({ page }) => {
+	// The oldest supported browsers provide the URL constructor without its static parse method.
+	await page.addInitScript(() => {
+		Reflect.deleteProperty(URL, 'parse');
+	});
+	await authenticateAdministrator(page);
+	const base = '/schedules/programs';
+	await page.goto(`${base}/new`);
+	const editor = page.getByRole('dialog', { name: /Program/u });
+	await editor.getByRole('radiogroup', { name: 'Program type' }).getByText('External Media', { exact: true }).click();
+	await editor.getByRole('textbox', { name: /^Name\b/u }).fill('Harbor Camera');
+	await editor.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('rtsp-live');
+	const source = editor.getByRole('textbox', { name: 'Source URL', exact: true });
+	const initial = 'rtsp://camera.example/harbor';
+	const replacement = 'rtsps://10.1.1.1:7441/harbor-new?enableSrtp';
+	await source.fill('rtsp://camera.localhost/live');
+	await expect(source).toHaveAccessibleDescription(/reserved/i);
+	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+	await source.fill('missing-scheme');
+	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
+	await source.fill(initial);
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page).not.toHaveURL(`${base}/new`);
+	await expect(source).toHaveValue(initial);
+
+	await source.fill('rtsps://[::ffff:127.0.0.1]/live');
+	await expect(source).toHaveAccessibleDescription(/reserved/i);
+	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+	await reset(editor);
+	await expect(source).toHaveValue(initial);
+	await source.fill(replacement);
+	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(editor.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
+	await page.reload();
+	await expect(source).toHaveValue(replacement);
+	await editor.getByRole('button', { name: 'Close program editor', exact: true }).click();
+	await expect(page).toHaveURL(base);
+	await page.getByText('Harbor Camera', { exact: true }).click();
+	const summary = page.getByRole('region', { name: 'Harbor Camera', exact: true });
+	await expect(summary.getByText(replacement, { exact: true })).toBeVisible();
+	await expect(summary.getByText('External media source configured', { exact: true })).toBeVisible();
+	await expect(summary).not.toContainText('0/0 available');
+});
+
+test('changes a saved External Media source type, resets the draft, and reuses a compatible URL', async ({ page }) => {
+	await authenticateAdministrator(page);
+	const base = '/schedules/programs';
+	await page.goto(`${base}/new`);
+	const editor = page.getByRole('dialog', { name: /Program/u });
+	await editor.getByRole('radiogroup', { name: 'Program type' }).getByText('External Media', { exact: true }).click();
+	await editor.getByRole('textbox', { name: /^Name\b/u }).fill('Switchable feed');
+	const type = editor.getByRole('combobox', { name: 'Source type', exact: true });
+	const source = editor.getByRole('textbox', { name: 'Source URL', exact: true });
+	const save = editor.getByRole('button', { name: 'Save', exact: true });
+	const url = 'https://media.example/fixture';
+	await type.selectOption('hls-live');
+	await source.fill(url);
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page).not.toHaveURL(`${base}/new`);
+	const programUrl = page.url();
+
+	await type.selectOption('rtsp-live');
+	await expect(source).toHaveValue(url);
+	await expect(source).toHaveAccessibleDescription(/valid RTSP/u);
+	await expect(save).toBeDisabled();
+	await reset(editor);
+	await expect(type).toHaveValue('hls-live');
+	await expect(source).toHaveValue(url);
+
+	await type.selectOption('http-file');
+	await expect(save).toBeDisabled();
+	const duration = editor.getByRole('spinbutton', { name: 'Duration (seconds)', exact: true });
+	await page.route('**/programs/external-media/duration', async route => {
+		expect(route.request().postDataJSON()).toEqual({ sourceUrl: url });
+		await route.fulfill({ json: { durationMs: 24_500 } });
+	});
+	await editor.getByRole('button', { name: 'Detect duration', exact: true }).click();
+	await expect(duration).toHaveValue('24.5');
+	await save.click();
+	await expect(editor.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
+	await expect(page).toHaveURL(programUrl);
+	await page.reload();
+	await expect(type).toHaveValue('http-file');
+	await expect(duration).toHaveValue('24.5');
+	await expect(source).toHaveValue(url);
+});
+
+test('offers only tail filler for an External Media slot and restores library roll controls on reselection', async ({ page, documentationServer }) => {
+	const { template, program, requestHeaders } = await seedSchedule(page, documentationServer.directory);
+	const source = await page.request.post('/api/v1/programs', { headers: requestHeaders, data: {
+		name: 'External fixture', config: { type: 'external-media', sourceType: 'rtsp-live' }, sourceUrl: 'rtsp://camera.example/feed',
+	} });
+	expect(source.ok(), await source.text()).toBe(true);
+	await page.goto(`/schedules/templates/${template.id}`);
+	const editor = page.getByRole('dialog', { name: 'Template editor' });
+	await editor.getByRole('button', { name: 'Advanced scheduling behavior' }).click();
+	const slot = editor.getByRole('group', { name: 'Slot filler', exact: true });
+	const defaults = editor.getByRole('group', { name: 'Template default filler', exact: true });
+	const programField = editor.getByRole('combobox', { name: /^Program/u });
+	await slot.getByRole('radio', { name: /^Pre-Roll /u }).check();
+	await slot.getByRole('combobox', { name: 'Mode' }).selectOption('disabled');
+
+	await programField.selectOption((await source.json()).id);
+	await expect(slot.getByRole('radio')).toHaveCount(0);
+	await expect(slot.getByRole('group', { name: 'Tail filler', exact: true })).toBeVisible();
+	await slot.getByRole('combobox', { name: 'Mode' }).selectOption('disabled');
+	await expect(defaults.getByRole('radio')).toHaveCount(4);
+
+	await programField.selectOption(program.id);
+	await slot.getByRole('radio', { name: /^Pre-Roll /u }).check();
+	await expect(slot.getByRole('combobox', { name: 'Mode' })).toHaveValue('disabled');
+});
+
+test('restores a new HTTP-file Program draft with a fractional duration', async ({ page }) => {
+	await authenticateAdministrator(page);
+	const base = '/schedules/programs';
+	await page.goto(`${base}/new`);
+	const editor = page.getByRole('dialog', { name: 'Create Program' });
+	await editor.getByRole('radiogroup', { name: 'Program type' }).getByText('External Media', { exact: true }).click();
+	const name = editor.getByRole('textbox', { name: /^Name\b/u });
+	const duration = editor.getByRole('spinbutton', { name: 'Duration (seconds)', exact: true });
+	await name.fill('Retained video');
+	await duration.fill('12.375');
+	await editor.getByRole('button', { name: 'Close program editor', exact: true }).click();
+	await expect(page).toHaveURL(base);
+	await page.getByRole('link', { name: 'New Program', exact: true }).first().click();
+	await expect(name).toHaveValue('Retained video');
+	await expect(duration).toHaveValue('12.375');
+	await reset(editor);
+	await editor.getByRole('radiogroup', { name: 'Program type' }).getByText('External Media', { exact: true }).click();
+	await expect(duration).toHaveValue('');
+});
+
+test('disables Program Reset while detecting the duration of a saved HTTP file', async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
+	const created = await page.request.post('/api/v1/programs', { headers: { 'X-Moirai-CSRF': csrf }, data: {
+		name: 'Saved test video', config: { type: 'external-media', sourceType: 'http-file', durationMs: 12_000 },
+		sourceUrl: 'https://media.example/video.mp4',
+	} });
+	expect(created.ok(), await created.text()).toBe(true);
+	const { id } = await created.json();
+	const probeUrl = '**/api/v1/programs/external-media/duration';
+	let finishProbe!: () => void;
+	const response = new Promise<void>(resolve => {
+		finishProbe = resolve;
+	});
+	await page.route(probeUrl, async route => {
+		await response;
+		await route.fulfill({ json: { durationMs: 25_000 } });
+	});
+	await page.goto(`/schedules/programs/${id}`);
+	const editor = page.getByRole('dialog', { name: 'Edit Program' });
+	const name = editor.getByRole('textbox', { name: /^Name\b/u });
+	const duration = editor.getByRole('spinbutton', { name: 'Duration (seconds)', exact: true });
+	try {
+		await expect(duration).toHaveValue('12');
+		await name.fill('Edited test video');
+		await Promise.all([
+			page.waitForRequest(probeUrl),
+			editor.getByRole('button', { name: 'Detect duration', exact: true }).click(),
+		]);
+		await expect(editor.getByRole('button', { name: 'Reset', exact: true })).toBeDisabled();
+	}
+	finally {
+		finishProbe();
+	}
+	await expect(duration).toHaveValue('25');
+	await reset(editor);
+	await expect(name).toHaveValue('Saved test video');
+	await expect(duration).toHaveValue('12');
+});
+
 test('protects pending changes with a prompt only when browser storage fails', async ({ page }) => {
 	await authenticateAdministrator(page);
 	await page.goto('/playback/credit-templates/new');

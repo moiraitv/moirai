@@ -14,7 +14,7 @@ export interface SequenceDraftEntry {
 }
 
 /** Retain every Program source plus paid generation ownership, importing earlier AI-only drafts. */
-export function useProgramDraft<T extends { metadataRows: unknown[] }>(
+export function useProgramDraft<T extends { externalUrl: string; metadataRows: unknown[] }>(
 	form: T,
 	identity: () => string,
 	legacyKey: () => string,
@@ -24,10 +24,11 @@ export function useProgramDraft<T extends { metadataRows: unknown[] }>(
 	const generation = ref<string | null>(null);
 	let baselineFields = '';
 	let baselineProgramming = '';
+	let baselineSourceUrl = '';
 
-	/** Compare the full scheduling draft, including browser-only options. */
+	/** Compare scheduling edits independently of the address and guide metadata. */
 	function programmingSnapshot(): string {
-		return JSON.stringify({ ...form, metadataRows: undefined });
+		return JSON.stringify({ ...form, externalUrl: undefined, metadataRows: undefined });
 	}
 
 	const retained = useResourceDraft({
@@ -37,20 +38,27 @@ export function useProgramDraft<T extends { metadataRows: unknown[] }>(
 			filter: catalogProgramItemFilterSchema,
 			audioPreferences: audioPreferencesSchema, subtitlePreferences: subtitlePreferencesSchema,
 		}) }),
-		// An unrelated draft must not reapply metadata from an older saved Program.
+		// An unrelated draft must not reapply the address or metadata from an older saved Program.
 		capture: () => ({
 			form: {
 				...form,
 				metadataRows: metadataDirty() ? form.metadataRows : undefined,
+				externalUrl: form.externalUrl.trim() !== baselineSourceUrl ? form.externalUrl : undefined,
 				programmingEdited: programmingSnapshot() !== baselineProgramming,
 			},
 			generation: generation.value,
 		}),
 		restore: fields => {
-			const { metadataRows, programmingEdited, ...programming } = fields.form;
+			const { externalUrl, metadataRows, programmingEdited, ...programming } = fields.form;
 			// Older envelopes do not record intent and retain their existing recovery behavior.
 			if (programmingEdited !== false) {
 				Object.assign(form, programming);
+				if ('externalDuration' in programming && programming.externalDuration === '') {
+					Object.assign(form, { externalDuration: 0 });
+				}
+			}
+			if (typeof externalUrl === 'string') {
+				form.externalUrl = externalUrl;
 			}
 			if (Array.isArray(metadataRows)) {
 				form.metadataRows = metadataRows;
@@ -75,6 +83,7 @@ export function useProgramDraft<T extends { metadataRows: unknown[] }>(
 		reset();
 		baselineFields = JSON.stringify(form);
 		baselineProgramming = programmingSnapshot();
+		baselineSourceUrl = form.externalUrl;
 		await retained.open(version, restore);
 		if (!restore || legacyKey() !== key) {
 			return;

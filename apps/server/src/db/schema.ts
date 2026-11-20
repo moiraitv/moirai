@@ -438,8 +438,17 @@ export const schedulingPrograms = sqliteTable('scheduling_programs', {
 	name: text('name').notNull(),
 	nameKey: text('name_key'),
 	config: text('config', { mode: 'json' }).$type<ProgramConfig>().notNull(),
+	externalMediaUrl: text('external_media_url'),
 	...timestamps,
 }, (table) => [uniqueIndex('scheduling_programs_name_key_unique').on(table.nameKey)]);
+
+/** Derived RTSP metadata, scoped to a saved Program and excluded from backups. */
+export const rtspProbeHints = sqliteTable('rtsp_probe_hints', {
+	programId: text('program_id').primaryKey().notNull().references(() => schedulingPrograms.id, { onDelete: 'cascade' }),
+	fingerprint: text('fingerprint').notNull(),
+	expiresAt: integer('expires_at').notNull(),
+	hint: text('hint', { mode: 'json' }).notNull(),
+});
 
 /**
  * Schema for `scheduleTemplates`.
@@ -542,6 +551,13 @@ export const channelSchedules = sqliteTable('channel_schedules', {
 	...timestamps,
 });
 
+/** Retain one outstanding source format change per channel until its new timeline commits. */
+export const externalSourceCutovers = sqliteTable('external_source_cutovers', {
+	channelId: text('channel_id').primaryKey().notNull().references(() => channelSchedules.channelId, { onDelete: 'cascade' }),
+	revision: text('revision').notNull(),
+	requestedAt: text('requested_at').notNull(),
+});
+
 /**
  * Schema for `channelScheduleLayers`.
  *
@@ -640,6 +656,7 @@ export const materializedTimelineSegments = sqliteTable(
 		slotId: text('slot_id').notNull(),
 		programId: text('program_id'),
 		programAncestry: text('program_ancestry', { mode: 'json' }).$type<string[]>().notNull().default([]),
+		externalSourceType: text('external_source_type').$type<import('@moirai/shared').ExternalMediaSourceType>(),
 		fillerPresetId: text('filler_preset_id'),
 		mediaItemId: text('media_item_id'),
 		role: text('role').$type<'primary' | 'filler' | 'dead-air'>().notNull(),
@@ -814,7 +831,14 @@ export const creditTemplates = sqliteTable('credit_templates', {
 	...timestamps,
 }, (table) => [uniqueIndex('credit_templates_name_key_unique').on(table.nameKey)]);
 
-/** Reusable encoding profiles; linked channels persist the effective settings for playback reads. */
+/** Administrator-authored source resolvers and their allowed destinations. */
+export const externalResolvers = sqliteTable('external_resolvers', {
+	id: text('id').primaryKey(),
+	nameKey: text('name_key').notNull().unique(),
+	config: text('config', { mode: 'json' }).$type<import('@moirai/shared').ExternalResolverCreate>().notNull(),
+}, (table) => [check('external_resolvers_valid_config', sql`json_valid(${table.config})`)]);
+
+/** Reusable audio and video settings assigned to Channels. */
 export const encodingProfiles = sqliteTable('encoding_profiles', {
 	id: text('id').primaryKey(),
 	isBuiltin: integer('is_builtin', { mode: 'boolean' }).notNull().default(false),

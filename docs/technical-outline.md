@@ -351,7 +351,11 @@ settings as persisted snapshots; profile edits atomically update those fields an
 existing channel-change events, so playback reads add no joins or per-channel profile queries.
 Assignments validate references, names are case-insensitively unique, and deletion is blocked while
 referenced. Custom channels retain independent settings, including on upgrade or when detaching a
-profile. Built-in 480p, 576p, 720p, 1080p, 1440p, and 4K presets are immutable and non-deletable.
+profile. Built-in 480p, 576p, 720p, 1080p, 1440p, 4K, and Camera Passthrough presets are immutable
+and non-deletable. Camera Passthrough requests video copy and AAC audio with loudness normalization
+off. Each stream may independently request copy with a null codec. The worker uses the H.264 or
+AAC encoder when an item cannot be copied. Automatic acceleration predicts the H.264 fallback
+even when video copy is preferred.
 A single saved default starts at 1080p and applies only to new channels; Quick Setup and API creation
 without explicit normalization use it. Explicit Custom or legacy manual API input stays independent.
 Migrations preserve existing profiles and assignments, suffixing colliding built-in names.
@@ -396,6 +400,10 @@ and clean editors show secondary Close. Reset restores the latest committed base
 existing two-step confirmation. Save, Reset, and deletion clear recovery data; closing and sign-out
 retain it for the same account. Baseline changes warn before saving restored work. Recovery data is
 versioned independently of server contracts and does not sync across devices or merge across tabs.
+
+The channel schedule editor announces saves in progress. The confirmed assignment updates the shared
+scheduling overview immediately and supersedes older overview reads. The overview and committed
+timeline status refresh in the background.
 
 Reusable XMLTV guide templates use Liquid to generate `<channel>` and `<programme>` fragments, with
 a tab per listing kind. Interpolated values are XML-escaped and file-loading tags are disabled.
@@ -1244,7 +1252,85 @@ unprepared, or wholly colliding next set retains the original selection fallback
 a new persisted set or leaking speculative warnings. Already committed guide entries are never
 rewritten solely to remove a collision.
 
-The Programs catalog is searchable and filterable by content, sequence, similarity, or theme type.
+The Programs catalog is searchable and filterable by content, sequence, similarity, theme, or
+external media type. External Media Programs provide one seekable HTTP video file, RTSP feed, or
+unencrypted HTTP HLS feed as primary programming in a direct assignment or Template slot. Finite
+items repeat using the normal fit rules. A file completely excluded by its boundary produces a
+schedule issue even if filler covers the slot. Live items cover the resolved wall-clock interval, join
+without seeking, and can reopen at the daily playout boundary. Timeline records identify the
+Program and source format without a library item or selection cursor.
+
+Migration 0047 adds nullable address storage and the materialized source format. Authenticated
+Program details and save responses include the configured URL. The editor retains pending URL edits
+with the Program's browser draft. URL rotations update the source and any supplied metadata
+atomically. Backups preserve configured source URLs and validate them against the Program's source
+type on restore. Older archives may have a missing URL.
+
+External Media source types are editable on the same Program. A type change validates the saved
+or submitted URL against the new format and records an immediate rebuild for each affected channel
+in the same write. Migration 0051 stores pending source changes outside the backup configuration.
+Reconciliation preserves elapsed coverage and finishes an unrelated on-air item before applying
+the latest saved schedule. At publication, Moirai checks the worker's playback position and
+restarts it if it has reached an airing with a superseded source format. A timeline commit must
+match the pending change before consuming it.
+
+Migration 0050 adds reusable JavaScript resolvers for existing HTTP live HLS Programs. Omission
+of a resolver ID selects the built-in Direct URL path. Custom resolver storage and references are
+validated on restore, and backups preserve enabled state while excluding runtime resolutions.
+Each demand-driven script run uses a short-lived QuickJS WebAssembly helper with bounded
+execution, memory, and request volume. The parent brokers GET requests and validates returned
+and child addresses against public rules or explicitly allowed LAN origins using pinned DNS.
+Resolution is shared per Program and is refreshed on playlist demand before expiry or after
+authorization failure. Presentation edits preserve active resolver sessions. Stable signed rendition
+capabilities retain logical variant identity across rotations. A rejected segment is retried only
+when its identity and byte range are still present in the refreshed playlist.
+File ranges and HLS manifests and segments pass through the signed private listener. Each published
+file input carries an opaque address revision, and requests for a superseded address fail before
+reading bytes. HTTP redirects stay on their origin, and child requests may use a private address
+only on the configured origin. The connection deadline covers DNS lookup, attempts to use
+validated addresses, and receipt of response headers. Cancellation also stops waiting for DNS.
+The connected peer determines whether child requests inherit LAN access.
+HLS rendition links renew with each refresh and expire after two idle minutes or when their signed
+parent expires. Before parsing, the proxy limits a playlist to 256 references and 64 variants.
+It admits complete manifests within 1,024 outstanding references per signed feed and 8,192
+references total. Lease reclamation removes expired references. For packed audio the proxy checks
+for an AAC, MP3, AC-3, or E-AC-3 frame after the ID3 timestamp within the first 64 KiB.
+Map-backed fMP4 playlists can use extensionless initialization and media URLs. The proxy removes explicit
+`METHOD=NONE` declarations and publishes WebVTT segment URLs with the native `.vtt` suffix.
+Caption segments can have a UTF-8 byte-order mark or contain only the WebVTT header.
+RTSP live Programs accept `rtsp://` and `rtsps://` URLs. The native input client trusts peers
+selected by an administrator and uses FFmpeg and FFprobe for RTSPS certificate handling. Moirai
+resolves source addresses when the worker reaches an airing. Diagnostics retain the address and
+mask embedded credentials and signed playback capabilities. If DNS returns multiple admitted
+addresses, playback and recovery pin a peer that accepts a TCP connection to the configured port
+or the protocol default (554 for RTSP and 322 for RTSPS). When an active live input fails, Moirai
+checks for video with bounded retries while viewer demand and the airing remain current, then
+restarts the worker after the feed returns.
+The worker retains the fallback warnings used for recovery when a custom log filter is set.
+A failure detected before airtime is held until the scheduled start. An idle worker retains the
+failure until a viewer arrives or the airing ends. An unavailable RTSP source resolves to a
+failed input with the original airing bounds, so the worker can hand off at the scheduled
+boundary. RTSP callbacks rebase clock and overlay timing to the join position within the
+original airing. RTSP health checks
+negotiate the transport like the playback worker. Recovery can continue after a readiness timeout,
+retains recent viewer timestamps, and uses generation-scoped segment URLs when restarting output.
+Requests for the stable video or subtitle playlist keep recovery active while the worker is down.
+Recovery retries if capacity or playout preparation temporarily prevents worker startup. The shared
+two-probe limit covers the source lookup, RTSP peer selection, and FFprobe process.
+RTSP metadata hints persist for 24 hours in a private cache excluded from backups. A queued probe
+uses the existing external probe limit while playback is idle and yields to a cold tune. Worker
+callbacks load hints with the source address and attach them only for the same URL and admitted
+peer. Saves that change the URL and live recovery discard stale hints. Programs with no eligible
+metadata use the worker's normal probe.
+Video and subtitle playlists share a channel’s published media and discontinuity sequence counters
+across worker restarts. The first pipeline of the new worker marks the timestamp discontinuity.
+A channel can set its initial HLS playlist size from 1 to 10 segments, defaulting to 3. The
+adapter passes this to the worker's readiness marker logic. The readiness deadline includes one
+target segment duration for each segment requested above the default. Changes mark a running
+worker stale and apply on restart.
+A tune that starts during an external live airing gets up to ten additional seconds for the source
+probe and initial HLS buffer, capped at one third of the configured timeout.
+
 Content definitions distinguish AI selections from explicit items, groups, and library queries.
 The catalog sorts names alphabetically using media title normalization, ignoring punctuation and
 leading A, An, or The.
@@ -1918,7 +2004,11 @@ conversion. Moirai continues to omit probe hints so worker probing remains activ
 to false, accepts trimmed case-insensitive `true`/`false` or `1`/`0`, treats empty values as false, and
 rejects other values at startup. Explicit application configuration overrides the environment.
 This flag is independent of `MOIRAI_LOG_LEVEL` and does not replace managed schedule fallback video.
-Cards can expose file paths and FFmpeg details to viewers; ordinary operation keeps them disabled.
+Cards can expose file paths and FFmpeg details to viewers. When the runtime can replace an
+executable in place, the playback launcher sanitizes credentials and signed links before FFmpeg
+renders a card and suppresses FFmpeg reports for commands that contain those values. A change in
+the external schedule window leaves compatible workers running. On other runtimes, workers with
+external media in the published playout disable detailed cards and reports.
 
 New channels default to Moirai's `Automatic` hardware-acceleration setting. Immediately before
 playback, Moirai runs bounded one-frame FFmpeg encoder probes for the configured codec, bit depth,

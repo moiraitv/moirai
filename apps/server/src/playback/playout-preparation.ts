@@ -7,6 +7,26 @@ import { resolveSubtitlePreferences } from './subtitle-selection.js';
 import { prepareMediaStreams } from './audio-selection.js';
 import { buildEtvPlayoutFiles, type PlayoutFallback, type RemoteMediaPublishOptions } from './playout-output.js';
 import type { PreparedSubtitles, SubtitleProgram } from './subtitle-assets.js';
+import { externalFileRevision } from './external-media-reference.js';
+
+/** Bind all finite sources in a publication to the same address revision for every file request. */
+export async function prepareExternalFileRevisions(
+	repository: Pick<Repository, 'externalFileSources'>,
+	guide: ScheduleGuide,
+	remoteMedia?: RemoteMediaPublishOptions,
+): Promise<RemoteMediaPublishOptions | undefined> {
+	if (!remoteMedia) {
+		return undefined;
+	}
+	const ids = new Set(guide.channels.flatMap(entry => entry.preview.segments.flatMap(segment =>
+		segment.externalSourceType === 'http-file' && segment.programId ? [segment.programId] : [])));
+	if (ids.size === 0) {
+		return remoteMedia;
+	}
+	const sources = await repository.externalFileSources([...ids]);
+	const fileRevisions = new Map([...sources].map(([id, url]) => [id, externalFileRevision(remoteMedia.secret, url)]));
+	return { ...remoteMedia, fileRevisions };
+}
 
 /** Read-only worker requests retain full committed guides and transfer only optional asset work. */
 export type PlayoutReadRequest = {
@@ -66,7 +86,10 @@ export class PlayoutPreparationReader {
 		}
 		const { channel, guide, programs, audioPreferences } = this.snapshot;
 		if (request.kind === 'playout-documents') {
-			const streams = await timeAsyncPhase('read', () => prepareMediaStreams(this.repository, channel, guide, programs, audioPreferences));
+			const [streams, remoteMedia] = await timeAsyncPhase('read', () => Promise.all([
+				prepareMediaStreams(this.repository, channel, guide, programs, audioPreferences),
+				prepareExternalFileRevisions(this.repository, guide, request.remoteMedia),
+			]));
 			return timePhase('compute', () => buildEtvPlayoutFiles(
 				[channel], 
 				guide, 
@@ -74,7 +97,7 @@ export class PlayoutPreparationReader {
 				request.subtitles, 
 				streams.audio, 
 				streams.video,
-				request.remoteMedia,
+				remoteMedia,
 			));
 		}
 
@@ -82,6 +105,9 @@ export class PlayoutPreparationReader {
 		const preferences = new Map(programs.map(program => [program.id, program.config.subtitlePreferences ?? {}]));
 		const compact = { ...guide, channels: guide.channels.map(entry => ({ ...entry,
 			preview: { ...entry.preview, segments: entry.preview.segments.filter(segment => {
+				if (segment.externalSourceType) {
+					return true;
+				}
 				const ancestry = segment.programAncestry?.length ? segment.programAncestry : segment.programId ? [segment.programId] : [];
 				const resolved = resolveSubtitlePreferences(channel.subtitlePreferences, ancestry.map(id => preferences.get(id)));
 				return segment.mediaItemId && (resolved.creditsTemplateId || (resolved.policy && resolved.policy !== 'off'));

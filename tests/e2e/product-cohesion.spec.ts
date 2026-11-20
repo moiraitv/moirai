@@ -211,6 +211,61 @@ test('dismisses the nested program after accepted usage navigation between templ
 	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
 });
 
+test('fits the External Media label and extends the Program type divider through the editor body', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 1100 });
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await authenticateAdministrator(page);
+	await page.goto('/schedules/programs/new');
+
+	const editor = page.getByRole('dialog', { name: 'Create Program' });
+	const types = editor.getByRole('radiogroup', { name: 'Program type' });
+	const external = types.getByText('External Media', { exact: true });
+	const name = editor.getByRole('textbox', { name: /^Name\b/u });
+	await expect(name).toHaveAttribute('placeholder', 'e.g. Primetime Movies');
+	await external.click();
+	await expect(name).toHaveAttribute('placeholder', 'e.g., Driveway Camera');
+	await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+	const header = editor.locator('.resource-editor-header');
+	const body = editor.locator('.program-editor-scroll');
+	const rail = editor.locator('.program-editor-rail');
+	const main = editor.locator('.program-editor-main');
+	const actions = editor.locator('.resource-editor-action-bar');
+	for (const width of [1440, 800]) {
+		await page.setViewportSize({ width, height: 1100 });
+		await expect(rail).toHaveCSS('border-right-width', '1px');
+		expect(await external.evaluate(element => {
+			const text = document.createRange();
+			text.selectNodeContents(element);
+			return text.getClientRects().length;
+		})).toBe(1);
+		const railBounds = (await rail.boundingBox())!;
+		const headerBounds = (await header.boundingBox())!;
+		const actionBounds = (await actions.boundingBox())!;
+		expect(Math.abs(railBounds.y - (headerBounds.y + headerBounds.height))).toBeLessThan(1);
+		expect(Math.abs(railBounds.y + railBounds.height - actionBounds.y)).toBeLessThan(1);
+	}
+
+	await page.setViewportSize({ width: 1440, height: 540 });
+	await expect(actions).toBeInViewport({ ratio: 1 });
+	await expect.poll(() => body.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+	const scrollTop = await body.evaluate(element => {
+		element.scrollTo({ top: element.scrollHeight, behavior: 'instant' });
+		return element.scrollTop;
+	});
+	expect(scrollTop).toBeGreaterThan(0);
+	await expect(editor.getByRole('button', { name: /Guide and graphics metadata/u })).toBeInViewport();
+	await expect(actions).toBeInViewport({ ratio: 1 });
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await expect(rail).toHaveCSS('border-bottom-width', '1px');
+	await expect(rail).toHaveCSS('border-right-width', '0px');
+	const mobileRail = (await rail.boundingBox())!;
+	const mobileMain = (await main.boundingBox())!;
+	expect(Math.abs(mobileMain.y - (mobileRail.y + mobileRail.height))).toBeLessThan(1);
+	expect(await body.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
 for (const nested of [false, true]) {
 	test(`keeps ${nested ? 'nested' : 'standalone'} program controls in the wide column beside the type rail`, async ({ page, documentationServer }) => {
 		const { program, template } = await seedSchedule(page, documentationServer.directory);

@@ -25,7 +25,7 @@ import { graphicsFolder, storeGraphicsAsset } from '@server/graphics/assets.js';
 import { exampleGraphicsAssets } from '@server/graphics/examples.js';
 import { publicError } from '@server/routes/public-errors.js';
 import { assetRoots, BACKUP_TABLES } from '@server/backup/format.js';
-import { backupFilename, UPGRADE_BACKUP_RETENTION, channelCreateSchema, scheduleTemplateCreateSchema, managedChannelLogoUri } from '@moirai/shared';
+import { backupFilename, UPGRADE_BACKUP_RETENTION, channelCreateSchema, channelScheduleConfigSchema, scheduleTemplateCreateSchema, managedChannelLogoUri } from '@moirai/shared';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -71,6 +71,104 @@ async function exportFixture(value: Awaited<ReturnType<typeof fixture>>, kind: '
 		await store.cleanup(staging);
 	}
 }
+
+it('round trips resolver scripts, enabled state, Program assignments, and the configured HLS input URL', async () => {
+	const value = await fixture();
+	try {
+		const resolver = await value.repository.externalResolvers.save({
+			name: 'External camera', enabled: true, script: 'function resolve(url) { return { url }; }',
+			publicOrigins: ['https://*.example.com'], lanOrigins: [],
+		});
+		const sourceUrl = 'https://player.example.com/input?camera=harbor';
+		const program = await value.repository.createProgram({ name: 'Resolved camera', config: {
+			type: 'external-media', sourceType: 'hls-live', resolverId: resolver.id,
+		} }, sourceUrl);
+		const backup = await exportFixture(value);
+		const staging = path.join(value.root, 'external-resolver-restore');
+		const manifest = await extractArchive(path.join(value.config.backupDir, backupFilename(backup)), staging);
+		await prepareDatabase(value.config, staging, manifest);
+		const restored = createDatabase(path.join(staging, 'restored.sqlite'), value.config.migrationsDir);
+		try {
+			const repository = new Repository(restored.db);
+			expect(repository.externalResolvers.get(resolver.id)).toEqual(resolver);
+			expect(await repository.getProgram(program.id)).toMatchObject({ config: program.config, hasSourceUrl: true });
+			expect(await repository.externalMediaSource(program.id, 'hls-live')).toBe(sourceUrl);
+		}
+		finally {
+			restored.close();
+		}
+	}
+	finally {
+		value.database.close();
+	}
+});
+
+it('restores direct external URLs and schedule assignments while accepting a missing legacy URL', async () => {
+	const value = await fixture();
+	try {
+		const sourceUrl = 'rtsp://camera.example/live?stream=harbor';
+		const program = await value.repository.createProgram({ name: 'Camera', config: {
+			type: 'external-media', sourceType: 'rtsp-live',
+		} }, sourceUrl);
+		const videoUrl = 'https://media.example.com/video.mp4?edition=original';
+		const video = await value.repository.createProgram({ name: 'External video', config: {
+			type: 'external-media', sourceType: 'http-file', durationMs: 60_000,
+		} }, videoUrl);
+		const legacy = await value.repository.createProgram({ name: 'Restored camera', config: program.config }, sourceUrl);
+		value.database.sqlite.prepare('UPDATE scheduling_programs SET external_media_url = NULL WHERE id = ?').run(legacy.id);
+
+		await value.repository.setChannelSchedule(value.channel.id, channelScheduleConfigSchema.parse({ defaultProgramId: program.id }));
+		await value.repository.rtspProbeHints.store(
+			program.id,
+			sourceUrl,
+			'fixture-fingerprint',
+			Date.now() + 60_000,
+			{ format_name: 'rtsp' },
+		);
+		const backup = await exportFixture(value);
+		const staging = path.join(value.root, 'external-restore');
+		const manifest = await extractArchive(path.join(value.config.backupDir, backupFilename(backup)), staging);
+		expect(manifest.tables).not.toContain('rtsp_probe_hints');
+		await prepareDatabase(value.config, staging, manifest);
+		const restored = createDatabase(path.join(staging, 'restored.sqlite'), value.config.migrationsDir);
+		try {
+			const repository = new Repository(restored.db);
+			expect(await repository.getProgram(program.id)).toMatchObject({ config: program.config, hasSourceUrl: true });
+			expect(repository.rtspProbeHints.source(program.id, Date.now())).toEqual({ url: sourceUrl, cached: null });
+			expect(await repository.externalMediaSource(video.id, 'http-file')).toBe(videoUrl);
+			expect(await repository.getProgram(legacy.id)).toMatchObject({ config: legacy.config, hasSourceUrl: false });
+			expect(await repository.externalMediaSource(legacy.id)).toBeNull();
+			expect(await repository.getChannelSchedule(value.channel.id)).toMatchObject({ defaultProgramId: program.id });
+		}
+		finally {
+			restored.close();
+		}
+	}
+	finally {
+		value.database.close();
+	}
+});
+
+it('rejects a backup with a source URL incompatible with its External Media Program', async () => {
+	const value = await fixture();
+	try {
+		const program = await value.repository.createProgram({ name: 'Camera', config: {
+			type: 'external-media', sourceType: 'rtsp-live',
+		} }, 'rtsp://camera.example/live');
+		value.database.sqlite.prepare('UPDATE scheduling_programs SET external_media_url = ? WHERE id = ?')
+			.run('https://camera.example/live', program.id);
+		const backup = await exportFixture(value);
+		const staging = path.join(value.root, 'invalid-external-source');
+		const manifest = await extractArchive(path.join(value.config.backupDir, backupFilename(backup)), staging);
+		await expect(prepareDatabase(value.config, staging, manifest)).rejects.toMatchObject({
+			code: 'backup_invalid_records',
+			diagnostic: { reason: 'Backup contains an invalid External Media Program source URL' },
+		});
+	}
+	finally {
+		value.database.close();
+	}
+});
 
 it('reports validation stages from the worker in processing order', async () => {
 	const value = await fixture();

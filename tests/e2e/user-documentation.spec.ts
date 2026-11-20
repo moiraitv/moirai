@@ -1,3 +1,4 @@
+import './documentation/external-resolvers';
 import './documentation/management-navigation';
 import './documentation/settings-help';
 import './documentation/backups';
@@ -18,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { rename, mkdir, writeFile, copyFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect } from '@playwright/test';
-import { SECONDS_PER_SCHEDULING_DAY, type ScheduleTemplate, type TimelinePreview } from '@moirai/shared';
+import { CAMERA_PASSTHROUGH_ENCODING_PROFILE, CHANNEL_STARTUP_SEGMENTS, SECONDS_PER_SCHEDULING_DAY, type ScheduleTemplate, type TimelinePreview } from '@moirai/shared';
 import { authenticateAdministrator, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD } from './authentication';
 import { test } from './documentation/fixture';
 import { serveReviewFixture } from './documentation/review-fixture';
@@ -177,6 +178,13 @@ test('captures Programs', { tag: '@docs-screenshot' }, async ({ page, documentat
 	await subtitles.getByRole('button', { name: /Audio and subtitles/ }).click();
 
 	const programTypes = page.getByRole('radiogroup', { name: 'Program type' });
+	await programTypes.getByText('External Media', { exact: true }).click();
+	await page.getByRole('textbox', { name: /^Name\b/u }).fill('Harbor Camera');
+	await page.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('rtsp-live');
+	await expect(page.getByLabel('Source URL', { exact: true })).toBeVisible();
+	await expect(page.locator('.program-section-heading').filter({ hasText: 'External source' })).toHaveText(/^\s*1\s*External source/u);
+	await expect(page.getByRole('button', { name: /^2\s+Guide and graphics metadata/iu })).toBeVisible();
+	await capture(page, 'program-external-media-create.png');
 	await programTypes.getByText('Sequence', { exact: true }).click();
 	await expect(page.getByRole('dialog', { name: 'Create Program' })).toBeVisible();
 	await page.getByPlaceholder('e.g. Evening Lineup').fill('Evening Cinema Sequence');
@@ -1200,6 +1208,52 @@ test('chooses built-in defaults and protects presets while allowing custom copie
 	await expect(channel.getByRole('combobox', { name: 'Audio and video settings', exact: true }).locator('option:checked')).toHaveText('My preset (default)');
 });
 
+test('offers Camera Passthrough on channels and saves independent Copy choices', { tag: '@docs-screenshot' }, async ({ page }) => {
+	await page.route('**/api/v1/playback/hardware-acceleration/predict', route =>
+		route.fulfill({ json: { outcome: 'hardware', accel: 'videotoolbox', detail: 'H.264 encoding is available through VideoToolbox.' } }));
+	await authenticateAdministrator(page);
+	await page.goto('/playback/encoding-profiles');
+	const name = CAMERA_PASSTHROUGH_ENCODING_PROFILE.name;
+	const preset = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
+	await expect(preset).toContainText('Video copy');
+	await preset.getByRole('button', { name: 'View', exact: true }).click();
+	const view = page.getByRole('dialog', { name: 'View Encoding Profile' });
+	const videoFormat = (editor: typeof view) => editor.getByRole('group', { name: 'Video', exact: true }).getByRole('combobox', { name: 'Format', exact: true });
+	const audioFormat = (editor: typeof view) => editor.getByRole('group', { name: 'Audio', exact: true }).getByRole('combobox', { name: 'Format', exact: true });
+	await expect(videoFormat(view)).toBeVisible();
+	await expect(videoFormat(view).locator('option:checked')).toHaveText('Copy when compatible');
+	await expect(audioFormat(view).locator('option:checked')).toHaveText('AAC');
+	await expect(view.getByRole('checkbox', { name: /Normalize loudness/u })).not.toBeChecked();
+	await expect(view.locator('.acceleration-prediction')).toHaveText('VideoToolbox');
+	await page.setViewportSize({ width: 1440, height: 1150 });
+	await captureSection(page, view.locator('.encoding-settings-sections'), 'encoding-profile-camera.png');
+
+	await view.getByRole('button', { name: 'Duplicate', exact: true }).click();
+	const copy = page.getByRole('dialog', { name: 'New Encoding Profile' });
+	await videoFormat(copy).selectOption({ label: 'H.264' });
+	await videoFormat(copy).selectOption({ label: 'Copy when compatible' });
+	await audioFormat(copy).selectOption({ label: 'Copy when compatible' });
+	await expect(copy.getByRole('checkbox', { name: /Normalize loudness/u })).toBeDisabled();
+	const savedCopy = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/encoding-profiles'));
+	await copy.getByRole('button', { name: 'Add', exact: true }).click();
+	expect(await (await savedCopy).json()).toMatchObject({ video: { format: null }, audio: { format: null } });
+	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
+
+	await page.goto('/channels/new');
+	const channel = page.getByRole('dialog', { name: 'Create Channel' });
+	await channel.getByLabel('Number', { exact: true }).fill('42');
+	await channel.getByLabel('Name', { exact: true }).fill('Harbor Camera');
+	await channel.getByRole('combobox', { name: 'Audio and video settings', exact: true }).selectOption({ label: name });
+	await expect(channel.locator('.encoding-disclosure-badges')).toContainText('Video copy');
+	const savedChannel = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/channels'));
+	await channel.getByRole('button', { name: 'Add', exact: true }).click();
+	expect(await (await savedChannel).json()).toMatchObject({
+		encodingProfileId: CAMERA_PASSTHROUGH_ENCODING_PROFILE.id,
+		video: { format: null },
+		audio: { format: 'aac', normalizeLoudness: false },
+	});
+});
+
 test('protects program drafts when closing the editor', async ({ page, documentationServer }) => {
 	const { program } = await seedSchedule(page, documentationServer.directory);
 	await page.goto(`/schedules/programs/${program.id}`);
@@ -2130,6 +2184,43 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 	});
 	await expect(editor.getByRole('slider', { name: 'Elapsed time (6.0 s)' })).toBeVisible();
 	await capture(page, 'graphics-editor.png');
+});
+
+test('captures and saves advanced channel startup settings', { tag: '@docs-screenshot' }, async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
+	const headers = { 'x-moirai-csrf': csrf };
+	const created = await page.request.post('/api/v1/channels', { headers, data: { number: '42', name: 'Harbor Camera' } });
+	expect(created.ok()).toBe(true);
+	const channel = await created.json();
+	const editorPath = `/channels/${channel.id}`;
+	await page.goto(editorPath);
+
+	const editor = page.getByRole('dialog', { name: 'Edit Channel' });
+	const advanced = editor.getByRole('button', { name: 'Advanced', exact: true });
+	const slider = editor.getByRole('slider', { name: 'Startup segments', exact: true });
+	const save = editor.getByRole('button', { name: 'Save', exact: true });
+	const { default: standard, min, max } = CHANNEL_STARTUP_SEGMENTS;
+	await advanced.click();
+	await expect(slider).toHaveValue(String(standard));
+	await captureSection(page, editor.locator('.channel-advanced-disclosure'), 'channel-editor-advanced.png');
+
+	await slider.press('Home');
+	await expect(slider).toHaveValue(String(min));
+	await slider.press('End');
+	await expect(slider).toHaveValue(String(max));
+	await editor.getByRole('button', { name: 'Reset', exact: true }).click();
+	await editor.getByRole('button', { name: 'Confirm Reset', exact: true }).click();
+	await expect(slider).toHaveValue(String(standard));
+
+	await slider.press('ArrowLeft');
+	await expect(slider).toHaveValue(String(standard - 1));
+	await save.click();
+	await expect(editor.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
+	const updated = await page.request.patch(`/api/v1${editorPath}`, { headers, data: { group: 'Cameras' } });
+	expect(updated.ok()).toBe(true);
+	expect((await updated.json()).readySegmentCount).toBe(standard - 1);
+	await page.goto(editorPath);
+	await expect(slider).toHaveValue(String(standard - 1));
 });
 
 test('captures on-screen graphics assignments', { tag: '@docs-screenshot' }, async ({ page }) => {

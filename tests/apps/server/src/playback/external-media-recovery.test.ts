@@ -1,0 +1,206 @@
+import { expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { FastifyBaseLogger } from 'fastify';
+import { PlaybackEngine } from '@server/playback/playback-engine.js';
+import { PlaybackClientTracker } from '@server/playback/session-observability.js';
+import type { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
+import type { HardwareAccelerationResolver } from '@server/playback/hardware-acceleration.js';
+import type { ExternalMediaService } from '@server/media/external-media-service.js';
+import type { Repository } from '@server/repository/index.js';
+import { ExternalMediaRecovery } from '@server/playback/external-media-recovery.js';
+import type { MaterializedSegmentRecord } from '@server/repository/contracts.js';
+
+// Use the timeline's fake clock for both retry and cancellable viewer waits.
+vi.mock('node:timers/promises', () => ({
+	setTimeout: (ms: number, _value: undefined, { signal }: { signal: AbortSignal }) => new Promise<void>((resolve, reject) => {
+		signal.throwIfAborted();
+		const cancel = () => {
+			clearTimeout(timer);
+			reject(signal.reason);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener('abort', cancel);
+			resolve();
+		}, ms);
+		signal.addEventListener('abort', cancel, { once: true });
+	}),
+}));
+
+const anchor = Date.parse('2026-03-01T12:00:00Z');
+const lead = 15_000;
+const viewer = { address: '127.0.0.1', userAgent: null };
+const channel = '11111111-1111-4111-8111-111111111111';
+const previousId = '22222222-2222-4222-8222-222222222222';
+const nextId = '33333333-3333-4333-8333-333333333333';
+
+function airing(id: string, start: number, finish: number): MaterializedSegmentRecord {
+	return {
+		segment: {
+			id, role: 'primary', channelId: channel, scheduleLayerId: null, templateId: id, slotId: id,
+			programId: id, mediaItemId: null, title: 'Live feed', playbackPath: null, playbackParts: [], externalSourceType: 'rtsp-live',
+			start: new Date(start).toISOString(), finish: new Date(finish).toISOString(),
+			sourceStartSeconds: 0, sourceFinishSeconds: null, truncated: false,
+		},
+		mediaSnapshot: null,
+		stateDelta: [],
+	};
+}
+
+it('holds a failure reported ahead of its slot even while the preceding feed is retrying', async () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(anchor);
+	const boundary = anchor + lead;
+	const earlier = airing(previousId, anchor, boundary);
+	const next = airing(nextId, boundary, boundary + 60_000);
+	const healthy = vi.fn(async (id: string) => id === nextId);
+	const restart = vi.fn(async () => {});
+	const repo = {
+		listCurrentPlaybackSegments: async (at: string) => [Date.parse(at) < boundary ? earlier : next],
+		getMaterializedTimelineSegment: async (_channel: string, id: string) => id === previousId ? earlier : next,
+	};
+	const recovery = new ExternalMediaRecovery(repo, { healthy });
+	const clients = new PlaybackClientTracker();
+	clients.observe(viewer);
+	try {
+		recovery.watch(channel, previousId, clients, () => true, restart);
+		recovery.watch(channel, nextId, clients, () => true, restart);
+		recovery.watch(channel, nextId, clients, () => true, restart);
+		await vi.advanceTimersByTimeAsync(lead - 1);
+		expect(healthy.mock.calls.map(([id]) => id)).toContain(previousId);
+		expect(healthy.mock.calls.map(([id]) => id)).not.toContain(nextId);
+		expect(restart).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(healthy.mock.calls.filter(([id]) => id === nextId)).toHaveLength(1);
+		expect(restart).toHaveBeenCalledOnce();
+	}
+	finally {
+		recovery.close();
+		vi.useRealTimers();
+	}
+});
+
+it.each(['canceled', 'replaced'] as const)('skips a pending recovery when the airing is %s before its start', async action => {
+	vi.useFakeTimers();
+	vi.setSystemTime(anchor);
+	const next = airing(nextId, anchor + lead, anchor + lead + 60_000);
+	const healthy = vi.fn(async () => true);
+	const restart = vi.fn(async () => {});
+	const recovery = new ExternalMediaRecovery({
+		listCurrentPlaybackSegments: async () => action === 'replaced' ? [] : [next],
+		getMaterializedTimelineSegment: async () => next,
+	}, { healthy });
+	const clients = new PlaybackClientTracker();
+	clients.observe(viewer);
+	try {
+		recovery.watch(channel, nextId, clients, () => true, restart);
+		await vi.advanceTimersByTimeAsync(0);
+		if (action === 'canceled') {
+			recovery.cancel(channel);
+		}
+		await vi.advanceTimersByTimeAsync(lead);
+		expect(healthy).not.toHaveBeenCalled();
+		expect(restart).not.toHaveBeenCalled();
+	}
+	finally {
+		recovery.close();
+		vi.useRealTimers();
+	}
+});
+
+it('retains a live fallback without probing until a viewer arrives during the airing', async () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(anchor);
+	const record = airing(nextId, anchor, anchor + 60_000);
+	const current = vi.fn(async () => [record]);
+	const healthy = vi.fn(async () => true);
+	const discard = vi.fn<(programId: string) => Promise<void>>().mockResolvedValue(undefined);
+	const restart = vi.fn(async () => {
+		expect(discard).toHaveBeenCalledWith(nextId);
+	});
+	const recovery = new ExternalMediaRecovery({ listCurrentPlaybackSegments: current, getMaterializedTimelineSegment: async () => record }, { healthy, rtspHints: { discard } });
+	const clients = new PlaybackClientTracker();
+	try {
+		recovery.watch(channel, nextId, clients, () => true, restart);
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(current).not.toHaveBeenCalled();
+		expect(healthy).not.toHaveBeenCalled();
+
+		recovery.resume(channel, viewer);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(healthy).toHaveBeenCalledOnce();
+		expect(restart).toHaveBeenCalledOnce();
+	}
+	finally {
+		recovery.close();
+		vi.useRealTimers();
+	}
+});
+
+it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failures after a viewer resumes polling %s', async filename => {
+	vi.useFakeTimers();
+	vi.setSystemTime(anchor);
+	const record = airing(nextId, anchor, anchor + 600_000);
+	const clients = new PlaybackClientTracker();
+	clients.observe(viewer);
+	let online = false;
+	const healthy = vi.fn(async () => online);
+	const capacity = vi.fn(async () => ({ maxActiveSessions: 1 }));
+	const preparation = vi.fn().mockRejectedValueOnce(new Error('Preparing playout')).mockResolvedValue(undefined);
+	const engine = new PlaybackEngine(
+		{ listCurrentPlaybackSegments: async () => [record], getChannel: async () => ({ id: channel }), getPlaybackSettings: capacity } as unknown as Repository,
+		{ hasExternalMedia: () => true, syncChannel: preparation, channelFailure: () => undefined } as unknown as PlayoutSynchronizer,
+		{ publish: vi.fn() },
+		{} as FastifyBaseLogger,
+		{} as HardwareAccelerationResolver,
+		'/engine',
+		'/streams',
+		'http://localhost',
+		1000,
+		1000,
+		undefined,
+		false,
+		{ healthy } as unknown as ExternalMediaService,
+	);
+	const child = new EventEmitter();
+	const session = { child, clients, channel: { id: channel }, state: 'ready', rejectReady: vi.fn() };
+	const runtime = engine as unknown as {
+		running: boolean; engineError: string | null; sessions: Map<string, typeof session>; observeExit(session: unknown): void;
+		externalRecovery: ExternalMediaRecovery; launchSession(channel: unknown, client: unknown, clients: PlaybackClientTracker): Promise<void>;
+	};
+	const launch = vi.spyOn(runtime, 'launchSession').mockResolvedValue();
+	try {
+		runtime.running = true;
+		runtime.engineError = null;
+		runtime.sessions.set(channel, session);
+		runtime.observeExit(session);
+		child.emit('exit', 1, null);
+
+		await vi.advanceTimersByTimeAsync(180_000);
+		expect(healthy).toHaveBeenCalled();
+		expect(clients.active()).toHaveLength(0);
+		online = true;
+		await expect(engine.openSessionFile(channel, filename, viewer, 'stale')).rejects.toThrow();
+		await expect(engine.openSessionFile(channel, 'live000000.ts', viewer)).rejects.toThrow();
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(clients.active()).toHaveLength(0);
+		expect(capacity).not.toHaveBeenCalled();
+
+		runtime.sessions.set('competing-channel', session);
+		await expect(engine.openSessionFile(channel, filename, viewer)).rejects.toThrow();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(capacity).toHaveBeenCalledOnce();
+		expect(preparation).not.toHaveBeenCalled();
+		runtime.sessions.delete('competing-channel');
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(preparation).toHaveBeenCalledOnce();
+		expect(launch).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(launch).toHaveBeenCalledExactlyOnceWith({ id: channel }, undefined, clients);
+		expect(clients.active()).toHaveLength(1);
+	}
+	finally {
+		runtime.externalRecovery.close();
+		vi.useRealTimers();
+	}
+});

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import FormDisclosure from './FormDisclosure.vue';
 import { Monitor, Volume2 } from '@lucide/vue';
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useId, watch } from 'vue';
 import { useFieldValidation, numericInputAttributes } from '../field-validation';
 import { audioNormalizationSchema, videoNormalizationSchema, type ChannelCreate } from '@moirai/shared';
 
@@ -9,6 +9,8 @@ const props = defineProps<{ disabled?: boolean; showDescriptions?: boolean; acce
 const audio = defineModel<ChannelCreate['audio']>('audio', { required: true });
 const video = defineModel<ChannelCreate['video']>('video', { required: true });
 const diagnosticsOpen = ref(false);
+const videoCopyHelpId = useId();
+const audioCopyHelpId = useId();
 watch(() => video.value.accel === 'automatic' && (props.accelerationPredictionText === 'None' || props.accelerationPredictionText === 'Undetermined'), value => {
 	diagnosticsOpen.value = value;
 }, { immediate: true });
@@ -44,10 +46,12 @@ const numericFields = {
 	<div class="encoding-settings-sections">
 		<fieldset :disabled="disabled" class="encoding-settings-section" aria-label="Video">
 			<legend><span class="encoding-profile-icon" aria-hidden="true"><Monitor :size="26" /></span><span>Video<small v-if="showDescriptions">Video encoding and output settings</small></span></legend>
+			<p v-if="video.format === null" :id="videoCopyHelpId" class="encoding-copy-help">The settings below apply when video needs H.264 encoding, such as for graphics or burned-in subtitles.</p>
 			<div class="form-grid three">
 				<label
 				><span>Format</span
-				><select v-model="video.format">
+				><select v-model="video.format" aria-label="Format" :aria-describedby="video.format === null ? videoCopyHelpId : undefined">
+					<option :value="null">Copy when compatible</option>
 					<option value="h264">H.264</option>
 					<option value="hevc">HEVC</option>
 				</select></label
@@ -110,10 +114,12 @@ const numericFields = {
 		</FormDisclosure>
 		<fieldset :disabled="disabled" class="encoding-settings-section" aria-label="Audio">
 			<legend><span class="encoding-profile-icon" aria-hidden="true"><Volume2 :size="26" /></span><span>Audio<small v-if="showDescriptions">Audio encoding and output settings</small></span></legend>
+			<p v-if="audio.format === null" :id="audioCopyHelpId" class="encoding-copy-help">The settings below apply when audio needs AAC encoding. Loudness normalization is off in Copy mode.</p>
 			<div class="form-grid three">
 				<label
 				><span>Format</span
-				><select v-model="audio.format">
+				><select v-model="audio.format" aria-label="Format" :aria-describedby="audio.format === null ? audioCopyHelpId : undefined">
+					<option :value="null">Copy when compatible</option>
 					<option value="aac">AAC</option>
 					<option value="ac3">AC3</option>
 				</select></label
@@ -127,10 +133,10 @@ const numericFields = {
 				><span>Sample rate</span
 				><input v-model.number="audio.sampleRateHz" type="number" v-bind="{ ...numericFields['audio.sampleRateHz'], ...validation.attributes('audio.sampleRateHz') }" /><small v-if="!disabled && validation.error('audio.sampleRateHz')" :id="validation.errorId('audio.sampleRateHz')" class="field-error">{{ validation.error('audio.sampleRateHz') }}</small></label
 				><label class="check"
-				><input v-model="audio.normalizeLoudness" type="checkbox" /><span>Normalize loudness<small v-if="showDescriptions" class="encoding-check-description">Keep audio levels consistent</small></span></label
+				><input :checked="audio.format !== null && audio.normalizeLoudness" :disabled="audio.format === null" type="checkbox" @change="audio.normalizeLoudness = ($event.target as HTMLInputElement).checked" /><span>Normalize loudness<small v-if="showDescriptions" class="encoding-check-description">Keep audio levels consistent</small></span></label
 				>
 				<label><span>Buffer kbps</span><input v-model.number="audio.bufferKbps" type="number" v-bind="{ ...numericFields['audio.bufferKbps'], ...validation.attributes('audio.bufferKbps') }" /><small v-if="!disabled && validation.error('audio.bufferKbps')" :id="validation.errorId('audio.bufferKbps')" class="field-error">{{ validation.error('audio.bufferKbps') }}</small></label>
-				<template v-if="audio.normalizeLoudness && audio.loudness">
+				<template v-if="audio.format !== null && audio.normalizeLoudness && audio.loudness">
 					<label><span>Integrated loudness (LUFS)</span><input v-model.number="audio.loudness.integratedTarget" type="number" v-bind="{ ...numericFields['audio.loudness.integratedTarget'], ...validation.attributes('audio.loudness.integratedTarget') }" /><small v-if="!disabled && validation.error('audio.loudness.integratedTarget')" :id="validation.errorId('audio.loudness.integratedTarget')" class="field-error">{{ validation.error('audio.loudness.integratedTarget') }}</small></label>
 					<label><span>Loudness range (LU)</span><input v-model.number="audio.loudness.rangeTarget" type="number" v-bind="{ ...numericFields['audio.loudness.rangeTarget'], ...validation.attributes('audio.loudness.rangeTarget') }" /><small v-if="!disabled && validation.error('audio.loudness.rangeTarget')" :id="validation.errorId('audio.loudness.rangeTarget')" class="field-error">{{ validation.error('audio.loudness.rangeTarget') }}</small></label>
 					<label><span>True peak (dBTP)</span><input v-model.number="audio.loudness.truePeak" type="number" v-bind="{ ...numericFields['audio.loudness.truePeak'], ...validation.attributes('audio.loudness.truePeak') }" /><small v-if="!disabled && validation.error('audio.loudness.truePeak')" :id="validation.errorId('audio.loudness.truePeak')" class="field-error">{{ validation.error('audio.loudness.truePeak') }}</small></label>

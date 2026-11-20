@@ -9,6 +9,9 @@ import { seedLibrary } from './seed';
 import { captureThrough, captureSection } from './capture';
 import { waitForLibraryScan } from '../library-scan';
 
+/** Let the examples show all intended controls in the tall capture viewport. */
+const tallEditorStyle = '.moirai-dialog.schedule-editor-modal { height: var(--overlay-available-height); }';
+
 /** Save a real Program for an example-schedule editor capture. */
 async function createProgram(page: Page, headers: Record<string, string>, name: string, config: ProgramConfig): Promise<string> {
 	const response = await page.request.post('/api/v1/programs', { headers, data: { name, config } });
@@ -19,6 +22,7 @@ async function createProgram(page: Page, headers: Record<string, string>, name: 
 /** Capture the authored counts and selected ordering together, after the editor finishes loading. */
 async function captureSequence(page: Page, id: string, mode: RegExp, name: string): Promise<void> {
 	await page.goto(`/schedules/programs/${id}`);
+	await page.addStyleTag({ content: tallEditorStyle });
 	await expect(page.locator('.sequence-entry')).toHaveCount(3);
 	await expect(page.getByRole('button', { name: mode })).toHaveAttribute('aria-pressed', 'true');
 	const end = await page.locator('.strategy-seed-field').count() ? page.locator('.strategy-seed-field') : page.locator('.strategy-card-grid');
@@ -35,7 +39,7 @@ test('captures movie and sitcom schedule recipes', { tag: '@docs-screenshot' }, 
 	await expect(page.getByRole('button', { name: /^Shuffle \(no repeats\)/ })).toHaveAttribute('aria-pressed', 'true');
 	await expect(page.getByRole('region', { name: 'Browse media' }).locator('.source-picker-list article').first()).toBeVisible();
 	// Use the tall capture viewport to show the media browser and shuffle settings together.
-	await page.addStyleTag({ content: '.moirai-dialog.schedule-editor-modal { height: var(--overlay-available-height); }' });
+	await page.addStyleTag({ content: tallEditorStyle });
 	const shuffleSeed = page.locator('.strategy-seed-field');
 	await expect(shuffleSeed).toBeInViewport();
 	await captureThrough(page, page.locator('.program-editor-main'), shuffleSeed, 'example-movie-shuffle.png');

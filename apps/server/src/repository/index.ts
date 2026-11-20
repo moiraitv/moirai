@@ -12,7 +12,9 @@ import { mediaResourceUsage } from './media-resource-usage.js';
 import { resourceUsage } from './resource-usage.js';
 import type { ResourceUsageKind } from '@moirai/shared';
 import { audioMetadata } from './audio-metadata.js';
+import { ExternalResolverRepository } from './external-resolvers.js';
 import { EncodingProfileRepository } from './encoding-profiles.js';
+import { RtspProbeHintRepository } from './rtsp-probe-hints.js';
 import { sql } from 'drizzle-orm';
 import { CreditTemplateRepository } from './credit-templates.js';
 import { GuideTemplateRepository } from './guide-templates.js';
@@ -142,8 +144,12 @@ export class Repository extends LibraryRepository {
 	readonly graphics: GraphicsRepository;
 	readonly fillerPresets: FillerPresetRepository;
 	readonly midRollPresets: MidRollPresetRepository;
+	/** Reusable source scripts and playback assignments. */
+	readonly externalResolvers: ExternalResolverRepository;
 	/** Reusable audio/video profiles and linked channel settings. */
 	readonly encodingProfiles: EncodingProfileRepository;
+	/** Derived RTSP metadata read alongside the private source URL for playback. */
+	readonly rtspProbeHints: RtspProbeHintRepository;
 	/** Reusable credit templates and subtitle playback metadata. */
 	readonly creditTemplates: CreditTemplateRepository;
 	/** Reusable XMLTV templates and the default assignment. */
@@ -167,7 +173,9 @@ export class Repository extends LibraryRepository {
 		this.graphics = new GraphicsRepository(database);
 		this.fillerPresets = new FillerPresetRepository(database);
 		this.midRollPresets = new MidRollPresetRepository(database);
+		this.externalResolvers = new ExternalResolverRepository(database);
 		this.encodingProfiles = new EncodingProfileRepository(database);
+		this.rtspProbeHints = new RtspProbeHintRepository(database);
 		this.creditTemplates = new CreditTemplateRepository(database);
 		this.guideTemplates = new GuideTemplateRepository(database);
 		this.catalog = new MediaCatalogRepository(database);
@@ -362,18 +370,28 @@ export class Repository extends LibraryRepository {
 	}
 
 	/** Return one reusable scheduling program. */
-	async getProgram(id: string): Promise<CursorCompatibleProgram | null> {
-		return this.scheduling.getProgram(id);
+	async getProgram(id: string, includeSourceUrl = false): Promise<CursorCompatibleProgram | null> {
+		return this.scheduling.getProgram(id, includeSourceUrl);
 	}
 
 	/** Persist a reusable scheduling program. */
-	async createProgram(input: ProgramCreate): Promise<SchedulingProgram> {
-		return this.scheduling.createProgram(input);
+	async createProgram(input: ProgramCreate, sourceUrl?: string): Promise<SchedulingProgram> {
+		return this.scheduling.createProgram(input, sourceUrl);
+	}
+
+	/** Read an external source address, optionally scoped to the worker's published format. */
+	async externalMediaSource(id: string, type?: import('@moirai/shared').ExternalMediaSourceType): Promise<string | null> {
+		return this.scheduling.externalMediaSource(id, type);
+	}
+
+	/** Read configured file addresses only for Programs in a playout publication. */
+	async externalFileSources(ids: string[]): Promise<Map<string, string>> {
+		return this.scheduling.externalFileSources(ids);
 	}
 
 	/** Replace a program configuration while preserving its identity. */
-	async updateProgram(id: string, input: ProgramUpdate): Promise<SchedulingProgram | null> {
-		return this.scheduling.updateProgram(id, input);
+	async updateProgram(id: string, input: ProgramUpdate, sourceUrl?: string): Promise<SchedulingProgram | null> {
+		return this.scheduling.updateProgram(id, input, sourceUrl);
 	}
 
 	/** Append canonical item identifiers to one compatible selected-items program atomically. */
@@ -614,6 +632,11 @@ export class Repository extends LibraryRepository {
 	/** Atomically commit a generated timeline tail and its final selection checkpoint. */
 	commitMaterializedTimeline(input: TimelineCommit): void {
 		this.scheduling.commitMaterializedTimeline(input);
+	}
+
+	/** Read pending channel rebuilds requested by external source type changes. */
+	listExternalSourceCutovers() {
+		return this.scheduling.listExternalSourceCutovers();
 	}
 
 	/** Return persisted playback settings or safe defaults. */

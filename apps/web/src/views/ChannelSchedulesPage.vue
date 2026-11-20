@@ -18,7 +18,6 @@ import {
 	ArrowLeftRight,
 	ArrowUp,
 	CircleAlert,
-	CircleCheck,
 	Info,
 	Layers3,
 	Pencil,
@@ -45,7 +44,6 @@ import { errorMessage } from '../error-message';
 import { randomUuid } from '../random-uuid';
 import LoadingState from '../components/LoadingState.vue';
 import AnimatedDisclosure from '../components/AnimatedDisclosure.vue';
-import DisabledActionHint from '../components/DisabledActionHint.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
 import TwoStepActionButton from '../components/TwoStepActionButton.vue';
@@ -53,6 +51,7 @@ import ProgramEditor from '../components/programs/ProgramEditor.vue';
 import ChannelSchedulingSettings from '../components/schedules/ChannelSchedulingSettings.vue';
 import ChannelFillerEditor from '../components/schedules/ChannelFillerEditor.vue';
 import ChannelScheduleCatalog from '../components/schedules/ChannelScheduleCatalog.vue';
+import ChannelScheduleToolbar from '../components/schedules/ChannelScheduleToolbar.vue';
 import LayeredSchedulingGuide from '../components/schedules/LayeredSchedulingGuide.vue';
 import PageHeader from '../components/PageHeader.vue';
 import SchedulePredicateEditor from '../components/SchedulePredicateEditor.vue';
@@ -95,6 +94,8 @@ const quickEditingProgramId = ref<string | null>(null);
 const saving = ref(false);
 const deleting = ref(false);
 const error = ref('');
+const saveError = ref('');
+const timelineStatusWarning = ref('');
 const preview = ref<TimelinePreview | null>(null);
 const previewWindowMilliseconds = computed(() => preview.value
 	? guideWindowMilliseconds(preview.value.startDate, preview.value.days, preview.value.timeZone)
@@ -122,6 +123,7 @@ const materialization = computed(() =>
 	materializations.value.find((entry) => entry.channelId === channelId.value));
 const templates = computed(() => scheduling.overview?.templates ?? []);
 const programs = computed(() => scheduling.overview?.programs ?? []);
+const fillerPrograms = computed(() => programs.value.filter(program => program.config.type !== 'external-media'));
 const schedules = computed(() => scheduling.overview?.channelSchedules ?? []);
 const {
 	window: summaryWindow, covered: summaryCovered, status: summaryStatus,
@@ -153,6 +155,7 @@ const retained = useResourceDraft({
 	dirty: () => isDirty.value,
 });
 const { warning: draftWarning, restoring: restoringDraft } = retained;
+const editorBusy = computed(() => saving.value || deleting.value || restoringDraft.value);
 const scheduleFormValid = computed(() => channelScheduleConfigSchema.safeParse(draft.value).success);
 const previewLegend = computed(() =>
 	schedulePreviewLegend(
@@ -305,6 +308,7 @@ function predicateSummary(predicate: SchedulePredicate): string {
 /** Clone a saved schedule or suggest a matching template or program for a new base. */
 async function loadDraft(restore = true): Promise<void> {
 	retained.pause();
+	saveError.value = '';
 	finiteBoundaryDrift.clear();
 	previousAssignments.clear();
 	hasPersistedSchedule.value = false;
@@ -496,28 +500,27 @@ async function save(): Promise<boolean> {
 
 	saving.value = true;
 	error.value = '';
+	saveError.value = '';
 	try {
 		const saved = await api.setChannelSchedule(
 			channel.value.id,
 			channelScheduleConfigSchema.parse(draft.value),
 		);
-		hasPersistedSchedule.value = true;
 		draft.value = channelScheduleConfigSchema.parse(saved);
+		scheduling.acceptSavedChannelSchedule(saved);
+		hasPersistedSchedule.value = true;
 		original.value = JSON.stringify(draft.value);
 		retained.clear();
 		await retained.open(original.value, false);
-		try {
-			void Promise.all([scheduling.load(), loadMaterializations()]).catch(cause => {
-				error.value = `Schedule saved, but status could not be refreshed. ${errorMessage(cause)}`;
-			});
-		}
-		catch (cause) {
-			error.value = `Schedule saved, but timeline status could not be refreshed. ${errorMessage(cause)}`;
-		}
+
+		void scheduling.load();
+		void loadMaterializations().catch(cause => {
+			timelineStatusWarning.value = `Schedule saved, but timeline status could not be refreshed. ${errorMessage(cause)}`;
+		});
 		return true;
 	}
 	catch (cause) {
-		error.value = errorMessage(cause);
+		saveError.value = errorMessage(cause);
 		return false;
 	}
 	finally {
@@ -540,7 +543,7 @@ async function leaveScheduleEditor(): Promise<void> {
 async function closeScheduleEditor(): Promise<void> {
 	await closeUnsavedEditor({
 		retainedDraft: retained, isDirty: () => isDirty.value,
-		blocked: saving.value || deleting.value || restoringDraft.value,
+		blocked: editorBusy.value,
 		dirty: scheduleNeedsSave.value,
 		key: `unsaved-channel-schedule:${channel.value?.id ?? 'new'}`,
 		message: 'Save this channel schedule before closing?',
@@ -560,19 +563,7 @@ async function resetSchedule(): Promise<void> {
 /** Refresh committed timeline health for pending-change controls. */
 async function loadMaterializations(): Promise<void> {
 	materializations.value = await api.timelineMaterializations();
-}
-
-/** Format the last committed timeline update for display. */
-function materializationTime(value: string | null | undefined): string {
-	if (!value) {
-		return '';
-	}
-
-	return new Intl.DateTimeFormat(undefined, {
-		dateStyle: 'medium',
-		timeStyle: 'short',
-		timeZone: timeZone.value,
-	}).format(new Date(value));
+	timelineStatusWarning.value = '';
 }
 
 /** Apply pending schedule changes after the currently committed item. */
@@ -687,7 +678,7 @@ async function confirmRouteLeave(): Promise<boolean> {
 		return true;
 	}
 	return confirmDraftNavigation({
-		blocked: saving.value || deleting.value || restoringDraft.value,
+		blocked: editorBusy.value,
 		dirty: isDirty.value, retainedDraft: retained, isDirty: () => isDirty.value,
 		key: `unsaved-channel-schedule:${channelId.value}`, message: 'Save this channel schedule before leaving?', save,
 	});
@@ -776,6 +767,7 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 
 
 			<div class="channel-schedules-content">
+				<p v-if="!editing && timelineStatusWarning" class="notice warning" role="status">{{ timelineStatusWarning }}</p>
 				<p v-if="listGuideError" class="notice" :class="listGuideRecovering ? 'warning' : 'error'" role="status">
 					{{ listGuideRecovering ? 'Reconnecting to schedule previews.' : 'Schedule previews could not be refreshed.' }}
 					{{ summaryCovered ? 'Showing the last loaded previews.' : 'Previews are unavailable.' }}
@@ -808,7 +800,7 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 					aria-modal="true"
 					aria-label="Channel schedule editor"
 				>
-					<ResourceEditorHeader close-label="Close channel schedule editor" :disabled="saving || deleting || restoringDraft" @close="closeScheduleEditor">
+					<ResourceEditorHeader close-label="Close channel schedule editor" :disabled="editorBusy" @close="closeScheduleEditor">
 						<p class="eyebrow">Layered channel programming</p>
 						<div class="resource-editor-title-with-help"><h2>{{ channel?.name ?? 'Channel schedule' }}</h2><PageHelpButton label="Channel schedules" topic-id="scheduling.channel-schedules" /></div>
 						<p>Stack conditional templates or programs above an always-available base.</p>
@@ -821,46 +813,16 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 					</div>
 
 					<template v-else-if="draft && channel">
-						<div :inert="saving || deleting || restoringDraft" class="scheduling-workspace-content">
-							<div class="channel-schedule-toolbar editor-surface">
-								<span class="channel-schedule-save-state" :class="{ dirty: scheduleNeedsSave }">
-									<CircleAlert v-if="scheduleNeedsSave" :size="22" />
-									<CircleCheck v-else :size="22" />
-									<span>
-										<strong>{{ scheduleNeedsSave ? 'Unsaved changes' : 'All changes saved' }}</strong>
-										<small v-if="!scheduleNeedsSave && materialization?.health === 'pending'">
-											Programming update scheduled for
-											{{ materializationTime(materialization.applyAfter) }}
-										</small>
-										<small v-else-if="!scheduleNeedsSave && materialization?.health === 'failed'">
-											The last timeline update failed; the prior committed guide remains active.
-										</small>
-									</span>
-								</span>
-								<div class="channel-schedule-toolbar-actions">
-									<DisabledActionHint
-										v-if="scheduleNeedsSave"
-										label="Apply After Current Item"
-										message="Save the schedule before applying it after the current item."
-									>
-										<button type="button" class="button secondary" disabled>
-											<RefreshCw :size="17" />Apply After Current Item
-										</button>
-									</DisabledActionHint>
-									<button
-										v-else-if="materialization?.health === 'pending'"
-										type="button"
-										class="button secondary"
-										:disabled="applyingTimeline"
-										@click="applyTimelineNow"
-									>
-										<RefreshCw :size="17" :class="{ spinning: applyingTimeline }" />
-										{{ applyingTimeline ? 'Applying…' : 'Apply After Current Item' }}
-									</button>
-								</div>
-							</div>
-							<div class="scheduling-workspace-scroll">
-								<p v-if="error" class="notice error">{{ error }}</p>
+						<div class="scheduling-workspace-content">
+							<ChannelScheduleToolbar
+								:needs-save="scheduleNeedsSave" :saving="saving" :busy="editorBusy"
+								:applying-timeline="applyingTimeline" :materialization="materialization" :time-zone="timeZone"
+								@apply="applyTimelineNow"
+							/>
+							<div :inert="editorBusy" class="scheduling-workspace-scroll">
+								<p v-if="saveError" class="notice error" role="alert">{{ saveError }}</p>
+								<p v-else-if="error" class="notice error">{{ error }}</p>
+								<p v-if="timelineStatusWarning" class="notice warning" role="status">{{ timelineStatusWarning }}</p>
 
 								<div class="schedule-editor-columns">
 									<section class="schedule-stack editor-surface" aria-label="Schedule priority stack">
@@ -1196,20 +1158,20 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 											></span>
 										</div>
 										<FillerAssignmentsEditor heading="Channel default filler" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultTailFiller }">
-											<template #pre-roll><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="programs" heading="Channel default pre-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
-											<template #mid-roll><FillerAssignmentEditor v-model="draft.defaultMidRoll" :programs="programs" heading="Channel default mid-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
-											<template #post-roll><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="programs" heading="Channel default post-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
-											<template #tail><TailFillerEditor v-model="draft.defaultTailFiller" :programs="programs" heading="Channel default tail filler" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #pre-roll><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="fillerPrograms" heading="Channel default pre-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #mid-roll><FillerAssignmentEditor v-model="draft.defaultMidRoll" :programs="fillerPrograms" heading="Channel default mid-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #post-roll><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="fillerPrograms" heading="Channel default post-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #tail><TailFillerEditor v-model="draft.defaultTailFiller" :programs="fillerPrograms" heading="Channel default tail filler" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
 										</FillerAssignmentsEditor>
 										<GraphicsAssignmentEditor v-model="draft.graphicsAssignment" description="Sets the graphics for this schedule, including its conditional assignments." />
 										<ChannelSchedulingSettings v-model="draft.avoidCrossChannelDuplicates" :disabled="saving || deleting" />
-										<ChannelFillerEditor v-model="draft.defaultFiller" :programs="programs" @edit-program="quickEditingProgramId = $event" />
+										<ChannelFillerEditor v-model="draft.defaultFiller" :programs="fillerPrograms" @edit-program="quickEditingProgramId = $event" />
 									</section>
 								</div>
 
 							</div>
 
-							<section class="resolved-preview scheduling-preview-dock editor-surface">
+							<section :inert="editorBusy" class="resolved-preview scheduling-preview-dock editor-surface">
 								<div class="template-panel-heading preview-heading">
 									<div>
 										<p class="eyebrow">Materialized output</p>
@@ -1320,7 +1282,7 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 							:pending="scheduleNeedsSave" :draft-warning="draftWarning" :draft-restored="retained.recovered.value"
 							:save-label="hasPersistedSchedule ? 'Save' : 'Add'" resource-type="Channel Schedule"
 							:show-delete="hasPersistedSchedule"
-							:busy="saving || deleting || restoringDraft"
+							:busy="editorBusy"
 							:deleting="deleting"
 							:reset-disabled="!isDirty"
 							:save-disabled="!scheduleNeedsSave || !scheduleFormValid"

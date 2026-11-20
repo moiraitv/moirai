@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { channelCreateSchema } from '@moirai/shared';
+import { CHANNEL_STARTUP_SEGMENTS, channelCreateSchema } from '@moirai/shared';
 import {
 	ETV_CONTRACT_REVISION,
 	ETV_CHANNEL_VERSION,
@@ -152,4 +152,10 @@ it.each([false, true])('validates fallback error cards when enabled=%s', (enable
 it('defaults to private fallback diagnostics and emits the current playout version', () => {
 	expect(toEtvChannelConfig(channel())).toMatchObject({ fallback: { show_error: false } });
 	expect(toEtvPlayout([])).toMatchObject({ version: ETV_PLAYOUT_VERSION });
+});
+
+it('uses the saved startup buffer and defaults legacy channels to the pinned worker count', () => {
+	const { default: standard, min } = CHANNEL_STARTUP_SEGMENTS;
+	expect(toEtvChannelConfig(channel())).toMatchObject({ session: { ready_segment_count: standard } });
+	expect(toEtvChannelConfig({ ...channel(), readySegmentCount: min })).toMatchObject({ session: { ready_segment_count: min } });
 });

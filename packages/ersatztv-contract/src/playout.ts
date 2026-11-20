@@ -4,6 +4,8 @@ import { validateEtvDocument } from './index.js';
 
 /** ErsatzTV playout schema URI written into every generated document. */
 export const ETV_PLAYOUT_VERSION = playoutSchema.$id;
+/** Keep the signed RTSP callback within the worker's selection request deadline. */
+export const ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS = 5_000;
 
 /** Concrete subtitle stream or separate source selected by the scheduler. */
 export interface EtvSubtitleSelection {
@@ -91,6 +93,13 @@ export interface EtvLocalPlayoutItem extends EtvTimedMediaItem {
 export interface EtvHttpPlayoutItem extends EtvTimedMediaItem {
 	type: 'http';
 	uri: string;
+	live?: boolean;
+}
+
+/** A live RTSP item resolved privately when the channel worker reaches its airing. */
+export interface EtvExternalRtspPlayoutItem extends EtvTimedMediaItem {
+	type: 'external-rtsp';
+	uri: string;
 }
 
 /** A bounded black-and-silent item used for intentional dead air. */
@@ -104,10 +113,17 @@ export interface EtvDeadAirPlayoutItem {
 }
 
 /** Concrete item accepted by the ErsatzTV playout adapter. */
-export type EtvPlayoutItem = EtvLocalPlayoutItem | EtvHttpPlayoutItem | EtvDeadAirPlayoutItem;
+export type EtvPlayoutItem = EtvLocalPlayoutItem | EtvHttpPlayoutItem | EtvExternalRtspPlayoutItem | EtvDeadAirPlayoutItem;
 
 /** Represent local media, a signed HTTP source, or bounded dead air in the pinned playout format. */
 function toEtvPlayoutItem(item: EtvPlayoutItem): Record<string, unknown> {
+	if (item.type === 'external-rtsp') {
+		return {
+			id: item.id, start: item.start, finish: item.finish,
+			source: { source_type: 'dynamic', uri: item.uri, timeout_us: ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS * 1_000 },
+			...(item.graphics?.length ? { graphics: item.graphics } : {}),
+		};
+	}
 	if (item.type === 'local' || item.type === 'http') {
 		return {
 			id: item.id,
@@ -118,6 +134,7 @@ function toEtvPlayoutItem(item: EtvPlayoutItem): Record<string, unknown> {
 				? {
 					source_type: 'http',
 					uri: item.uri,
+					...(item.live ? { is_live: true, timeout_us: 8_000_000, reconnect: false } : {}),
 					...(item.inPointMs === null ? {} : { in_point_ms: item.inPointMs }),
 					...(item.outPointMs === null ? {} : { out_point_ms: item.outPointMs }),
 				}

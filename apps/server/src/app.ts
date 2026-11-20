@@ -35,6 +35,7 @@ import { LiveEventHub } from './operations/live-events.js';
 import { LogService } from './operations/log-service.js';
 import { MaintenanceService } from './operations/maintenance.js';
 import { MediaProbe } from './media/media-probe.js';
+import { ExternalMediaService } from './media/external-media-service.js';
 import { PlaybackEngine } from './playback/playback-engine.js';
 import { HardwareAccelerationResolver } from './playback/hardware-acceleration.js';
 import { PlayoutSynchronizer } from './playback/playout-synchronizer.js';
@@ -157,7 +158,8 @@ export async function buildApp(
 	);
 	await fallbackFillers.start((await repository.listChannels()).map((channel) => channel.id));
 	const mediaStreamSecret = await loadMediaStreamSecret(config.dataDir);
-	const mediaStreams = new MediaStreamServer(repository, mediaStreamSecret);
+	const externalMedia = new ExternalMediaService(repository, mediaStreamSecret, config.ffprobePath);
+	const mediaStreams = new MediaStreamServer(repository, mediaStreamSecret, externalMedia);
 	const remoteMedia = { origin: '', secret: mediaStreamSecret };
 	const providerArtworkDownloads = new ProviderArtworkDownloads(config.artworkTransformConcurrency);
 	const librarySources = new LibrarySourceRegistry([
@@ -210,6 +212,7 @@ export async function buildApp(
 		config.publicUrl,
 		remoteMedia,
 	);
+	externalMedia.rtspGraphics = (itemId, startedAt) => playout.externalRtspGraphics(itemId, startedAt);
 	const hardwareAcceleration = new HardwareAccelerationResolver(
 		logs.logger as FastifyBaseLogger,
 	);
@@ -226,6 +229,7 @@ export async function buildApp(
 		config.playbackStopGraceMs,
 		resourcePressure,
 		config.debug,
+		externalMedia,
 	);
 
 	const embeddings = new EmbeddingService(repository.semantic, events, fileURLToPath(new URL('./embedding-model/', import.meta.url)));
@@ -345,7 +349,7 @@ export async function buildApp(
 
 	// Start and stop background services with the HTTP application lifecycle.
 	app.addHook('onReady', async () => {
-		remoteMedia.origin = await mediaStreams.start();
+		externalMedia.origin = remoteMedia.origin = await mediaStreams.start();
 		await authentication.start();
 		if (!(await repository.authentication.initialized())) {
 			logs.logger.warn(
@@ -380,6 +384,7 @@ export async function buildApp(
 		unsubscribeEpg();
 		unsubscribePlayout();
 		unsubscribePlayback();
+		externalMedia.closeResolvers();
 		await playback.close();
 		await playout.close();
 		await playout.graphicsClock?.close();
@@ -408,6 +413,7 @@ export async function buildApp(
 
 	// Register API domains after their shared dependencies are ready.
 	registerHttpRoutes(app, {
+		externalMedia,
 		backups,
 		...(restartAfterRestore ? { restartAfterRestore } : {}),
 		aiSettings,

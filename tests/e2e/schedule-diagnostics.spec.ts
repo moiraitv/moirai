@@ -98,7 +98,7 @@ test('opens cause-specific editors without losing the channel draft', async ({ p
 	const templateEditor = page.getByRole('dialog', { name: 'Template editor' });
 	await expect(templateEditor).toBeVisible();
 	await expect(templateEditor.getByLabel('Template name')).toHaveValue(templateName);
-	await templateEditor.getByRole('button', { name: /Close/ }).click();
+	await templateEditor.getByRole('button', { name: 'Close template editor', exact: true }).click();
 	await expect(templateEditor).toBeHidden();
 	await expect(entryBoundary.getByLabel('Maximum drift past boundary (minutes)')).toHaveValue('42');
 	await expect(page.locator('.channel-schedule-save-state')).toContainText('Unsaved changes');

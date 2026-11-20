@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FileCode, FileText, ListVideo, Settings } from '@lucide/vue';
+import { FileCode, FileText, Link, ListVideo, Settings } from '@lucide/vue';
 import { nextTick } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import PageHeader from './PageHeader.vue';
@@ -19,6 +19,7 @@ const sections = {
 		{ path: '/playback/credit-templates', label: 'Credit Templates', icon: FileText },
 		{ path: '/playback/encoding-profiles', label: 'Encoding Profiles', icon: Settings },
 		{ path: '/playback/guide-templates', label: 'Guide Templates', icon: FileCode },
+		{ path: '/playback/external-resolvers', label: 'External Resolvers', icon: Link },
 	],
 };
 

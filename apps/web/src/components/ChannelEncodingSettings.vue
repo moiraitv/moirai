@@ -24,7 +24,7 @@ watch(() => props.profileId, () => {
 			<span class="encoding-disclosure-chevron" aria-hidden="true"><ChevronDown :size="22" /></span>
 			<SlidersHorizontal class="encoding-disclosure-icon" :size="22" aria-hidden="true" />
 			<span class="encoding-disclosure-copy"><strong>Video &amp; audio settings</strong><small>{{ profileId ? 'Read-only settings from the selected encoding profile' : 'Custom settings for this channel (overrides default profile)' }}</small></span>
-			<span class="encoding-disclosure-badges"><span>{{ profileId ? 'Linked profile' : 'Custom' }}</span><span v-if="video.format">{{ video.format === 'h264' ? 'H.264' : video.format.toUpperCase() }}</span><span v-if="video.width && video.height">{{ video.width }} × {{ video.height }}</span><span v-if="audio.format">{{ audio.format.toUpperCase() }}</span><span v-if="audio.bitrateKbps">{{ audio.bitrateKbps }} kbps</span></span>
+			<span class="encoding-disclosure-badges"><span>{{ profileId ? 'Linked profile' : 'Custom' }}</span><span>{{ video.format === 'h264' ? 'H.264' : video.format?.toUpperCase() ?? 'Video copy' }}</span><span v-if="video.format && video.width && video.height">{{ video.width }} × {{ video.height }}</span><span>{{ audio.format?.toUpperCase() ?? 'Audio copy' }}</span><span v-if="audio.format && audio.bitrateKbps">{{ audio.bitrateKbps }} kbps</span></span>
 		</template>
 		<EncodingSettingsEditor v-model:audio="audio" v-model:video="video" show-descriptions :disabled="Boolean(profileId)" :acceleration-prediction-text="accelerationPredictionText ?? ''" :acceleration-detail="accelerationDetail" @validation-change="emit('validation-change', $event)" />
 	</FormDisclosure>

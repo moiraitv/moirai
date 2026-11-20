@@ -8,7 +8,7 @@ import PageHelpButton from '../components/PageHelpButton.vue';
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { Copy, Eye, Info, Monitor, Pencil, Plus, Settings } from '@lucide/vue';
 import { useResourceEditorRoute } from '../composables/useResourceEditorRoute';
-import { encodingProfileCreateSchema, audioNormalizationSchema, videoNormalizationSchema, type EncodingProfile } from '@moirai/shared';
+import { COPY_VIDEO_FALLBACK_FORMAT, encodingProfileCreateSchema, audioNormalizationSchema, videoNormalizationSchema, type EncodingProfile } from '@moirai/shared';
 import { api } from '../api';
 import { errorMessage } from '../error-message';
 import { requestConfirmation } from '../confirmation';
@@ -34,7 +34,8 @@ const readonlyPreset = ref(false);
 const displayProfiles = computed(() => [...profiles.value].sort((left, right) =>
 	Number(right.isDefault) - Number(left.isDefault) || Number(right.isBuiltin) - Number(left.isBuiltin)
 	|| (left.isBuiltin && right.isBuiltin
-		? presetOrder.indexOf(left.video.height ?? 0) - presetOrder.indexOf(right.video.height ?? 0)
+		? Number(left.video.format === null) - Number(right.video.format === null)
+		|| presetOrder.indexOf(left.video.height ?? 0) - presetOrder.indexOf(right.video.height ?? 0)
 		: left.name.localeCompare(right.name))));
 const selectedDefault = computed(() => profiles.value.find((profile) => profile.isDefault)?.id ?? '');
 const isCurrentDefault = computed(() => Boolean(id.value && id.value === selectedDefault.value));
@@ -43,7 +44,7 @@ const encodingInvalid = ref(false);
 const form = reactive({ name: '', description: '', audio: audioNormalizationSchema.parse({}), video: videoNormalizationSchema.parse({}) });
 const { prediction: accelerationPrediction, text: accelerationPredictionText } = useHardwareAccelerationPrediction(
 	() => open.value && form.video.accel === 'automatic' ? {
-		format: form.video.format,
+		format: form.video.format ?? COPY_VIDEO_FALLBACK_FORMAT,
 		bitDepth: form.video.bitDepth,
 		width: form.video.width,
 		height: form.video.height,
@@ -248,7 +249,11 @@ useDraftProtection(() => open.value && !readonlyPreset.value && dirty.value && r
 				<header class="encoding-profile-card-header">
 					<span class="encoding-profile-icon" aria-hidden="true"><Monitor :size="28" /></span>
 					<div class="encoding-profile-heading"><div class="encoding-profile-title"><h2>{{ profile.name }}</h2><span v-if="profile.isDefault" class="encoding-profile-badge default-badge">Default</span></div>
-						<p class="encoding-profile-specs">{{ profile.video.width }} × {{ profile.video.height }} · {{ profile.video.format === 'h264' ? 'H.264' : profile.video.format?.toUpperCase() }} · {{ profile.audio.format?.toUpperCase() }}</p>
+						<p class="encoding-profile-specs">
+							<template v-if="profile.video.format === null">Video copy</template>
+							<template v-else><template v-if="profile.video.width && profile.video.height">{{ profile.video.width }} × {{ profile.video.height }} · </template>{{ profile.video.format === 'h264' ? 'H.264' : profile.video.format.toUpperCase() }}</template>
+							· {{ profile.audio.format?.toUpperCase() ?? 'Audio copy' }}
+						</p>
 					</div>
 					<span v-if="profile.isBuiltin" class="encoding-profile-badge builtin-badge">Built-in</span>
 				</header>

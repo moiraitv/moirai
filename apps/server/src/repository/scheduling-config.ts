@@ -6,7 +6,7 @@ import { stableJsonFingerprint } from '../stable-json.js';
 import { validateCreditReference } from './subtitle-validation.js';
 import { normalizeContentExclusions, validateContentExclusions } from './content-exclusions.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type {
 	ChannelSchedule,
 	ChannelScheduleConfig,
@@ -58,6 +58,9 @@ import {
 } from './resource-identity.js';
 import type { ProgramItemAppendResult } from './contracts.js';
 import { currentTimestamp } from '../time.js';
+import { prepareExternalProgramUpdate, requestExternalSourceCutover, updateExternalProgramSource } from './external-program-source.js';
+import { validateExternalResolver } from './external-resolvers.js';
+import { externalMediaUrl } from '../media/external-media-url.js';
 
 /** Bind a confirmation to ordered identifiers or their canonical set according to playback semantics. */
 function programItemAdditionConfirmationToken(itemIds: string[], orderSensitive: boolean): string {
@@ -74,10 +77,14 @@ function programItemAdditionConfirmationToken(itemIds: string[], orderSensitive:
 type StoredProgramConfig = ProgramConfig & { legacyAiCursorFingerprint?: string; metadata?: ProgramMetadata };
 
 /** Decode scheduling config and metadata while retaining private cursor compatibility. */
-function programFromRow(row: typeof schedulingPrograms.$inferSelect): CursorCompatibleProgram {
+function programFromRow(row: typeof schedulingPrograms.$inferSelect, includeSourceUrl = false): CursorCompatibleProgram {
 	const { legacyAiCursorFingerprint, metadata } = row.config as StoredProgramConfig;
-	return { id: row.id, name: row.name, config: programConfigSchema.parse(row.config),
+	const config = programConfigSchema.parse(row.config);
+	return { id: row.id, name: row.name, config,
 		createdAt: row.createdAt, updatedAt: row.updatedAt,
+		...(config.type === 'external-media' ? {
+			hasSourceUrl: Boolean(row.externalMediaUrl), ...(includeSourceUrl ? { sourceUrl: row.externalMediaUrl } : {}),
+		} : {}),
 		...(metadata === undefined ? {} : { metadata: programMetadataSchema.parse(metadata) }),
 		...(typeof legacyAiCursorFingerprint === 'string' && /^[a-f0-9]{64}$/.test(legacyAiCursorFingerprint) ? { legacyAiCursorFingerprint } : {}) };
 }
@@ -93,16 +100,38 @@ export class SchedulingConfigurationRepository {
 	/** List reusable scheduling programs. */
 	async listPrograms(): Promise<CursorCompatibleProgram[]> {
 		const rows = await this.db.select().from(schedulingPrograms).orderBy(asc(schedulingPrograms.name));
-		return rows.map(programFromRow);
+		return rows.map(row => programFromRow(row));
 	}
 
 	/** Return one reusable scheduling program. */
-	async getProgram(id: string): Promise<CursorCompatibleProgram | null> {
+	async getProgram(id: string, includeSourceUrl = false): Promise<CursorCompatibleProgram | null> {
 		const [program] = await this.db
 			.select()
 			.from(schedulingPrograms)
 			.where(eq(schedulingPrograms.id, id));
-		return program ? programFromRow(program) : null;
+		return program ? programFromRow(program, includeSourceUrl) : null;
+	}
+
+	/** Resolve one saved address without including URLs in catalog or scheduling records. */
+	async externalMediaSource(id: string, sourceType?: import('@moirai/shared').ExternalMediaSourceType): Promise<string | null> {
+		const row = await this.db.select({ url: schedulingPrograms.externalMediaUrl }).from(schedulingPrograms)
+			.where(and(
+				eq(schedulingPrograms.id, id),
+				sql`json_extract(${schedulingPrograms.config}, '$.type') = 'external-media'`,
+				sourceType === undefined ? undefined : sql`json_extract(${schedulingPrograms.config}, '$.sourceType') = ${sourceType}`,
+			)).get();
+		return row?.url ?? null;
+	}
+
+	/** Load finite source addresses in one read for a channel's published playout window. */
+	async externalFileSources(ids: string[]): Promise<Map<string, string>> {
+		const rows = await this.db.select({ id: schedulingPrograms.id, url: schedulingPrograms.externalMediaUrl })
+			.from(schedulingPrograms).where(and(
+				inArray(schedulingPrograms.id, ids),
+				sql`json_extract(${schedulingPrograms.config}, '$.type') = 'external-media'`,
+				sql`json_extract(${schedulingPrograms.config}, '$.sourceType') = 'http-file'`,
+			));
+		return new Map(rows.flatMap(({ id, url }) => url ? [[id, url] as const] : []));
 	}
 
 	/** Read only authored metadata for Program IDs needed by a graphics preparation batch. */
@@ -119,13 +148,19 @@ export class SchedulingConfigurationRepository {
 	}
 
 	/** Persist a reusable scheduling program. */
-	async createProgram(input: ProgramCreate): Promise<SchedulingProgram> {
+	async createProgram(input: ProgramCreate, sourceUrl?: string): Promise<SchedulingProgram> {
 		validateCreditReference(this.db, input.config.subtitlePreferences);
 		const timestamp = currentTimestamp();
 		const config = normalizeContentExclusions(this.normalizeCollectionAdditionOrder(null, input.config));
+		if ((config.type === 'external-media') !== (sourceUrl !== undefined)) {
+			throw new SchedulingValidationError('A source URL is required for External Media Programs only');
+		}
+		const source = config.type === 'external-media' ? externalMediaUrl(sourceUrl!, config.sourceType).href : null;
 		const program: SchedulingProgram = {
 			id: randomUUID(),
-			...input,
+			name: input.name,
+			...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+			...(source ? { hasSourceUrl: true } : {}),
 			config,
 			createdAt: timestamp,
 			updatedAt: timestamp,
@@ -143,11 +178,14 @@ export class SchedulingConfigurationRepository {
 
 		this.db.transaction(tx => {
 			new GraphicsRepository(tx).validateAssignments([config.graphicsAssignment]);
+			if (config.type === 'external-media') {
+				validateExternalResolver(tx, config.resolverId);
+			}
 			validateContentExclusions(tx, undefined, config);
 			const storedConfig: StoredProgramConfig = { ...config, ...(input.metadata === undefined ? {} : { metadata: input.metadata }) };
-			tx.insert(schedulingPrograms).values({ ...program, nameKey, config: storedConfig }).run();
+			tx.insert(schedulingPrograms).values({ ...program, nameKey, config: storedConfig, externalMediaUrl: source }).run();
 		});
-		return program;
+		return source === null ? program : { ...program, sourceUrl: source };
 	}
 
 	/** Resolve the library that owns a content source when its contract does not carry one directly. */
@@ -224,7 +262,6 @@ export class SchedulingConfigurationRepository {
 		if (current.type !== updated.type) {
 			throw new SchedulingValidationError('Program type cannot be changed after creation');
 		}
-
 		if (current.type === 'similarity' && updated.type === 'similarity'
 			&& current.sourceProgramId !== updated.sourceProgramId) {
 			throw new SchedulingValidationError('Similar Items source Program cannot be changed after creation');
@@ -271,13 +308,21 @@ export class SchedulingConfigurationRepository {
 	}
 
 	/** Replace a program configuration while preserving its identity. */
-	async updateProgram(id: string, input: ProgramUpdate): Promise<SchedulingProgram | null> {
+	async updateProgram(id: string, input: ProgramUpdate, sourceUrl?: string): Promise<SchedulingProgram | null> {
+		const metadataPatch = input.metadata === undefined ? undefined
+			: sql`json_set(${schedulingPrograms.config}, '$.metadata', json(${JSON.stringify(input.metadata)}))`;
+
+		// Rotate an address without replaying scheduling or identity fields from an earlier read.
+		if (sourceUrl !== undefined && input.name === undefined && input.config === undefined) {
+			const row = updateExternalProgramSource(this.db, id, sourceUrl, metadataPatch);
+			return row ? publicSchedulingProgram(programFromRow(row, true)) : null;
+		}
+
 		// Keep the programming revision and cursor inputs intact for presentation-only edits.
-		if (input.metadata !== undefined && input.name === undefined && input.config === undefined) {
-			const row = this.db.update(schedulingPrograms).set({
-				config: sql`json_set(${schedulingPrograms.config}, '$.metadata', json(${JSON.stringify(input.metadata)}))`,
-			}).where(eq(schedulingPrograms.id, id)).returning().get();
-			return row ? publicSchedulingProgram(programFromRow(row)) : null;
+		if (sourceUrl === undefined && input.metadata !== undefined && input.name === undefined && input.config === undefined) {
+			const row = this.db.update(schedulingPrograms).set({ config: metadataPatch })
+				.where(eq(schedulingPrograms.id, id)).returning().get();
+			return row ? publicSchedulingProgram(programFromRow(row, true)) : null;
 		}
 
 		const current = await this.getProgram(id);
@@ -287,6 +332,9 @@ export class SchedulingConfigurationRepository {
 		const config = input.config
 			? normalizeContentExclusions(this.normalizeCollectionAdditionOrder(current.config, input.config))
 			: current.config;
+		if (sourceUrl !== undefined && config.type !== 'external-media') {
+			throw new SchedulingValidationError('Only External Media Programs accept a source URL');
+		}
 		if (input.config) {
 			await this.validateProgramStructure(current.config, config);
 		}
@@ -324,11 +372,28 @@ export class SchedulingConfigurationRepository {
 				ELSE ${JSON.stringify(storedConfig)} END` : { ...storedConfig, metadata: input.metadata };
 		return this.db.transaction(tx => {
 			new GraphicsRepository(tx).validateAssignments([config.graphicsAssignment]);
+			const external = config.type === 'external-media' && (input.config || sourceUrl !== undefined)
+				? prepareExternalProgramUpdate(tx, id, input.config ? config.sourceType : undefined, sourceUrl)
+				: { sourceTypeChanged: false };
+			if (!external) {
+				return null;
+			}
+			if (config.type === 'external-media') {
+				validateExternalResolver(tx, config.resolverId);
+			}
 			validateContentExclusions(tx, current.config, config);
 			const row = tx.update(schedulingPrograms)
-				.set({ name: updated.name, nameKey, config: configForWrite, updatedAt: updated.updatedAt })
+				.set({
+					...(input.name === undefined ? {} : { name: updated.name, nameKey }),
+					config: input.config ? configForWrite : metadataPatch,
+					updatedAt: updated.updatedAt,
+					externalMediaUrl: external.source,
+				})
 				.where(eq(schedulingPrograms.id, id)).returning().get();
-			return row ? publicSchedulingProgram(programFromRow(row)) : null;
+			if (row && external.sourceTypeChanged) {
+				requestExternalSourceCutover(tx, id, currentTimestamp());
+			}
+			return row ? publicSchedulingProgram(programFromRow(row, true)) : null;
 		});
 	}
 

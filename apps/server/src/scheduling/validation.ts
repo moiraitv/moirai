@@ -26,6 +26,9 @@ export function assertFillerProgram(filler: Pick<FillerConfig, 'programId'> | nu
 	if (filler && !programs.has(filler.programId)) {
 		throw new SchedulingValidationError(`Filler program ${filler.programId} does not exist`);
 	}
+	if (filler && programs.get(filler.programId)?.config.type === 'external-media') {
+		throw new SchedulingValidationError('External Media Programs cannot supply filler');
+	}
 }
 
 /** Validate program references, source scopes, and composite cycles. */
@@ -40,6 +43,9 @@ export function validatePrograms(programs: SchedulingProgram[]): void {
 		}
 
 		for (const referencedId of referencedProgramIds(program.config)) {
+			if (byId.get(referencedId)?.config.type === 'external-media') {
+				throw new SchedulingValidationError('External Media Programs cannot be used in Sequences');
+			}
 			if (!byId.has(referencedId)) {
 				throw new SchedulingValidationError(
 					`Sequence ${program.name} references missing program ${referencedId}`,

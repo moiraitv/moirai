@@ -216,11 +216,31 @@ Each referenced ![](/icons/list-video.svg) Program keeps its own media-selection
 
 For complete setup recipes, see [Example schedules](/scheduling/example-schedules). Counts are per cycle, not per day.
 
+## External Media Programs
+
+Use **External Media** to schedule a video file or a live feed from a URL. In **Programs**, choose **Add Program** and select **External Media**. Enter a **Name** to show in the guide, such as `Driveway Camera`. Choose your source type in step 1, **External source**.
+
+- **HTTP(S) video file** plays a seekable MP4, Matroska, WebM, or MPEG-TS file. Use **Detect duration** or enter the length in seconds. You can adjust the detected value before saving. A longer schedule window repeats the file as long as the boundary rules permit. If the file cannot start in its slot, the schedule reports a boundary issue even when filler covers the time.
+- **RTSP live feed** plays a camera or another feed reachable by the Moirai server. Paste its `rtsp://` or `rtsps://` URL into **Source URL**. Only use servers you trust, since they can direct the player to another network address.
+- **HTTP(S) live HLS** plays a standard unencrypted live playlist with up to 256 media and rendition references per playlist. It supports MPEG-TS and fragmented MP4 video, including fragmented MP4 feeds with extensionless segment URLs. Separate packed-audio renditions can use AAC, MP3, AC-3, or E-AC-3. Use the regular live playlist when your provider also offers low-latency or encrypted variants.
+
+Choose **Direct URL** if the Source URL already points to a live playlist. To obtain a playlist from a player page or API each time it is needed, select an [external resolver](/playback/external-resolvers) and enter the URL it expects as input.
+
+![Creating an External Media Program for a live camera](/screenshots/program-external-media-create.png)
+
+Assign the Program as a [channel’s base or conditional Program](/scheduling/channel-schedules) or use it in a [Template slot](/scheduling/templates). Use it as the base for an always-on feed. A live feed joins at its current position and hands off at the scheduled boundary. A brief reconnect can occur at midnight. If the feed fails to start or goes offline, Moirai retries during the scheduled slot while viewers are tuned in and restarts playback when the feed returns. Some players may need to retune.
+
+Moirai remembers stream details for RTSP feeds for up to 24 hours to speed up later tunes. It checks the feed in the background after a save or when playback goes idle.
+
+The Moirai server must be able to reach any URL provided. The editor flags reserved addresses, including localhost, beside the URL field. To change an existing Program, open its editor and update **Source type**, **Source URL**, or both. You can keep the URL if it works with the new type. When switching to a video file, enter or detect its duration. The Program stays assigned to the same channels and Templates.
+
+Saving a change to **Source type** starts the switch on affected channels and applies their saved schedule changes. If the edited Program is on air, playback may briefly stop while the channel switches. If another Program is on air, it can finish first. When you change only the URL, a newly prepared airing uses the updated URL. A video file already playing may fall back for the rest of the airing when it requests more data.
+
 ## Preview, save, and delete
 
 The editor preview is safe to explore. Save only when the draft is valid and matches the intended audience. Deleting a program is permanent and can make template slots invalid, so inspect its usage before confirming deletion.
 
-All Program types retain pending edits automatically in this browser. Close the editor, navigate elsewhere, or reload, then reopen the same Program or New Program to continue. **Add** creates a new Program; **Save** commits pending changes. **Reset**, once confirmed, discards pending changes and restores the latest saved values.
+Program drafts retain pending edits automatically in this browser. Reopen the same Program or New Program to continue editing. **Add** creates a new Program. **Save** commits pending changes. **Reset**, once confirmed, discards pending changes and restores the latest saved values.
 
 ## Guide and graphics metadata
 

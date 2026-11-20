@@ -62,6 +62,8 @@ Named profiles display the audio and video encoding settings that will apply, an
 
 Choose **Custom** for channel-specific settings. Switching from a profile to **Custom** copies its audio and video values as your starting point and detaches the channel when saved.
 
+For a dedicated camera channel, choose [Camera Passthrough](/playback/encoding-profiles#camera-passthrough) to keep compatible video at the camera’s resolution and encode audio as AAC.
+
 Active sessions with changed encoding settings are marked stale; restart them from Status when you are ready.
 
 ![Expanded encoding settings with summary badges and video and audio sections](/screenshots/channel-editor-encoding.png)
@@ -74,7 +76,7 @@ These settings are available either by using `Custom` for the channel or with a 
 
 Normalization gives the ![](/icons/tv-minimal.svg) Channel a consistent output format even when its source files differ. Start with the defaults and change settings to match your clients and server capacity.
 
-- **Format:** choose H.264 or HEVC. Confirm that your playback clients support the selected format.
+- **Format:** choose H.264, HEVC, or **Copy when compatible**. Confirm that your playback clients support the selected format.
 - **Width** and **Height:** set the output resolution. Larger output can require more processing and bandwidth.
 - **Bitrate kbps:** controls the target video bitrate. **Buffer kbps** configures the encoder's rate-control buffer; it is not the client's playback buffer or the size of the transcode folder.
 - **Bit depth:** sets the output color precision. The selected codec, encoder, and clients must support it.
@@ -90,7 +92,7 @@ An acceleration option appearing in the menu does not mean this machine supports
 
 These settings are available either by using `Custom` for the channel or with a shared [encoding profile](/playback/encoding-profiles).
 
-- **Format:** choose AAC or AC3 to suit the playback clients.
+- **Format:** choose AAC, AC3, or **Copy when compatible** to suit the playback clients.
 - **Bitrate kbps:** sets the target audio bitrate.
 - **Channels:** sets the output audio channel count—for example, 2 for stereo. This is not the number of IPTV ![](/icons/tv-minimal.svg) Channels.
 - **Sample rate:** sets the audio sampling frequency in hertz, such as 48000.
@@ -184,6 +186,14 @@ Expand **Guide template override** to use a specific XMLTV layout for this ![](/
 ### Check the result
 
 Save the Channel and test a video with a known matching subtitle track. Check the Channel editor for preparation issues if subtitles or credits are missing. If preparing a subtitle fails, Moirai tries up to two further eligible tracks while retaining your language, title, and forced-only requirements. Failed attempts remain visible in preparation issues. If no candidate succeeds, or credit preparation fails, Moirai publishes the video without that content; a busy credit renderer retries during a later update. A subtitle that passes preparation can still encounter a decoding or rendering failure in the playback engine, so verify the result with your actual files and IPTV client.
+
+## Advanced playback
+
+Expand **Advanced** at the bottom of the channel editor. **Startup segments** sets how many HLS segments Moirai waits for before making the stream available. The default is 3, and the slider accepts 1 through 10.
+
+Try 2 for a slow-starting camera feed. A smaller buffer can make tuning faster once the camera begins sending video, but some players may buffer before showing it. The setting applies the next time the channel starts. If a session is already running, restart it from Status to apply the change right away.
+
+![Advanced channel settings with the Startup segments slider](/screenshots/channel-editor-advanced.png)
 
 ## Save and verify
 

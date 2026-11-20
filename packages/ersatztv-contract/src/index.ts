@@ -1,6 +1,6 @@
 import Ajv2020Module, { type ErrorObject } from 'ajv/dist/2020.js';
 import addFormatsModule from 'ajv-formats';
-import type { Channel, ConcreteHardwareAcceleration } from '@moirai/shared';
+import { CHANNEL_STARTUP_SEGMENTS, COPY_AUDIO_FALLBACK_FORMAT, COPY_VIDEO_FALLBACK_FORMAT, type Channel, type ConcreteHardwareAcceleration } from '@moirai/shared';
 import channelSchema from './vendor/schema/channel_config.json' with { type: 'json' };
 import playoutSchema from './vendor/schema/playout.json' with { type: 'json' };
 import provenance from './provenance.json' with { type: 'json' };
@@ -10,6 +10,9 @@ export const ETV_CONTRACT_REVISION = provenance.revision;
 
 /** Channel schema URI written into every generated worker configuration. */
 export const ETV_CHANNEL_VERSION = channelSchema.$id;
+
+/** Target segment duration from the pinned worker's HLS output pipeline. */
+export const ETV_HLS_SEGMENT_MS = 4_000;
 
 /** ErsatzTV JSON document families consumed by integrated channel workers. */
 export type EtvDocumentKind = 'channel' | 'playout';
@@ -85,6 +88,7 @@ export function toEtvChannelConfig(
 	const document = {
 		version: ETV_CHANNEL_VERSION,
 		fallback: { show_error: showFallbackError },
+		session: { ready_segment_count: channel.readySegmentCount ?? CHANNEL_STARTUP_SEGMENTS.default },
 		playout: {
 			folder: playoutFolder,
 			virtual_start: null,
@@ -99,7 +103,7 @@ export function toEtvChannelConfig(
 		normalization: {
 			audio: {
 				mode: channel.audio.format === null ? 'copy' : 'transcode',
-				format: channel.audio.format ?? 'aac',
+				format: channel.audio.format ?? COPY_AUDIO_FALLBACK_FORMAT,
 				bitrate_kbps: channel.audio.bitrateKbps,
 				buffer_kbps: channel.audio.bufferKbps,
 				channels: channel.audio.channels,
@@ -115,7 +119,7 @@ export function toEtvChannelConfig(
 			},
 			video: {
 				mode: channel.video.format === null ? 'copy' : 'transcode',
-				format: channel.video.format ?? 'h264',
+				format: channel.video.format ?? COPY_VIDEO_FALLBACK_FORMAT,
 				bit_depth: channel.video.bitDepth ?? 8,
 				width: channel.video.width,
 				height: channel.video.height,

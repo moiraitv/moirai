@@ -31,6 +31,7 @@ import {
 	MAX_TIMELINE_PREVIEW_DAYS,
 	programItemAdditionConfirmationTokenSchema,
 	programCreateSchema,
+	externalMediaSourceTypeSchema,
 	scheduleTemplateCreateSchema,
 } from './scheduling.js';
 
@@ -348,9 +349,15 @@ export const mediaGenreFacetSchema = z.object({
 
 /** Reusable rule that defines eligible media and selection behavior. */
 export const schedulingProgramSchema = programCreateSchema.extend({
+	hasSourceUrl: z.boolean().optional(),
 	id: idSchema,
 	createdAt: isoDateSchema,
 	updatedAt: isoDateSchema,
+});
+
+/** Authenticated Program detail and save responses include the configured Source URL. */
+export const schedulingProgramDetailSchema = schedulingProgramSchema.extend({
+	sourceUrl: z.string().min(1).nullable().optional(),
 });
 
 /** Result of adding library items to a new or existing selected-items program. */
@@ -422,6 +429,7 @@ export type QuickChannelSetupResult = z.infer<typeof quickChannelSetupResultSche
 
 /** One concrete item, filler interval, or dead-air interval in a timeline. */
 export const timelineSegmentSchema = z.object({
+	externalSourceType: externalMediaSourceTypeSchema.optional(),
 	airing: timelineAiringSchema.nullable().optional(),
 	sequenceEntryPath: z.array(z.uuid()).optional(),
 	id: idSchema,

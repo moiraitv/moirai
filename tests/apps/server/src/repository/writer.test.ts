@@ -163,3 +163,15 @@ it.each(['create', 'stage'] as const)('rejects a %s library write if the selecte
 	expect(await repository.listLibraries()).toEqual([local]);
 	expect(await repository.getLibraryScanTarget(local.id)).toEqual(local);
 });
+
+it('commits derived RTSP hints through the writer and exposes them on the read-only connection', async () => {
+	const { repository } = await fixture();
+	const url = 'rtsp://camera.example/stream';
+	const program = await repository.createProgram({ name: 'Camera', config: { type: 'external-media', sourceType: 'rtsp-live' } }, url);
+	const expiresAt = Date.now() + 60_000;
+	const hint = { format_name: 'rtsp', video: [{ codec: 'h264', stream_index: 0, width: 640, height: 360, pix_fmt: 'yuv420p' }], audio: [], subtitle: [] };
+	await repository.rtspProbeHints.store(program.id, url, 'fixture-key', expiresAt, hint);
+	expect(repository.rtspProbeHints.source(program.id, Date.now())?.cached).toEqual({ fingerprint: 'fixture-key', expiresAt, hint });
+	await repository.rtspProbeHints.discard(program.id);
+	expect(repository.rtspProbeHints.source(program.id, Date.now())?.cached).toBeNull();
+});

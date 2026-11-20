@@ -27,7 +27,7 @@ function editor() {
 	const form = reactive({ type: 'content', sourceType: 'ai', name: '', libraryId: '', aiPrompt: '',
 		aiSelectionPrompt: null, aiResultLimit: AI_DEFAULT_RESULT_COUNT, selectedItemIds: [], selectedItemSort: 'name',
 		selectedItemSortDirection: 'asc', manualItemIds: [], strategy: 'sequential', seed: '',
-		audioPreferences: {}, subtitlePreferences: {}, metadataRows: [] });
+		audioPreferences: {}, subtitlePreferences: {}, metadataRows: [], externalUrl: '' });
 	const scope = effectScope();
 	scopes.push(scope);
 	const draft = scope.run(() => useProgramDraft(form, () => 'saved', () => 'legacy', () => Boolean(form.name), () => false))!;
@@ -82,6 +82,31 @@ it('restores cleared Program limits, prompts, filters, and inherited preferences
 	expect(reopened.form).toMatchObject(pending);
 	expect(reopened.draft.warning.value).toBe('');
 	expect(reopened.draft.unsafe.value).toBe(false);
+});
+
+it.each([true, false])('restores the source URL only when it was edited in the draft (%s)', async urlEdited => {
+	const saved = 'rtsp://camera.example/previous';
+	const updated = 'rtsp://camera.example/latest';
+	const pending = 'rtsp://camera.example/pending';
+	const first = editor();
+	await first.draft.open('v1', () => {
+		Object.assign(first.form, { type: 'external-media', externalUrl: saved });
+	});
+	if (urlEdited) {
+		first.form.externalUrl = pending;
+	}
+	else {
+		first.form.name = 'Camera';
+	}
+	expect(await first.draft.flush()).toBe(true);
+	first.scope.stop();
+
+	const reopened = editor();
+	await reopened.draft.open('v2', () => {
+		Object.assign(reopened.form, { type: 'external-media', externalUrl: updated });
+	});
+	expect(reopened.draft.recovered.value).toBe(true);
+	expect(reopened.form.externalUrl).toBe(urlEdited ? pending : updated);
 });
 
 it('cancels generation and removes recovery only on explicit clearing', async () => {

@@ -90,6 +90,68 @@ interface SlotFixture {
 	boundary?: Partial<Omit<ScheduleBoundary, 'id' | 'leftSlotId' | 'rightSlotId' | 'targetSeconds'>>;
 }
 
+it('loops a finite external Program, clips the final airing when allowed, and uses no library cursor', () => {
+	const file = program(401, { type: 'external-media', sourceType: 'http-file', durationMs: 70_500 });
+	const daily = template([{ programId: file.id, startSeconds: 0, startEligibility: { type: 'allow-truncate' } },
+		{ programId: null, startSeconds: 180, filler: { mode: 'disabled' } }]);
+	const timeline = generateTimeline(input([file], [], daily));
+	const episodes = timeline.segments.filter(item => item.externalSourceType);
+	expect(episodes.map(item => item.sourceFinishSeconds)).toEqual([70.5, 70.5, 39]);
+	expect(episodes.every(item => item.mediaItemId === null && item.playbackPath === null)).toBe(true);
+	expect(episodes.at(-1)?.truncated).toBe(true);
+	expect(timeline.proposedState).toEqual([]);
+});
+
+it.each([false, true])('reports a finite file excluded by a strict slot even with full filler coverage (%s)', filled => {
+	const file = program(401, { type: 'external-media', sourceType: 'http-file', durationMs: 70_500 });
+	const filler = contentProgram(405, 1);
+	const daily = template(
+		[{ programId: file.id, startSeconds: 0 }, { programId: null, startSeconds: 60, filler: { mode: 'disabled' } }],
+		filled ? { programId: filler.id, policy: 'next-fit-only' } : null,
+	);
+	const timeline = generateTimeline(input([file, filler], [media(1, 60)], daily));
+	expect(timeline.segments[0]).toMatchObject({
+		role: filled ? 'filler' : 'dead-air', start: '2026-01-05T00:00:00Z', finish: '2026-01-05T00:01:00Z',
+	});
+	expect(timeline.issues.find(issue => issue.code === 'boundary-start-rejected')).toMatchObject({
+		programId: file.id, mediaItemId: null, occurrences: [
+			{ start: '2026-01-05T00:00:00Z', finish: '2026-01-05T00:01:00Z', boundaryOrigin: 'template' },
+		],
+	});
+});
+
+it('keeps a live Program on the resolved wall-clock schedule across daylight saving and an unlimited overrun', () => {
+	const live = program(402, { type: 'external-media', sourceType: 'rtsp-live' });
+	const daily = template([{ programId: live.id, startSeconds: 0,
+		boundary: { policy: 'finish-left', maxDriftSeconds: null } }]);
+	const timeline = generateTimeline(input([live], [], daily, {
+		startDate: '2026-03-08', days: 2, timeZone: 'America/Los_Angeles',
+	}));
+	expect(timeline.segments.map(item => [item.start, item.finish, item.sourceFinishSeconds])).toEqual([
+		['2026-03-08T08:00:00Z', '2026-03-09T07:00:00Z', null],
+		['2026-03-09T07:00:00Z', '2026-03-10T07:00:00Z', null],
+	]);
+});
+
+it('resolves a live conditional Program between the two parts of the live base', () => {
+	const base = program(403, { type: 'external-media', sourceType: 'rtsp-live' });
+	const overlay = program(404, { type: 'external-media', sourceType: 'hls-live' });
+	const daily = template([{ programId: base.id, startSeconds: 0 }]);
+	const conditional = template([{ programId: overlay.id, startSeconds: 0 }], null, 101);
+	const args = input([base, overlay], [], daily, { templates: [daily, conditional] });
+	args.schedule.layers = [{
+		id: uuid(500), templateId: conditional.id, programId: null,
+		predicate: { type: 'time-range', startSeconds: 3_600, endSeconds: 7_200, negated: false },
+		entryBoundary: { policy: 'finish-left', maxDriftSeconds: null, fallback: 'reject-start' },
+		exitBoundary: { policy: 'finish-left', maxDriftSeconds: null, fallback: 'reject-start' },
+	}];
+	expect(generateTimeline(args).segments.map(item => [item.programId, item.start, item.finish])).toEqual([
+		[base.id, '2026-01-05T00:00:00Z', '2026-01-05T01:00:00Z'],
+		[overlay.id, '2026-01-05T01:00:00Z', '2026-01-05T02:00:00Z'],
+		[base.id, '2026-01-05T02:00:00Z', '2026-01-06T00:00:00Z'],
+	]);
+});
+
 function template(
 	slotFixtures: SlotFixture[],
 	defaultFiller: ScheduleTemplate['defaultFiller'] = null,

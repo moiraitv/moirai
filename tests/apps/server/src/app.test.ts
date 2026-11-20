@@ -218,6 +218,51 @@ describe('API', () => {
 		expect(response.statusCode).toBe(404);
 	});
 
+	it('returns External Media source URLs from authenticated Program details and saves', async () => {
+		const { app, rawApp } = await fixture();
+		const sourceUrl = 'rtsp://camera.example/live?stream=harbor';
+		const created = await app.inject({ method: 'POST', url: '/api/v1/programs', payload: {
+			name: 'Camera', config: { type: 'external-media', sourceType: 'rtsp-live' }, sourceUrl,
+		} });
+		expect(created.statusCode, created.body).toBe(201);
+		expect(created.json()).toMatchObject({ hasSourceUrl: true, sourceUrl });
+		expect((await app.inject('/api/v1/programs')).body).not.toContain('camera.example');
+		const programPath = `/api/v1/programs/${created.json().id}`;
+		expect((await app.inject(programPath)).json()).toMatchObject({ hasSourceUrl: true, sourceUrl });
+		const sourcePath = `${programPath}/external-media/source`;
+		const source = await app.inject(sourcePath);
+		expect(source.statusCode).toBe(200);
+		expect(source.json()).toEqual({ sourceUrl });
+		expect(source.headers['cache-control']).toContain('no-store');
+		expect((await app.inject('/api/v1/internal/external-media/resolve')).statusCode).toBe(404);
+
+		const hls = { type: 'external-media', sourceType: 'hls-live' };
+		const incompatible = await app.inject({ method: 'PATCH', url: programPath, payload: { config: hls } });
+		expect(incompatible.statusCode, incompatible.body).toBe(400);
+		expect((await app.inject(programPath)).json()).toMatchObject({ sourceUrl });
+		const hlsUrl = 'https://camera.example/live.m3u8?stream=harbor';
+		const changed = await app.inject({ method: 'PATCH', url: programPath, payload: { config: hls, sourceUrl: hlsUrl } });
+		expect(changed.statusCode, changed.body).toBe(200);
+		expect(changed.json()).toMatchObject({ id: created.json().id, createdAt: created.json().createdAt, config: hls, sourceUrl: hlsUrl });
+		const file = { type: 'external-media', sourceType: 'http-file' };
+		const missingDuration = await app.inject({ method: 'PATCH', url: programPath, payload: { config: file } });
+		expect(missingDuration.statusCode, missingDuration.body).toBe(400);
+		const reused = await app.inject({ method: 'PATCH', url: programPath, payload: { config: { ...file, durationMs: 24_000 } } });
+		expect(reused.statusCode, reused.body).toBe(200);
+		expect(reused.json()).toMatchObject({ sourceUrl: hlsUrl });
+		expect((await app.inject(sourcePath)).json()).toEqual({ sourceUrl: hlsUrl });
+		const updatedUrl = 'https://camera.example/recording.mp4';
+		const rotated = await app.inject({ method: 'PATCH', url: programPath, payload: { sourceUrl: updatedUrl } });
+		expect(rotated.statusCode, rotated.body).toBe(200);
+		expect(rotated.json()).toMatchObject({ config: { ...file, durationMs: 24_000 }, sourceUrl: updatedUrl });
+
+		expect((await rawApp.inject(programPath)).statusCode).toBe(401);
+		expect((await rawApp.inject(sourcePath)).statusCode).toBe(401);
+		const denied = await rawApp.inject({ method: 'POST', url: '/api/v1/programs/external-media/duration',
+			payload: { sourceUrl: 'http://127.0.0.1/video.mp4' } });
+		expect(denied.statusCode).toBe(401);
+	});
+
 	it('protects management data while leaving health and IPTV delivery public', async () => {
 		const { app } = await fixture({ authenticated: false });
 		expect([200, 503]).toContain(

@@ -1,5 +1,6 @@
 import GraphicsPage from './views/GraphicsPage.vue';
 import FillerPresetsPage from './views/FillerPresetsPage.vue';
+import ExternalResolversPage from './views/ExternalResolversPage.vue';
 import EncodingProfilesPage from './views/EncodingProfilesPage.vue';
 import { createRouter, createWebHistory } from 'vue-router';
 import CreditTemplatesPage from './views/CreditTemplatesPage.vue';
@@ -51,6 +52,7 @@ export const router = createRouter({
 		{ path: '/schedules/channels', component: ChannelSchedulesPage },
 		{ path: '/schedules/channels/:id', component: ChannelSchedulesPage },
 		{ path: '/playback', redirect: '/playback/encoding-profiles' },
+		{ path: '/playback/external-resolvers', component: ExternalResolversPage },
 		{ path: '/playback/credit-templates', component: CreditTemplatesPage },
 		{ path: '/playback/credit-templates/:id', component: CreditTemplatesPage },
 		{ path: '/playback/guide-templates', component: GuideTemplatesPage },

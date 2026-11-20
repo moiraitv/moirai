@@ -164,6 +164,15 @@ export function schedulingProgramStatuses(
 			resolved.set(program.id, status);
 			return status;
 		}
+		if (program.config.type === 'external-media') {
+			const status: SchedulingProgramStatus = {
+				programId: program.id, health: program.hasSourceUrl ? 'ready' : 'missing',
+				sourceLabel: program.hasSourceUrl ? 'External media source configured' : 'Enter the external media source URL',
+				indexedItemCount: 0, availableItemCount: 0, previewItems: [],
+			};
+			resolved.set(program.id, status);
+			return status;
+		}
 
 		const nextAncestry = new Set(ancestry).add(program.id);
 		const children = eligibleSequenceEntries(program.config).map((entry) => {

@@ -1,0 +1,13 @@
+.external-resolver-card > .form-actions {
+	padding-block-start: 1rem;
+}
+
+.external-resolver-editor .resource-editor-scroll {
+	display: grid;
+	gap: 1rem;
+}
+
+.external-resolver-editor .external-resolver-script {
+	font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+	tab-size: 4;
+}

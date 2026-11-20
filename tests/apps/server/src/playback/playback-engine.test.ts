@@ -1,19 +1,338 @@
 import { PLAYBACK_LOG_LINE_LIMIT } from '@server/playback/worker-log-lines.js';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { channelCreateSchema, type Channel } from '@moirai/shared';
+import { CHANNEL_STARTUP_SEGMENTS, channelCreateSchema, type Channel } from '@moirai/shared';
 import type { FallbackFillerStore } from '@server/playback/fallback-filler-store.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import type { FastifyBaseLogger } from 'fastify';
+import Fastify, { type FastifyBaseLogger } from 'fastify';
+import sensible from '@fastify/sensible';
+import { validatorCompiler } from 'fastify-type-provider-zod';
 import type { LiveEventPublisher } from '@server/operations/live-events.js';
 import type { HardwareAccelerationResolver } from '@server/playback/hardware-acceleration.js';
 import { PlaybackEngine } from '@server/playback/playback-engine.js';
+import { supportsDiagnosticLaunchers } from '@server/playback/diagnostic-launchers.js';
+import { ETV_HLS_SEGMENT_MS } from '@moirai/ersatztv-contract';
+import type { ExternalMediaRecovery } from '@server/playback/external-media-recovery.js';
+import type { ExternalMediaService } from '@server/media/external-media-service.js';
+import { PlaybackClientTracker } from '@server/playback/session-observability.js';
 import { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
 import type { Repository } from '@server/repository/index.js';
+import { responseSerializerCompiler } from '@server/routes/contracts.js';
+import { registerPlaybackRoutes } from '@server/routes/playback.js';
+import { publicError } from '@server/routes/public-errors.js';
+
+it.each([false, true])('rearms recovery after a timed-out live worker exits only with recent demand (%s)', demand => {
+	const channel = { id: randomUUID() };
+	const engine = new PlaybackEngine(
+		{} as Repository,
+		{ hasExternalMedia: () => true } as unknown as PlayoutSynchronizer,
+		{ publish: vi.fn() },
+		{} as FastifyBaseLogger,
+		{} as HardwareAccelerationResolver,
+		'/engine',
+		'/streams',
+		'http://localhost',
+		0,
+		1000,
+		undefined,
+		false,
+		{} as ExternalMediaService,
+	);
+	const child = new EventEmitter();
+	const session = { channel, child, liveExternalMedia: true,
+		clients: new PlaybackClientTracker(), state: 'starting', rejectReady: vi.fn() };
+	const internals = engine as unknown as {
+		running: boolean;
+		sessions: Map<string, typeof session>;
+		externalRecovery: ExternalMediaRecovery;
+		signal(session: unknown, signal: string): void;
+		waitUntilReady(session: unknown): Promise<void>;
+		observeExit(session: unknown): void;
+	};
+	internals.running = true;
+	if (demand) {
+		session.clients.observe({ address: '127.0.0.1', userAgent: null });
+	}
+	internals.sessions.set(channel.id, session);
+	internals.observeExit(session);
+	let watchedWithDemand = false;
+	const watch = vi.spyOn(internals.externalRecovery, 'watch').mockImplementation((_id, _segment, clients, ownsSession) => {
+		expect(internals.sessions.has(channel.id)).toBe(false);
+		watchedWithDemand = ownsSession() && clients.active().length > 0;
+	});
+	vi.spyOn(internals, 'signal').mockImplementation(() => {
+		expect(watch).not.toHaveBeenCalled();
+		queueMicrotask(() => child.emit('exit', null, 'SIGTERM'));
+	});
+	return internals.waitUntilReady(session).then(() => {
+		expect(session.rejectReady.mock.calls[0]?.[0]?.message).toContain('did not become ready');
+		expect(watch).toHaveBeenCalledOnce();
+		expect(watchedWithDemand).toBe(demand);
+	});
+});
+
+it('accepts a ready marker after the base timeout when the channel requests extra segments', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-startup-buffer-'));
+	const channel = { id: randomUUID(), readySegmentCount: CHANNEL_STARTUP_SEGMENTS.default + 1 };
+	const readyTimeoutMs = 1_000;
+	const engine = new PlaybackEngine(
+		{} as Repository,
+		{} as PlayoutSynchronizer,
+		{ publish: vi.fn() },
+		{} as FastifyBaseLogger,
+		{} as HardwareAccelerationResolver,
+		'/engine',
+		root,
+		'http://localhost',
+		readyTimeoutMs,
+		1_000,
+	);
+	const session = { channel, state: 'starting', resolveReady: vi.fn(), rejectReady: vi.fn(), liveExternalMedia: false };
+	const runtime = engine as unknown as {
+		sessions: Map<string, typeof session>;
+		waitUntilReady(session: unknown): Promise<void>;
+		stop(id: string): Promise<void>;
+	};
+	const stop = vi.spyOn(runtime, 'stop').mockResolvedValue();
+	const now = vi.spyOn(Date, 'now');
+	try {
+		await mkdir(path.join(root, channel.id));
+		await writeFile(path.join(root, channel.id, '.ready'), '');
+		runtime.sessions.set(channel.id, session);
+		const start = Date.now();
+		now.mockReturnValueOnce(start).mockReturnValue(start + readyTimeoutMs + ETV_HLS_SEGMENT_MS / 2);
+
+		await runtime.waitUntilReady(session);
+		expect(session.resolveReady).toHaveBeenCalledOnce();
+		expect(session.rejectReady).not.toHaveBeenCalled();
+		expect(stop).not.toHaveBeenCalled();
+	}
+	finally {
+		now.mockRestore();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('continues both public HLS timelines when a replacement worker reuses counters and segment names', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-session-generation-'));
+	const app = Fastify();
+	const channelId = randomUUID();
+	const repository = {} as Repository;
+	const engine = new PlaybackEngine(
+		repository,
+		{} as PlayoutSynchronizer,
+		{ publish: vi.fn() },
+		{} as FastifyBaseLogger,
+		{} as HardwareAccelerationResolver,
+		'/engine',
+		root,
+		'http://localhost',
+		1000,
+		1000,
+	);
+	const internals = engine as unknown as { sessions: Map<string, unknown> };
+	const directory = path.join(root, channelId);
+	const sessionUrl = `/iptv/session/${channelId}`;
+	const video = 'live000000.ts';
+	const subtitle = 'live000000.vtt';
+	const publish = async (text: string, sequence: number, discontinuity: number, marker: boolean, generation = randomUUID()) => {
+		const manifest = (file: string) => ['#EXTM3U', `#EXT-X-MEDIA-SEQUENCE:${sequence}`,
+			...(discontinuity ? [`#EXT-X-DISCONTINUITY-SEQUENCE:${discontinuity}`] : []),
+			...(marker ? ['#EXT-X-DISCONTINUITY'] : []), '#EXTINF:2,', file, ''].join('\n');
+		await Promise.all([
+			writeFile(path.join(directory, 'live.m3u8'), manifest(video)),
+			writeFile(path.join(directory, 'live_sub.m3u8'), manifest(subtitle)),
+			writeFile(path.join(directory, video), text),
+			writeFile(path.join(directory, subtitle), `WEBVTT\n\n${text}`),
+		]);
+		internals.sessions.set(channelId, { channel: { id: channelId }, generation, state: 'ready',
+			ready: Promise.resolve(), clients: new PlaybackClientTracker() });
+		return generation;
+	};
+	const member = async (filename: string, sequence: number, discontinuity: number, marker: boolean) => {
+		const response = await app.inject(`${sessionUrl}/${filename}`);
+		expect(response.statusCode).toBe(200);
+		expect(response.headers['cache-control']).toBe('no-cache');
+		const lines = response.body.trim().split('\n');
+		expect(lines).toContain(`#EXT-X-MEDIA-SEQUENCE:${sequence}`);
+		expect(lines.filter(line => line.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE:'))).toEqual([`#EXT-X-DISCONTINUITY-SEQUENCE:${discontinuity}`]);
+		expect(lines.includes('#EXT-X-DISCONTINUITY')).toBe(marker);
+		return `${sessionUrl}/${response.body.trim().split('\n').at(-1)}`;
+	};
+	try {
+		await mkdir(directory);
+		await app.register(sensible);
+		app.setValidatorCompiler(validatorCompiler);
+		app.setSerializerCompiler(responseSerializerCompiler);
+		app.setErrorHandler((error, request, reply) => {
+			const mapped = publicError(error, request.id);
+			reply.status(mapped.statusCode).send(mapped.body);
+		});
+		registerPlaybackRoutes(app, { repository, playback: engine, publicUrl: 'http://localhost' });
+
+		const previous = await publish('fallback', 47, 6, true);
+		const oldVideo = await member('live.m3u8', 47, 6, true);
+		const oldSubtitle = await member('live_sub.m3u8', 47, 6, true);
+		expect((await app.inject(oldVideo)).body).toBe('fallback');
+		const current = await publish('recovered', 0, 0, true);
+		const newSubtitle = await member('live_sub.m3u8', 48, 7, true);
+		expect(engine.sessionPlaylist(channelId, previous, '')).toBeNull();
+		const newVideo = await member('live.m3u8', 48, 7, true);
+		expect(newVideo).not.toBe(oldVideo);
+		expect(newSubtitle).not.toBe(oldSubtitle);
+		expect((await app.inject(oldVideo)).statusCode).toBe(404);
+		expect((await app.inject(oldSubtitle)).statusCode).toBe(404);
+		const recovered = await app.inject(newVideo);
+		expect(recovered.body).toBe('recovered');
+		expect(recovered.headers['cache-control']).toBe('private, max-age=30');
+		expect((await app.inject(newSubtitle)).body).toContain('recovered');
+		expect((await app.inject(`${sessionUrl}/${video}`)).headers['cache-control']).toBe('no-store');
+
+		await publish('following', 1, 1, false, current);
+		await member('live.m3u8', 49, 8, false);
+		await member('live_sub.m3u8', 49, 8, false);
+	}
+	finally {
+		await app.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+function workerFixture(root: string, external: boolean, detailedFallback = false) {
+	const channel = { ...channelCreateSchema.parse({ number: '1', name: 'Camera', video: { accel: null } }),
+		id: randomUUID(), createdAt: '', updatedAt: '' };
+	const repository = { getChannel: async () => channel, getPlaybackSettings: async () => ({ maxActiveSessions: 4 }) } as unknown as Repository;
+	const events = { publish: vi.fn() };
+	const logger = {} as FastifyBaseLogger;
+	const playout = new PlayoutSynchronizer(repository, root, 'UTC', 60, async () => {}, {} as FallbackFillerStore, events, logger);
+	vi.spyOn(playout, 'syncChannel').mockResolvedValue(root);
+	vi.spyOn(playout, 'hasExternalMedia').mockReturnValue(external);
+	const engine = new PlaybackEngine(
+		repository,
+		playout,
+		events,
+		logger,
+		{} as HardwareAccelerationResolver,
+		'/engine',
+		root,
+		'http://localhost',
+		1000,
+		1000,
+		undefined,
+		detailedFallback,
+		{} as ExternalMediaService,
+	);
+	type Session = { clients: PlaybackClientTracker; resolveReady(): void };
+	const internals = engine as unknown as {
+		running: boolean;
+		engineError: string | null;
+		sessions: Map<string, Session>;
+		externalRecovery: ExternalMediaRecovery;
+		watchExternalRecovery(session: Session, id: string): void;
+		effectiveChannel(): Promise<unknown>;
+		spawnEngine(args: string[], detached: boolean, env: NodeJS.ProcessEnv): Promise<unknown>;
+		logChildOutput(): void;
+		observeExit(): void;
+		waitUntilReady(session: Session): Promise<void>;
+		stop(id: string): Promise<void>;
+	};
+	internals.running = true;
+	internals.engineError = null;
+	vi.spyOn(internals, 'effectiveChannel').mockResolvedValue(channel);
+	vi.spyOn(internals, 'spawnEngine').mockResolvedValue({ stdin: { end: vi.fn() } });
+	vi.spyOn(internals, 'logChildOutput').mockImplementation(() => {});
+	vi.spyOn(internals, 'observeExit').mockImplementation(() => {});
+	vi.spyOn(internals, 'waitUntilReady').mockImplementation(async session => session.resolveReady());
+	const stop = vi.spyOn(internals, 'stop').mockImplementation(async id => {
+		internals.sessions.delete(id);
+	});
+	return { engine, playout, channel, events, internals, stop };
+}
+
+it.each(['ready', 'exit'])('settles a buffered tune after a channel edit when the worker reports %s', async outcome => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-startup-edit-'));
+	const { engine, channel, events, internals } = workerFixture(root, false);
+	const child = Object.assign(new EventEmitter(), { stdin: { end: vi.fn() } });
+	vi.spyOn(internals, 'spawnEngine').mockResolvedValue(child);
+	vi.spyOn(internals, 'observeExit').mockRestore();
+	vi.spyOn(internals, 'waitUntilReady').mockRestore();
+	const event = (reason: string) => ({ type: 'playback.changed', data: { channelId: channel.id, reason } });
+	const tune = engine.ensureSession(channel);
+	void tune.catch(() => undefined);
+	try {
+		await vi.waitFor(() => expect(events.publish).toHaveBeenCalledWith(event('started')));
+		channel.number = '2';
+		await engine.handleChannelChange(channel.id);
+		expect(events.publish).not.toHaveBeenCalledWith(event('stale'));
+
+		if (outcome === 'ready') {
+			await writeFile(path.join(root, channel.id, '.ready'), '');
+			await expect(tune).resolves.toBeUndefined();
+			expect(events.publish).toHaveBeenCalledWith(event('stale'));
+		}
+		else {
+			child.emit('exit', 0, null);
+			await expect(tune).rejects.toThrow('Playback worker exited (0)');
+		}
+	}
+	finally {
+		child.emit('exit', 0, null);
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('arms recovery for a restarted worker that fails again before another viewer request', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-recovery-demand-'));
+	const { engine, channel, internals } = workerFixture(root, true);
+	const watch = vi.spyOn(internals.externalRecovery, 'watch').mockImplementation(() => {});
+	try {
+		await engine.ensureSession(channel, { address: '127.0.0.1', userAgent: null });
+		const original = internals.sessions.get(channel.id)!;
+		const demand = original.clients.active();
+		internals.watchExternalRecovery(original, 'airing');
+		await watch.mock.calls[0]![4](new AbortController().signal);
+		const restarted = internals.sessions.get(channel.id)!;
+		expect(restarted).not.toBe(original);
+		expect(restarted.clients.active()).toEqual(demand);
+		internals.watchExternalRecovery(restarted, 'airing');
+		expect(watch.mock.calls[1]![2].active()).toEqual(demand);
+		expect(watch.mock.calls[1]![3]()).toBe(true);
+	}
+	finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it.each([
+	{ externalAtLaunch: false, cards: false, report: undefined, stops: 0 },
+	{ externalAtLaunch: false, cards: true, report: undefined, stops: 1 },
+	{ externalAtLaunch: false, cards: false, report: 'file=report.log', stops: 1 },
+	{ externalAtLaunch: true, cards: true, report: 'file=report.log', stops: 0 },
+])('keeps compatible workers playing as the external playout window changes ($externalAtLaunch, $cards, $report)', async scenario => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-external-playout-'));
+	vi.stubEnv('FFREPORT', scenario.report);
+	try {
+		const { engine, channel, internals, playout, stop } = workerFixture(root, scenario.externalAtLaunch, scenario.cards);
+		const end = vi.fn();
+		vi.mocked(internals.spawnEngine).mockResolvedValue({ stdin: { end } });
+		await engine.ensureSession(channel);
+		const diagnosticsAvailable = supportsDiagnosticLaunchers || !scenario.externalAtLaunch;
+		expect(JSON.parse(end.mock.calls[0]![0]).fallback.show_error).toBe(diagnosticsAvailable && scenario.cards);
+		expect(vi.mocked(internals.spawnEngine).mock.calls[0]![2].FFREPORT).toBe(diagnosticsAvailable ? scenario.report : undefined);
+		await playout.beforeSubtitleModeChange(channel.id, channel.subtitleMode, false);
+		expect(stop).not.toHaveBeenCalled();
+		await playout.beforeSubtitleModeChange(channel.id, channel.subtitleMode, true);
+		expect(stop).toHaveBeenCalledTimes(supportsDiagnosticLaunchers ? 0 : scenario.stops);
+	}
+	finally {
+		vi.unstubAllEnvs();
+		await rm(root, { recursive: true, force: true });
+	}
+});
 
 it('redacts signed clock URLs split across worker writes', () => {
 	const stdout = new PassThrough();
@@ -268,7 +587,7 @@ it.each(['delayed exit', 'shutdown timeout', 'restart failure'] as const)(
 			}
 
 			await engine.handlePlayoutChange(channel.id);
-			expect(start).toHaveBeenCalledWith(channel, undefined);
+			expect(start).toHaveBeenCalledWith(channel, undefined, undefined);
 			expect(start).toHaveBeenCalledTimes(scenario === 'restart failure' ? 2 : 1);
 			await engine.handlePlayoutChange(channel.id);
 			expect(start).toHaveBeenCalledTimes(scenario === 'restart failure' ? 2 : 1);
@@ -360,7 +679,7 @@ it('retries a subtitle restart after a forcibly stopped worker exits late', asyn
 
 		child.emit('exit', null, 'SIGKILL');
 		await engine.handlePlayoutChange(channel.id);
-		expect(start).toHaveBeenCalledWith(channel, undefined);
+		expect(start).toHaveBeenCalledWith(channel, undefined, undefined);
 		await engine.handlePlayoutChange(channel.id);
 		expect(start).toHaveBeenCalledOnce();
 	}
@@ -466,14 +785,17 @@ it.each([false, true])('keeps startup and unchanged-session fallback diagnostics
 		launchSession(channel: Channel): Promise<void>;
 		logChildOutput(): void;
 		observeExit(): void;
-		waitUntilReady(session: { resolveReady(): void }): Promise<void>;
+		waitUntilReady(session: { state: string; resolveReady(): void }): Promise<void>;
 	};
 	internals.running = true;
 	vi.spyOn(internals, 'effectiveChannel').mockImplementation(async () => ({ ...channel }));
 	vi.spyOn(internals, 'spawnEngine').mockResolvedValue({ stdin: { end } });
 	vi.spyOn(internals, 'logChildOutput').mockImplementation(() => {});
 	vi.spyOn(internals, 'observeExit').mockImplementation(() => {});
-	vi.spyOn(internals, 'waitUntilReady').mockImplementation(async (session) => session.resolveReady());
+	vi.spyOn(internals, 'waitUntilReady').mockImplementation(async (session) => {
+		session.state = 'ready';
+		session.resolveReady();
+	});
 	try {
 		await internals.launchSession(channel);
 		expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({ fallback: { show_error: debug } });

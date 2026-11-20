@@ -8,6 +8,7 @@ export * from './audio.js';
 import { audioPreferencesSchema } from './audio.js';
 import { audioNormalizationSchema, videoNormalizationSchema, type ConcreteHardwareAcceleration } from './encoding.js';
 export * from './encoding.js';
+export * from './external-resolvers.js';
 import { remoteLibrarySourceConfigSchema } from './media-servers.js';
 import { z } from 'zod';
 import { subtitlePreferencesSchema } from './subtitles.js';
@@ -368,6 +369,7 @@ export const schedulingEventDataSchema = z.object({
 export const timelineEventDataSchema = z.object({
 	channelId: idSchema,
 	status: z.enum(['ready', 'pending', 'failed']),
+	sourceTypeCutover: z.literal(true).optional().describe('The timeline rebuilt existing playout after an External Media source type changed.'),
 });
 
 /** Coalesced local embedding preparation progress; scheduling overview provides recovery state. */
@@ -493,6 +495,9 @@ const channelLogoSchema = z
  */
 export const CHANNEL_NUMBER_PATTERN = '[A-Za-z0-9._\\-]+';
 
+/** Supported initial HLS playlist sizes for the pinned channel worker. */
+export const CHANNEL_STARTUP_SEGMENTS = { min: 1, max: 10, default: 3 } as const;
+
 /** Validate the channel create contract at runtime. */
 export const channelCreateSchema = z.object({
 	enabled: z.boolean().default(true),
@@ -541,6 +546,8 @@ export const channelCreateSchema = z.object({
 	ffprobePath: z.string().trim().nullable().default(null),
 	disabledFilters: z.array(z.string()).default([]),
 	preferredFilters: z.array(z.string()).default([]),
+	readySegmentCount: z.number().int().min(CHANNEL_STARTUP_SEGMENTS.min).max(CHANNEL_STARTUP_SEGMENTS.max).optional()
+		.describe(`HLS segments to publish before playback is ready. Defaults to ${CHANNEL_STARTUP_SEGMENTS.default} when unset.`),
 }).strict();
 
 /** Preserve omitted normalization fields so creation can distinguish defaults from Custom input. */
@@ -730,3 +737,5 @@ export * from './backups.js';
 
 export * from './graphics.js';
 export * from './graphics-geometry.js';
+
+export * from './external-media-url.js';

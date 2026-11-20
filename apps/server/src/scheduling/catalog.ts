@@ -131,7 +131,7 @@ export function schedulingCatalogScope(
 	const libraryIds = new Set<string>();
 	const sourceLibraryIds = new Set<string>();
 	for (const program of reachableSchedulingPrograms(programs, rootProgramIds)) {
-		if (program.config.type === 'sequence') {
+		if (program.config.type === 'sequence' || program.config.type === 'external-media') {
 			continue;
 		}
 

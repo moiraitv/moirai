@@ -41,10 +41,14 @@ import type { ProviderArtworkDownloads } from '../media-servers/artwork-download
 import { registerPlaybackRoutes } from './playback.js';
 import { registerQuickChannelSetupRoutes } from './quick-channel-setups.js';
 import { registerSchedulingRoutes } from './scheduling.js';
+import { registerExternalResolverRoutes } from './external-resolvers.js';
+import { registerExternalMediaManagementRoutes } from './external-media.js';
+import type { ExternalMediaService } from '../media/external-media-service.js';
 import { registerSystemRoutes } from './system.js';
 
 /** Services captured by HTTP handlers after route registration. */
 export interface HttpRouteDependencies {
+	externalMedia: ExternalMediaService;
 	backups: BackupService;
 	restartAfterRestore?: () => Promise<void>;
 	config: AppConfig;
@@ -95,6 +99,8 @@ export function registerHttpRoutes(
 	registerQuickChannelSetupRoutes(app, dependencies);
 	registerFallbackFillerRoutes(app, dependencies);
 	registerSchedulingRoutes(app, dependencies);
+	registerExternalResolverRoutes(app, dependencies.repository.externalResolvers, dependencies.externalMedia);
+	registerExternalMediaManagementRoutes(app, dependencies.externalMedia, dependencies.repository);
 	registerGuideRoutes(app, dependencies);
 	registerPlaybackRoutes(app, {
 		repository: dependencies.repository,

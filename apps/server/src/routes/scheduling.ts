@@ -13,8 +13,8 @@ import {
 	MAX_TIMELINE_PREVIEW_DAYS,
 	programItemAdditionSchema,
 	type ProgramConfig,
-	programCreateSchema,
-	programUpdateSchema,
+	programCreateRequestSchema,
+	programUpdateRequestSchema,
 	scheduleTemplateCreateSchema,
 	scheduleTemplateUpdateSchema,
 	templateAssignmentsSchema,
@@ -28,10 +28,11 @@ import {
 	schedulingOverviewQuerySchema,
 	schedulingOverviewSchema,
 	programItemAdditionResultSchema,
-	schedulingProgramSchema,
+	schedulingProgramDetailSchema, schedulingProgramSchema,
 	timelinePreviewSchema,
 } from '@moirai/shared/api-contracts';
 import type { AppConfig } from '../config.js';
+import type { ExternalMediaService } from '../media/external-media-service.js';
 import type { LiveEventHub } from '../operations/live-events.js';
 import type { Repository } from '../repository/index.js';
 import type { SchedulingWorkerPool } from '../scheduling/worker-pool.js';
@@ -56,6 +57,7 @@ function explicitItemCount(config: ProgramConfig | undefined): number | null {
 
 /** Services required by program, template, preview, and assignment routes. */
 interface SchedulingRouteDependencies {
+	externalMedia: ExternalMediaService;
 	guideArtwork: GuideArtworkStore;
 	config: AppConfig;
 	repository: Repository;
@@ -67,7 +69,7 @@ interface SchedulingRouteDependencies {
 /** Register reusable scheduling configuration and preview endpoints. */
 export function registerSchedulingRoutes(
 	app: FastifyInstance,
-	{ config, repository, events, schedulingWorkers, requestEmbeddingWork, guideArtwork }: SchedulingRouteDependencies,
+	{ config, repository, events, schedulingWorkers, requestEmbeddingWork, guideArtwork, externalMedia }: SchedulingRouteDependencies,
 ): void {
 	registerProgramGroupRoutes(app, repository, events);
 	registerProgramContentRoutes(app, schedulingWorkers);
@@ -85,7 +87,7 @@ export function registerSchedulingRoutes(
 		schema: apiOperation({
 			operationId: 'listPrograms',
 			tags: ['Programs'],
-			summary: 'List reusable content programs',
+			summary: 'List reusable scheduling programs',
 			response: { 200: responseContent('Configured programs', 'application/json', z.array(schedulingProgramSchema)) },
 			errors: [500, 503],
 		}),
@@ -95,13 +97,13 @@ export function registerSchedulingRoutes(
 		schema: apiOperation({
 			operationId: 'createProgram',
 			tags: ['Programs'],
-			summary: 'Create a content program',
-			body: programCreateSchema,
-			response: { 201: responseContent('Created program', 'application/json', schedulingProgramSchema) },
+			summary: 'Create a reusable scheduling program',
+			body: programCreateRequestSchema,
+			response: { 201: responseContent('Created program', 'application/json', schedulingProgramDetailSchema) },
 			errors: [400, 409, 413, 500, 503],
 		}),
 	}, async (request, reply) => {
-		const input = programCreateSchema.parse(request.body);
+		const { sourceUrl, ...input } = programCreateRequestSchema.parse(request.body);
 		const itemCount = explicitItemCount(input.config);
 		if (itemCount !== null && itemCount > config.maxExplicitMediaItems) {
 			throw app.httpErrors.conflict(
@@ -109,7 +111,10 @@ export function registerSchedulingRoutes(
 			);
 		}
 
-		const program = await repository.createProgram(input);
+		const program = await repository.createProgram(input, sourceUrl);
+		if (program.config.type === 'external-media' && program.config.sourceType === 'rtsp-live') {
+			externalMedia.rtspHints.sourceChanged(program.id);
+		}
 		events.publish({
 			type: 'scheduling.changed',
 			data: { entity: 'program', change: 'created', id: program.id },
@@ -263,11 +268,11 @@ export function registerSchedulingRoutes(
 			tags: ['Programs'],
 			summary: 'Read a content program',
 			params: idParamsSchema,
-			response: { 200: responseContent('Content program', 'application/json', schedulingProgramSchema) },
+			response: { 200: responseContent('Content program', 'application/json', schedulingProgramDetailSchema) },
 			errors: [400, 404, 500, 503],
 		}),
 	}, async (request) => {
-		const program = await repository.getProgram(parseId(request));
+		const program = await repository.getProgram(parseId(request), true);
 		if (!program) {
 			throw app.httpErrors.notFound('Program not found');
 		}
@@ -280,14 +285,14 @@ export function registerSchedulingRoutes(
 			operationId: 'updateProgram',
 			tags: ['Programs'],
 			summary: 'Update mutable program settings',
-			description: 'Program type, content source type, and source library are fixed after creation. A metadata-only update preserves the programming revision and refreshes presentation.',
+			description: 'Program type, content source type, and source library are fixed after creation. Changing an External Media source type requires a compatible saved or submitted URL and starts a cutover on affected channels. An External Media source URL can also be replaced independently. A metadata-only update preserves the programming revision and refreshes presentation.',
 			params: idParamsSchema,
-			body: programUpdateSchema,
-			response: { 200: responseContent('Updated program', 'application/json', schedulingProgramSchema) },
+			body: programUpdateRequestSchema,
+			response: { 200: responseContent('Updated program', 'application/json', schedulingProgramDetailSchema) },
 			errors: [400, 404, 409, 413, 500, 503],
 		}),
 	}, async (request) => {
-		const input = programUpdateSchema.parse(request.body);
+		const { sourceUrl, ...input } = programUpdateRequestSchema.parse(request.body);
 		const itemCount = explicitItemCount(input.config);
 		if (itemCount !== null && itemCount > config.maxExplicitMediaItems) {
 			throw app.httpErrors.conflict(
@@ -298,16 +303,26 @@ export function registerSchedulingRoutes(
 		const program = await repository.updateProgram(
 			parseId(request),
 			input,
+			sourceUrl,
 		);
 		if (!program) {
 			throw app.httpErrors.notFound('Program not found');
 		}
 
+		if ((sourceUrl !== undefined || input.config !== undefined) && program.config.type === 'external-media') {
+			externalMedia.reconcileResolverProgram(program.id);
+			if (program.config.sourceType === 'rtsp-live' && sourceUrl !== undefined) {
+				externalMedia.rtspHints.sourceChanged(program.id);
+			}
+			else if (program.config.sourceType !== 'rtsp-live') {
+				externalMedia.rtspHints.cancelProgram(program.id);
+			}
+		}
 		events.publish({
 			type: 'scheduling.changed',
 			data: {
 				entity: 'program', change: 'updated', id: program.id,
-				...(input.metadata !== undefined && input.config === undefined && input.name === undefined ? { affectsProgramming: false as const } : {}),
+				...(sourceUrl === undefined && input.metadata !== undefined && input.config === undefined && input.name === undefined ? { affectsProgramming: false as const } : {}),
 			},
 		});
 		return program;
@@ -327,6 +342,8 @@ export function registerSchedulingRoutes(
 			throw app.httpErrors.notFound('Program not found');
 		}
 
+		externalMedia.invalidateResolverProgram(id);
+		externalMedia.rtspHints.cancelProgram(id);
 		events.publish({
 			type: 'scheduling.changed',
 			data: { entity: 'program', change: 'deleted', id },

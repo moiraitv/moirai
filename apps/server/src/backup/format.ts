@@ -9,7 +9,7 @@ export const BACKUP_TABLES = [
 	'media_item_genres', 'media_item_people', 'viewing_preference_events', 'media_removal_tombstones',
 	'channels', 'scheduling_programs', 'schedule_templates', 'schedule_slots', 'schedule_boundaries',
 	'channel_schedules', 'channel_schedule_layers', 'selection_states', 'settings', 'credit_templates',
-	'encoding_profiles', 'guide_templates', 'ignored_media_issues', 'media_tail_assessments', 'filler_presets', 'mid_roll_presets',
+	'encoding_profiles', 'external_resolvers', 'guide_templates', 'ignored_media_issues', 'media_tail_assessments', 'filler_presets', 'mid_roll_presets',
 	'similarity_seeds', 'similarity_seed_items', 'graphics_presets', 'graphics_assets',
 ] as const;
 /** Schema-level archive identity, independent of application version. */

@@ -1,4 +1,5 @@
 import { StringDecoder } from 'node:string_decoder';
+import { redactPlaybackDiagnostic } from './diagnostic-process.js';
 
 /** Maximum retained characters in one playback diagnostic line. */
 export const PLAYBACK_LOG_LINE_LIMIT = 16 * 1_024;
@@ -44,9 +45,9 @@ export class WorkerLogLines {
 		}
 	}
 
-	/** Remove complete or truncated signature values before emitting any retained text. */
+	/** Preserve source addresses while removing credentials and signed access capabilities. */
 	private flush(): void {
-		const message = this.pending.replace(/(http:\/\/127\.0\.0\.1:\d+\/clock\/)[\w.-]+/gu, '$1[redacted]').replace(/([?&]sig=)[^&\s"'<>]*/gu, '$1[Redacted]').trim();
+		const message = redactPlaybackDiagnostic(this.pending, this.truncated).trim();
 		if (message) {
 			this.emit(this.truncated ? `${message} [truncated]` : message);
 		}

@@ -5,6 +5,8 @@ import type { Repository } from '../repository/index.js';
 import { registerMediaStreamRoutes } from '../routes/media-stream.js';
 import { responseSerializerCompiler } from '../routes/contracts.js';
 import { publicError } from '../routes/public-errors.js';
+import { registerExternalMediaWorkerRoutes } from '../routes/external-media.js';
+import type { ExternalMediaService } from '../media/external-media-service.js';
 
 /**
  * Own the private loopback listener used exclusively by playback workers.
@@ -13,7 +15,7 @@ import { publicError } from '../routes/public-errors.js';
 export class MediaStreamServer {
 	private readonly app: FastifyInstance;
 
-	constructor(repository: Repository, secret: string) {
+	constructor(repository: Repository, secret: string, externalMedia?: ExternalMediaService) {
 		this.app = Fastify({ logger: false });
 		this.app.setValidatorCompiler(validatorCompiler);
 		this.app.setSerializerCompiler(responseSerializerCompiler);
@@ -24,6 +26,9 @@ export class MediaStreamServer {
 		});
 		this.app.register(async (app) => {
 			registerMediaStreamRoutes(app, { repository, secret });
+			if (externalMedia) {
+				registerExternalMediaWorkerRoutes(app, externalMedia);
+			}
 		});
 	}
 

@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 import { defineStore } from 'pinia';
-import type { SchedulingOverview } from '@moirai/shared';
+import type { ChannelSchedule, SchedulingOverview } from '@moirai/shared';
 import { api } from '../api';
 import { errorMessage } from '../error-message';
 
@@ -14,6 +14,23 @@ export const useSchedulingStore = defineStore('scheduling', () => {
 	const configuration = ref<SchedulingOverview | null>(null);
 	const configurationError = ref('');
 	let configurationSequence = 0;
+
+	/** Publish a confirmed assignment and prevent older overview reads from replacing it. */
+	function acceptSavedChannelSchedule(schedule: ChannelSchedule): void {
+		if (!overview.value) {
+			return;
+		}
+
+		loadSequence += 1;
+		const schedules = overview.value.channelSchedules;
+		const index = schedules.findIndex(existing => existing.channelId === schedule.channelId);
+		if (index === -1) {
+			schedules.push(schedule);
+		}
+		else {
+			schedules[index] = schedule;
+		}
+	}
 
 	/** Load the scheduling overview while ignoring superseded responses. */
 	async function load(): Promise<void> {
@@ -62,5 +79,5 @@ export const useSchedulingStore = defineStore('scheduling', () => {
 		}
 	}
 
-	return { overview, loading, loaded, error, load, configuration, configurationError, loadConfiguration };
+	return { overview, loading, loaded, error, load, acceptSavedChannelSchedule, configuration, configurationError, loadConfiguration };
 });
