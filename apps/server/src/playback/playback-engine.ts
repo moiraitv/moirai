@@ -14,11 +14,13 @@ import {
 import {
 	CHANNEL_STARTUP_SEGMENTS,
 	COPY_VIDEO_FALLBACK_FORMAT,
+	PLAYBACK_RECLAIM_GRACE_SECONDS,
 	type Channel,
 	type ChannelSessionStatus,
 	type PlaybackSessionAcceleration,
 	type PlaybackEngineStatus,
 	type PlaybackSettings,
+	type PlaybackSettingsUpdate,
 } from '@moirai/shared';
 import type {
 	HardwareAccelerationPrediction,
@@ -47,6 +49,8 @@ import { MediaServerPlaybackReporter } from './media-server-reporting.js';
 const SESSION_FILE = /^(?:live(?:_sub)?\.m3u8|live\d{6}\.(?:ts|vtt))$/;
 /** Maximum additional time allowed for a live input probe and the initial HLS buffer. */
 const MAX_EXTERNAL_LIVE_READY_GRACE_MS = 10_000;
+/** Inactivity required to reuse a slot before the worker's normal idle shutdown. */
+const RECLAIM_GRACE_MS = PLAYBACK_RECLAIM_GRACE_SECONDS * 1_000;
 
 /** Signal that the configured playback engine cannot start channels. */
 export class PlaybackUnavailableError extends Error {
@@ -81,6 +85,8 @@ interface ActiveSession {
 	acceleration: PlaybackSessionAcceleration;
 	completedPlayout?: number;
 	configDigest: string;
+	idleTimeoutSeconds: number;
+	lastActivityMs: number;
 	startedAt: string;
 	state: 'starting' | 'ready' | 'stale' | 'stopping';
 	staleOnReady?: boolean;
@@ -115,7 +121,7 @@ export class PlaybackEngine {
 	private readonly sessions = new Map<string, ActiveSession>();
 	private readonly playlistContinuity = new Map<string, SessionPlaylistContinuity>();
 	private readonly starts = new Map<string, Promise<void>>();
-	private readonly reservations = new Set<string>();
+	private readonly reservations = new Map<string, ActiveSession | undefined>();
 	private readonly failures = new Map<string, FailedSession>();
 	private engineVersion: string | null = null;
 	private engineError: string | null = 'Playback engine has not been checked';
@@ -312,7 +318,7 @@ export class PlaybackEngine {
 	}
 
 	/** Persist playback defaults and diagnostics without rewriting committed schedules. */
-	async updateSettings(settings: PlaybackSettings): Promise<PlaybackSettings> {
+	async updateSettings(settings: PlaybackSettingsUpdate): Promise<PlaybackSettings> {
 		const saved = await this.repository.setPlaybackSettings(settings);
 		this.viewingPreferences?.setEnabled(saved.viewingPreferencesEnabled);
 		this.events.publish({
@@ -338,14 +344,11 @@ export class PlaybackEngine {
 
 		const current = this.sessions.get(channel.id);
 		if (current) {
-			if (client) {
-				this.observeClient(current, client);
-			}
 			if (current.state === 'stopping') {
 				throw new PlaybackUnavailableError('Channel stream is restarting');
 			}
 
-			await current.ready;
+			await this.reuseSession(current, client);
 			return;
 		}
 
@@ -354,7 +357,7 @@ export class PlaybackEngine {
 			await pending;
 			const started = this.sessions.get(channel.id);
 			if (client && started) {
-				this.observeClient(started, client);
+				await this.reuseSession(started, client);
 			}
 			return;
 		}
@@ -391,6 +394,57 @@ export class PlaybackEngine {
 		}
 	}
 
+	/** Renew demand before yielding so a concurrent tune sees this worker as active. */
+	private async reuseSession(session: ActiveSession, client?: PlaybackClientObservation): Promise<void> {
+		if (client && session.state !== 'stopping') {
+			session.lastActivityMs = performance.now();
+			this.observeClient(session, client);
+		}
+		await session.ready;
+		if (this.sessions.get(session.channel.id) !== session || session.state === 'stopping') {
+			throw new PlaybackUnavailableError('Channel stream is restarting');
+		}
+		if (client) {
+			await this.touchHeartbeat(session.channel.id);
+		}
+	}
+
+	/** Reserve capacity atomically, sharing a slot with a retiring worker until it exits. */
+	private reserveSlot(channelId: string, limit: number, liveTune: boolean): ActiveSession | undefined {
+		let occupied = this.sessions.size;
+		for (const retiring of this.reservations.values()) {
+			if (!retiring || this.sessions.get(retiring.channel.id) !== retiring) {
+				occupied += 1;
+			}
+		}
+
+		let victim: ActiveSession | undefined;
+		if (occupied >= limit) {
+			if (liveTune && occupied === limit) {
+				victim = this.longestIdleSession();
+			}
+			if (!victim) {
+				throw new PlaybackCapacityError();
+			}
+		}
+		this.reservations.set(channelId, victim);
+		return victim;
+	}
+
+	/** Find the oldest request-free worker eligible to yield capacity to a live tune. */
+	private longestIdleSession(): ActiveSession | undefined {
+		const cutoff = performance.now() - RECLAIM_GRACE_MS;
+		let victim: ActiveSession | undefined;
+		for (const [id, session] of this.sessions) {
+			if ((session.state === 'ready' || session.state === 'stale') && session.lastActivityMs <= cutoff
+				&& (!victim || session.lastActivityMs < victim.lastActivityMs) && !this.starts.has(id)
+				&& !this.scheduleResets.has(id) && !this.playoutRestarts.has(id)) {
+				victim = session;
+			}
+		}
+		return victim;
+	}
+
 	/** Reserve capacity and launch one worker after its playout is current. */
 	private async startSession(channel: Channel, client?: PlaybackClientObservation, recentClients?: PlaybackClientTracker): Promise<void> {
 		if (this.engineError) {
@@ -398,18 +452,25 @@ export class PlaybackEngine {
 		}
 
 		const settings = await this.repository.getPlaybackSettings();
-		if (this.sessions.size + this.reservations.size >= settings.maxActiveSessions) {
-			throw new PlaybackCapacityError();
+		if (!this.running) {
+			throw new PlaybackUnavailableError('Playback engine is stopping');
 		}
 
-		this.reservations.add(channel.id);
+		const victim = this.reserveSlot(channel.id, settings.maxActiveSessions, client !== undefined);
 		try {
+			if (victim) {
+				const idleMs = Math.round(performance.now() - victim.lastActivityMs);
+				if (!await this.stopAndWaitForExit(victim)) {
+					throw new PlaybackCapacityError();
+				}
+				this.logger.info({ channelId: victim.channel.id, tuningChannelId: channel.id, idleMs }, 'Reclaimed idle playback slot');
+			}
 			await this.playout.syncChannel(channel.id, true);
 			if (!this.running) {
 				throw new PlaybackUnavailableError('Playback engine is stopping');
 			}
 
-			await this.launchSession(channel, client, recentClients);
+			await this.launchSession(channel, settings.idleTimeoutSeconds, client, recentClients);
 		}
 		finally {
 			this.reservations.delete(channel.id);
@@ -417,14 +478,14 @@ export class PlaybackEngine {
 	}
 
 	/** Spawn one configured worker and wait for its readiness marker. */
-	private async launchSession(channel: Channel, client?: PlaybackClientObservation, recentClients?: PlaybackClientTracker): Promise<void> {
+	private async launchSession(channel: Channel, idleTimeoutSeconds: number, client?: PlaybackClientObservation, recentClients?: PlaybackClientTracker): Promise<void> {
 		const playoutFolder = this.playout.channelFolder(channel.id);
 		const effectiveChannel = await this.effectiveChannel(channel, true);
 		const session = await this.playout.withChannelConfiguration(channel.id, async () => {
 			effectiveChannel.subtitleMode = this.playout.subtitleMode(channel);
 			const externalMedia = Boolean(this.externalRecovery && this.playout.hasExternalMedia(channel.id));
 			const showFallbackError = this.showFallbackError && (supportsDiagnosticLaunchers || !externalMedia);
-			let config = `${JSON.stringify(toEtvChannelConfig(effectiveChannel, playoutFolder, showFallbackError))}\n`;
+			let config = `${JSON.stringify(toEtvChannelConfig(effectiveChannel, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
 			const configDigest = this.configDigest(channel, config);
 			const outputFolder = this.outputFolder(channel.id);
 			await rm(outputFolder, { recursive: true, force: true });
@@ -432,7 +493,7 @@ export class PlaybackEngine {
 			const env = { ...process.env };
 			if (supportsDiagnosticLaunchers && (showFallbackError || env.FFREPORT !== undefined)) {
 				const diagnostics = await createDiagnosticLaunchers(effectiveChannel, playoutFolder, outputFolder, showFallbackError);
-				config = `${JSON.stringify(toEtvChannelConfig({ ...effectiveChannel, ...diagnostics }, playoutFolder, showFallbackError))}\n`;
+				config = `${JSON.stringify(toEtvChannelConfig({ ...effectiveChannel, ...diagnostics }, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
 			}
 			else if (externalMedia) {
 				delete env.FFREPORT;
@@ -462,6 +523,8 @@ export class PlaybackEngine {
 				clients: recentClients ?? new PlaybackClientTracker(),
 				acceleration: 'pending',
 				configDigest,
+				idleTimeoutSeconds,
+				lastActivityMs: performance.now(),
 				startedAt: currentTimestamp(),
 				state: 'starting',
 				ready,
@@ -473,6 +536,7 @@ export class PlaybackEngine {
 				this.observeClient(session, client);
 			}
 			this.sessions.set(channel.id, session);
+			this.reservations.delete(channel.id);
 			this.failures.delete(channel.id);
 			this.logChildOutput(session);
 			this.observeExit(session);
@@ -528,7 +592,12 @@ export class PlaybackEngine {
 		}
 
 		const effectiveChannel = await this.effectiveChannel(channel);
-		const document = toEtvChannelConfig(effectiveChannel, this.playout.channelFolder(channel.id), this.showFallbackError && session.sourceDiagnosticsEnabled);
+		const document = toEtvChannelConfig(
+			effectiveChannel,
+			this.playout.channelFolder(channel.id),
+			this.showFallbackError && session.sourceDiagnosticsEnabled,
+			session.idleTimeoutSeconds,
+		);
 		const config = `${JSON.stringify(document)}\n`;
 		if (this.sessions.get(channelId) !== session || session.state === 'stopping') {
 			return;
@@ -694,11 +763,16 @@ export class PlaybackEngine {
 		if (!session || session.state === 'stopping') {
 			throw new Error('Session file not found');
 		}
+		session.lastActivityMs = performance.now();
 		if (client) {
 			this.observeClient(session, client);
 		}
 
 		await session.ready;
+		const current = this.sessions.get(channelId);
+		if (current?.state === 'stopping' || current !== session) {
+			throw new Error('Session file not found');
+		}
 		await this.touchHeartbeat(channelId);
 		const file = path.join(this.outputFolder(channelId), filename);
 		const details = await lstat(file);
@@ -761,32 +835,44 @@ export class PlaybackEngine {
 		session.state = 'stopping';
 		session.recoverAfterStartupTimeout = reason === 'startup-timeout';
 		session.rejectReady(new PlaybackUnavailableError('Channel stream stopped before becoming ready'));
+		const exited = this.waitForExit(session);
 		this.signal(session, 'SIGTERM');
-		await Promise.race([
-			new Promise<void>((resolve) => session.child.once('exit', () => resolve())),
-			new Promise<void>((resolve) => setTimeout(resolve, this.stopGraceMs)),
-		]);
-		if (this.sessions.get(channelId) === session) {
+		if (!await exited && this.sessions.get(channelId) === session) {
 			this.signal(session, 'SIGKILL');
 		}
 	}
 
 	/** Require confirmed worker exit before replacing its schedule, with a bounded kill wait. */
 	private async stopBeforePlayoutReplacement(channelId: string, timeoutMessage = 'Channel worker has not exited; schedule was not regenerated'): Promise<void> {
-		await this.stop(channelId);
 		const session = this.sessions.get(channelId);
 		if (!session) {
+			await this.stop(channelId);
 			return;
 		}
+		if (!await this.stopAndWaitForExit(session)) {
+			throw new PlaybackUnavailableError(timeoutMessage);
+		}
+	}
 
-		await new Promise<void>((resolve, reject) => {
+	/** Stop the selected worker and wait for that generation to release its slot. */
+	private async stopAndWaitForExit(session: ActiveSession): Promise<boolean> {
+		await this.stop(session.channel.id);
+		return this.waitForExit(session);
+	}
+
+	/** Wait one shutdown interval for the exact child to exit. */
+	private async waitForExit(session: ActiveSession): Promise<boolean> {
+		if (this.sessions.get(session.channel.id) !== session) {
+			return true;
+		}
+		return new Promise<boolean>((resolve) => {
 			const exited = () => {
 				clearTimeout(timeout);
-				resolve();
+				resolve(true);
 			};
 			const timeout = setTimeout(() => {
 				session.child.removeListener('exit', exited);
-				reject(new PlaybackUnavailableError(timeoutMessage));
+				resolve(false);
 			}, this.stopGraceMs);
 			session.child.once('exit', exited);
 		});
@@ -832,6 +918,7 @@ export class PlaybackEngine {
 						this.logger.info({ channelId: session.channel.id, elapsedMs, grace }, 'External live playback used startup grace');
 					}
 					session.state = session.staleOnReady ? 'stale' : 'ready';
+					session.lastActivityMs = performance.now();
 					session.resolveReady();
 					this.mediaServerReporting.wake();
 					this.events.publish({
@@ -893,8 +980,13 @@ export class PlaybackEngine {
 			this.sessions.delete(session.channel.id);
 			this.rtspHints?.kick();
 			this.mediaServerReporting.wake();
-			const expected = session.state === 'stopping' || (code === 0 && session.state !== 'starting');
-			if (!expected || session.recoverAfterStartupTimeout) {
+			// Next reports idle expiry as a successful exit. Cancel retries before they can revive it.
+			const expiredIdle = code === 0 && (session.state === 'ready' || session.state === 'stale');
+			const expected = session.state === 'stopping' || expiredIdle;
+			if (expiredIdle) {
+				this.externalRecovery?.cancel(session.channel.id);
+			}
+			else if (!expected || session.recoverAfterStartupTimeout) {
 				this.watchExternalRecovery(session);
 			}
 			if (!expected) {

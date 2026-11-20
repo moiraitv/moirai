@@ -8,6 +8,7 @@ test('captures backup settings', { tag: '@docs-screenshot' }, async ({ page, doc
 	await page.goto(documentationServer.url);
 	const csrf = await authenticateAdministrator(page);
 	await page.goto('/settings');
+	await expect(page.getByRole('slider', { name: 'Channel idle timeout' })).toBeVisible();
 	await capture(page, 'settings.png');
 	await page.getByRole('tab', { name: /^Backups/ }).click();
 	const panel = page.getByRole('tabpanel', { name: /^Backups/ });

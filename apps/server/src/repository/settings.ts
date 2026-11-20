@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import type { PlaybackSettings } from '@moirai/shared';
+import type { PlaybackSettings, PlaybackSettingsUpdate } from '@moirai/shared';
 import { backupSettingsSchema, type BackupSettings, playbackSettingsSchema } from '@moirai/shared';
 import type { MoiraiDatabase } from '../db/index.js';
 import { settings } from '../db/schema.js';
@@ -31,17 +31,18 @@ export class SettingsRepository {
 		return value;
 	}
 
-	/** Persist validated playback settings. */
-	async setPlaybackSettings(value: PlaybackSettings): Promise<PlaybackSettings> {
+	/** Persist playback settings, preserving the timeout when an older client omits it. */
+	async setPlaybackSettings(value: PlaybackSettingsUpdate): Promise<PlaybackSettings> {
 		const updatedAt = currentTimestamp();
 
-		await this.db
-			.insert(settings)
-			.values({ key: 'playback', value, updatedAt })
-			.onConflictDoUpdate({
-				target: settings.key,
-				set: { value, updatedAt },
-			});
-		return value;
+		return this.db.transaction(tx => {
+			const idleTimeoutSeconds = value.idleTimeoutSeconds ?? playbackSettingsSchema.parse(
+				tx.select().from(settings).where(eq(settings.key, 'playback')).get()?.value ?? {},
+			).idleTimeoutSeconds;
+			const saved = { ...value, idleTimeoutSeconds };
+			tx.insert(settings).values({ key: 'playback', value: saved, updatedAt })
+				.onConflictDoUpdate({ target: settings.key, set: { value: saved, updatedAt } }).run();
+			return saved;
+		}, { behavior: 'immediate' });
 	}
 }

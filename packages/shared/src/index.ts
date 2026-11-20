@@ -580,16 +580,34 @@ export function effectiveChannelTvgId(channel: Pick<Channel, 'id' | 'number'>): 
 /** Minimum percentage supplied before roll budget-shortfall warnings are suppressed. */
 export const DEFAULT_FILLER_SHORTFALL_WARNING_THRESHOLD_PERCENT = 80;
 
+/** Allowed channel idle timeouts in seconds, including the default for existing installations. */
+export const PLAYBACK_IDLE_TIMEOUT = { min: 15, max: 300, step: 15, default: 90 } as const;
+
+/** Minimum request-free time before a new tune may reclaim a channel worker. */
+export const PLAYBACK_RECLAIM_GRACE_SECONDS = 20;
+
+/** Validate an idle timeout selected through the playback settings. */
+const playbackIdleTimeoutSchema = z.number().int().min(PLAYBACK_IDLE_TIMEOUT.min)
+	.max(PLAYBACK_IDLE_TIMEOUT.max).multipleOf(PLAYBACK_IDLE_TIMEOUT.step);
+
 /** Validate settings that can be changed without restarting the playback engine. */
 export const playbackSettingsSchema = z.object({
 	audioPreferences: audioPreferencesSchema.default({}),
 	maxActiveSessions: z.number().int().min(1).max(32).default(4),
+	idleTimeoutSeconds: playbackIdleTimeoutSchema.default(PLAYBACK_IDLE_TIMEOUT.default),
 	viewingPreferencesEnabled: z.boolean().default(true),
 	fillerShortfallWarningThresholdPercent: z.number().int().min(0).max(100)
 		.default(DEFAULT_FILLER_SHORTFALL_WARNING_THRESHOLD_PERCENT),
 });
 /** Shared wire contract for playback settings. */
 export type PlaybackSettings = z.infer<typeof playbackSettingsSchema>;
+
+/** Accept older clients that omit the idle timeout when updating playback settings. */
+export const playbackSettingsUpdateSchema = playbackSettingsSchema.extend({
+	idleTimeoutSeconds: playbackIdleTimeoutSchema.optional(),
+});
+/** Playback settings update with an optional idle timeout for older clients. */
+export type PlaybackSettingsUpdate = z.infer<typeof playbackSettingsUpdateSchema>;
 
 /** Origin of the managed media currently protecting uncovered playback time. */
 export const fallbackFillerSourceSchema = z.enum(['channel', 'global', 'bundled']);

@@ -7,7 +7,7 @@ import type {
 	ViewingPreferenceSummary,
 	FallbackFillerStatus,
 } from '@moirai/shared';
-import { DEFAULT_FILLER_SHORTFALL_WARNING_THRESHOLD_PERCENT, playbackSettingsSchema } from '@moirai/shared';
+import { PLAYBACK_IDLE_TIMEOUT, PLAYBACK_RECLAIM_GRACE_SECONDS, playbackSettingsSchema } from '@moirai/shared';
 import { useFieldValidation, numericInputAttributes } from '../field-validation';
 import { api } from '../api';
 import { errorMessage } from '../error-message';
@@ -24,12 +24,7 @@ import PageHelpButton from './PageHelpButton.vue';
 import ViewingPreferenceScoresModal from './ViewingPreferenceScoresModal.vue';
 import { liveEvents } from '../live-events';
 
-const settings = reactive<PlaybackSettings>({
-	audioPreferences: {},
-	maxActiveSessions: 4,
-	viewingPreferencesEnabled: true,
-	fillerShortfallWarningThresholdPercent: DEFAULT_FILLER_SHORTFALL_WARNING_THRESHOLD_PERCENT,
-});
+const settings = reactive<PlaybackSettings>(playbackSettingsSchema.parse({}));
 const savedSettings = ref<PlaybackSettings | null>(null);
 const audioResetRevision = ref(0);
 const status = ref<PlaybackEngineStatus | null>(null);
@@ -61,8 +56,10 @@ const audioSettingsDirty = computed(() => savedSettings.value !== null
 		|| settings.audioPreferences.title !== savedSettings.value.audioPreferences.title));
 const audioSettingsValid = computed(() => playbackSettingsSchema.shape.audioPreferences.safeParse(settings.audioPreferences).success);
 const playbackSettingsDirty = computed(() => savedSettings.value !== null
-	&& settings.maxActiveSessions !== savedSettings.value.maxActiveSessions);
-const playbackSettingsValid = computed(() => playbackSettingsSchema.shape.maxActiveSessions.safeParse(settings.maxActiveSessions).success);
+	&& (settings.maxActiveSessions !== savedSettings.value.maxActiveSessions
+		|| settings.idleTimeoutSeconds !== savedSettings.value.idleTimeoutSeconds));
+const playbackSettingsValid = computed(() => playbackSettingsSchema.shape.maxActiveSessions.safeParse(settings.maxActiveSessions).success
+	&& playbackSettingsSchema.shape.idleTimeoutSeconds.safeParse(settings.idleTimeoutSeconds).success);
 const viewingPreferenceSettingsDirty = computed(() => savedSettings.value !== null
 	&& settings.viewingPreferencesEnabled !== savedSettings.value.viewingPreferencesEnabled);
 const fillerSettingsDirty = computed(() => savedSettings.value !== null
@@ -262,6 +259,9 @@ async function save(): Promise<void> {
 		if (settings.maxActiveSessions === submitted.maxActiveSessions) {
 			settings.maxActiveSessions = authoritative.maxActiveSessions;
 		}
+		if (settings.idleTimeoutSeconds === submitted.idleTimeoutSeconds) {
+			settings.idleTimeoutSeconds = authoritative.idleTimeoutSeconds;
+		}
 		if (settings.viewingPreferencesEnabled === submitted.viewingPreferencesEnabled) {
 			settings.viewingPreferencesEnabled = authoritative.viewingPreferencesEnabled;
 		}
@@ -345,7 +345,13 @@ const fallbackSummary = computed(() => fallbackLoading.value ? 'Loading…'
 					<span>Maximum active channel sessions</span>
 					<input v-model.number="settings.maxActiveSessions" type="number" v-bind="{ ...capacityAttributes, ...capacityValidation.attributes('maxActiveSessions') }" />
 					<small v-if="capacityValidation.error('maxActiveSessions')" :id="capacityValidation.errorId('maxActiveSessions')" class="field-error">{{ capacityValidation.error('maxActiveSessions') }}</small>
-					<small>Additional tune requests receive a retryable capacity response. Default: 4.</small>
+					<small>At the limit, a new tune can reclaim a channel after {{ PLAYBACK_RECLAIM_GRACE_SECONDS }} seconds without a request.</small>
+				</label>
+				<label v-if="savedSettings">
+					<span>Channel idle timeout · {{ settings.idleTimeoutSeconds }} seconds</span>
+					<input v-model.number="settings.idleTimeoutSeconds" type="range" aria-label="Channel idle timeout" :aria-valuetext="`${settings.idleTimeoutSeconds} seconds`" :min="PLAYBACK_IDLE_TIMEOUT.min" :max="PLAYBACK_IDLE_TIMEOUT.max" :step="PLAYBACK_IDLE_TIMEOUT.step" :disabled="saving" v-bind="capacityValidation.attributes('idleTimeoutSeconds')" />
+					<small v-if="capacityValidation.error('idleTimeoutSeconds')" :id="capacityValidation.errorId('idleTimeoutSeconds')" class="field-error">{{ capacityValidation.error('idleTimeoutSeconds') }}</small>
+					<small>How long channels stay running after the last request. Applies the next time a channel starts.</small>
 				</label>
 			</section>
 			<section class="panel settings-section form-grid">

@@ -90,7 +90,7 @@ export class ExternalMediaRecovery {
 		channel.attempts.forEach(attempt => attempt.waitingForViewer?.abort());
 	}
 
-	/** Cancel retries associated with one worker after an explicit stop. */
+	/** Cancel retries associated with one worker after a stop or idle expiry. */
 	cancel(channelId: string): void {
 		for (const attempt of this.pending.get(channelId)?.attempts ?? []) {
 			attempt.controller.abort();

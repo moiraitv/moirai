@@ -5,6 +5,7 @@ import {
 	SECONDS_PER_SCHEDULING_DAY,
 	XMLTV_EPG_DAYS,
 	TOP_BILLED_ACTOR_COUNT,
+	playbackSettingsSchema,
 	type ChannelSchedule,
 	type ScheduleTemplate,
 	type SchedulingCatalog,
@@ -115,12 +116,7 @@ function fixture() {
 		listChannelSchedules: vi.fn(async () => [schedule]),
 		listScheduleTemplates: vi.fn(async () => [template]),
 		listPrograms: vi.fn(async () => programs),
-		getPlaybackSettings: vi.fn(async () => ({
-			audioPreferences: {},
-			maxActiveSessions: 4,
-			viewingPreferencesEnabled: true,
-			fillerShortfallWarningThresholdPercent: 80,
-		})),
+		getPlaybackSettings: vi.fn(async () => playbackSettingsSchema.parse({})),
 		viewingPreferenceScores: vi.fn(() => ({ itemScores: {}, showScores: {} })),
 		getSchedulingCatalog: vi.fn(async () => catalog),
 		withSchedulingCursorAliases: vi.fn<Repository['withSchedulingCursorAliases']>(async catalog => catalog),
@@ -1228,7 +1224,7 @@ it('loads warning tolerance once per pass, forwards it to generation, and retain
 		const original = structuredClone(test.materialization());
 		const spans = structuredClone(test.segments());
 		const commits = vi.mocked(test.repository.commitMaterializedTimeline).mock.calls.length;
-		vi.mocked(test.repository.getPlaybackSettings).mockResolvedValue({ audioPreferences: {}, maxActiveSessions: 4, viewingPreferencesEnabled: true, fillerShortfallWarningThresholdPercent: 0 });
+		vi.mocked(test.repository.getPlaybackSettings).mockResolvedValue(playbackSettingsSchema.parse({ fillerShortfallWarningThresholdPercent: 0 }));
 		await materializer.runNow(true);
 		expect(test.repository.getPlaybackSettings).toHaveBeenCalledTimes(2);
 		expect(generate).toHaveBeenCalledTimes(1);

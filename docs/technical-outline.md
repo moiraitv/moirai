@@ -1314,7 +1314,8 @@ boundary. RTSP callbacks rebase clock and overlay timing to the join position wi
 original airing. RTSP health checks
 negotiate the transport like the playback worker. Recovery can continue after a readiness timeout,
 retains recent viewer timestamps, and uses generation-scoped segment URLs when restarting output.
-Requests for the stable video or subtitle playlist keep recovery active while the worker is down.
+Requests for the stable video or subtitle playlist keep recovery active after a worker failure.
+Normal idle expiry cancels pending recovery, even if the last viewer is still in the activity window.
 Recovery retries if capacity or playout preparation temporarily prevents worker startup. The shared
 two-probe limit covers the source lookup, RTSP peer selection, and FFprobe process.
 RTSP metadata hints persist for 24 hours in a private cache excluded from backups. A queued probe
@@ -1980,9 +1981,9 @@ v0.2.5 or earlier, stop workers and regenerate channel configuration with the re
 before tuning because those engines reject `0.1.5`. Rollback to v0.2.3 also requires regenerating
 playout because that engine rejects `0.0.8`.
 
-The adapter leaves session and cache settings unset to use upstream defaults. Readiness is signaled
-after three segments, and the idle timeout remains 90 seconds. Still-image graphics are rendered once
-at their overlay size, opacity, and pixel format, then reused across items and channels. The cache
+The adapter supplies the configured readiness segment count and idle timeout for live workers.
+Readiness defaults to three segments, and cache settings use upstream defaults. Still-image graphics
+are rendered once at their overlay size, opacity, and pixel format, then reused across items and channels. The cache
 uses `ersatztv-next` in the system temporary directory and removes files unused for 30 days; failed
 renders fall back to the original image. JPEG watermarks preserve the main video's color range.
 
@@ -2136,15 +2137,21 @@ An active worker retains its startup normalization and channel settings. Relevan
 session stale; the Status page provides an explicit restart so the operator chooses when to
 interrupt viewers.
 
-The default limit is four concurrent channel workers. Workers update private heartbeats as clients
-request playlists and segments, and the pinned engine exits inactive sessions. Child output is
-bounded, filenames and paths are validated, and shutdown terminates process groups within the
-configured grace period.
+The default limit is four concurrent channel workers. Playlist and segment requests refresh the
+worker heartbeat. The worker exits after the idle timeout captured at launch, which defaults to
+90 seconds and can be set from 15 to 300 seconds in 15-second steps. Older settings and backups
+use the default, and an update that omits the timeout preserves its saved value.
+
+At capacity, a new HLS tune can reclaim the longest-idle ready or stale worker after 20 seconds
+without a request. Admission reserves the slot for the new tune and waits for the selected worker
+to exit before starting another. Pending starts count toward the limit. If no worker is eligible or
+shutdown times out, the tune returns the existing retryable capacity response. Child output is
+bounded, filenames and paths are validated, and shutdown signals the worker process group.
 
 Active-session status records the concrete encoder observed in each worker's optimized FFmpeg
 pipeline. It also retains at most 16 recently active client identities per shared channel worker,
 using the direct address and bounded User-Agent visible to Moirai. Client observations expire after
-the worker's 90-second heartbeat window and are never persisted. For active workers, one additional
+a fixed 90-second observation window and are never persisted. For active workers, one additional
 batched timeline query identifies the committed item occupying the current wall-clock position and
 uses its captured artwork reference. Now-playing titles include series and episode coordinates for
 shows and artist credits for music videos. New media snapshots retain artist credits; older music

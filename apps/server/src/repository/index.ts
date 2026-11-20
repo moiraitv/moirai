@@ -34,6 +34,7 @@ import type {
 	MediaSelectionItem,
 	MediaSourcePickerResult,
 	PlaybackSettings,
+	PlaybackSettingsUpdate,
 	ProgramCreate,
 	ProgramUpdate,
 	QuickChannelSetupCreate,
@@ -655,7 +656,7 @@ export class Repository extends LibraryRepository {
 	}
 
 	/** Persist validated playback settings. */
-	async setPlaybackSettings(value: PlaybackSettings): Promise<PlaybackSettings> {
+	async setPlaybackSettings(value: PlaybackSettingsUpdate): Promise<PlaybackSettings> {
 		return this.settings.setPlaybackSettings(value);
 	}
 

@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { FastifyBaseLogger } from 'fastify';
+import { PLAYBACK_IDLE_TIMEOUT, channelCreateSchema, playbackSettingsSchema } from '@moirai/shared';
 import { PlaybackEngine } from '@server/playback/playback-engine.js';
 import { PlaybackClientTracker } from '@server/playback/session-observability.js';
 import type { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
@@ -137,6 +138,77 @@ it('retains a live fallback without probing until a viewer arrives during the ai
 	}
 });
 
+it('cancels an in-flight recovery when its worker expires and waits for a new tune', async () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(anchor);
+	const idleTimeoutSeconds = PLAYBACK_IDLE_TIMEOUT.min;
+	const settings = playbackSettingsSchema.parse({ maxActiveSessions: 1, idleTimeoutSeconds });
+	const record = airing(nextId, anchor, anchor + 60_000);
+	const clients = new PlaybackClientTracker();
+	clients.observe(viewer);
+	let finishProbe: (online: boolean) => void = () => {};
+	const probe = new Promise<boolean>(resolve => {
+		finishProbe = resolve;
+	});
+	const healthy = vi.fn<ExternalMediaService['healthy']>().mockReturnValue(probe);
+	const engine = new PlaybackEngine(
+		{
+			listCurrentPlaybackSegments: async () => [record],
+			getMaterializedTimelineSegment: async () => record,
+			getPlaybackSettings: async () => settings,
+		} as unknown as Repository,
+		{ syncChannel: async () => '/playout' } as unknown as PlayoutSynchronizer,
+		{ publish: vi.fn() },
+		{} as FastifyBaseLogger,
+		{} as HardwareAccelerationResolver,
+		'/engine',
+		'/streams',
+		'http://localhost',
+		1000,
+		1000,
+		undefined,
+		false,
+		{ healthy } as unknown as ExternalMediaService,
+	);
+	const child = new EventEmitter();
+	const channelRecord = { ...channelCreateSchema.parse({ name: 'Camera', number: '1' }), id: channel, createdAt: '', updatedAt: '' };
+	const session = { child, clients, channel: channelRecord, idleTimeoutSeconds, state: 'ready', rejectReady: vi.fn() };
+	const runtime = engine as unknown as {
+		running: boolean; engineError: string | null; sessions: Map<string, typeof session>; observeExit(session: unknown): void;
+		externalRecovery: ExternalMediaRecovery; watchExternalRecovery(session: unknown, segmentId: string): void;
+		launchSession(channel: unknown, timeout: number, client: unknown, clients?: PlaybackClientTracker): Promise<void>;
+	};
+	const launch = vi.spyOn(runtime, 'launchSession').mockResolvedValue();
+	const restart = vi.spyOn(engine, 'restart').mockResolvedValue();
+	try {
+		runtime.running = true;
+		runtime.engineError = null;
+		runtime.sessions.set(channel, session);
+		runtime.observeExit(session);
+		runtime.watchExternalRecovery(session, nextId);
+		await vi.advanceTimersByTimeAsync(idleTimeoutSeconds * 1000);
+		expect(healthy).toHaveBeenCalledOnce();
+		const signal = healthy.mock.calls[0]![2];
+
+		child.emit('exit', 0, null);
+		await expect(engine.openSessionFile(channel, 'live.m3u8', viewer)).rejects.toThrow();
+		finishProbe(true);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(clients.active()).toHaveLength(1);
+		expect(signal.aborted).toBe(true);
+		expect(restart).not.toHaveBeenCalled();
+		expect(launch).not.toHaveBeenCalled();
+
+		await engine.ensureSession(channelRecord, viewer);
+		expect(launch).toHaveBeenCalledExactlyOnceWith(channelRecord, idleTimeoutSeconds, viewer, undefined);
+	}
+	finally {
+		runtime.externalRecovery.close();
+		finishProbe(false);
+		vi.useRealTimers();
+	}
+});
+
 it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failures after a viewer resumes polling %s', async filename => {
 	vi.useFakeTimers();
 	vi.setSystemTime(anchor);
@@ -145,7 +217,8 @@ it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failur
 	clients.observe(viewer);
 	let online = false;
 	const healthy = vi.fn(async () => online);
-	const capacity = vi.fn(async () => ({ maxActiveSessions: 1 }));
+	const settings = playbackSettingsSchema.parse({ maxActiveSessions: 1 });
+	const capacity = vi.fn(async () => settings);
 	const preparation = vi.fn().mockRejectedValueOnce(new Error('Preparing playout')).mockResolvedValue(undefined);
 	const engine = new PlaybackEngine(
 		{ listCurrentPlaybackSegments: async () => [record], getChannel: async () => ({ id: channel }), getPlaybackSettings: capacity } as unknown as Repository,
@@ -166,7 +239,7 @@ it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failur
 	const session = { child, clients, channel: { id: channel }, state: 'ready', rejectReady: vi.fn() };
 	const runtime = engine as unknown as {
 		running: boolean; engineError: string | null; sessions: Map<string, typeof session>; observeExit(session: unknown): void;
-		externalRecovery: ExternalMediaRecovery; launchSession(channel: unknown, client: unknown, clients: PlaybackClientTracker): Promise<void>;
+		externalRecovery: ExternalMediaRecovery; launchSession(channel: unknown, timeout: number, client: unknown, clients: PlaybackClientTracker): Promise<void>;
 	};
 	const launch = vi.spyOn(runtime, 'launchSession').mockResolvedValue();
 	try {
@@ -196,7 +269,7 @@ it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failur
 		expect(preparation).toHaveBeenCalledOnce();
 		expect(launch).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(30_000);
-		expect(launch).toHaveBeenCalledExactlyOnceWith({ id: channel }, undefined, clients);
+		expect(launch).toHaveBeenCalledExactlyOnceWith({ id: channel }, settings.idleTimeoutSeconds, undefined, clients);
 		expect(clients.active()).toHaveLength(1);
 	}
 	finally {

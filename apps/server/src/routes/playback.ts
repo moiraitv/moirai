@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
 	effectiveChannelTvgId,
-	playbackSettingsSchema,
+	playbackSettingsUpdateSchema,
 	type Channel,
 } from '@moirai/shared';
 import {
@@ -147,12 +147,12 @@ export function registerPlaybackRoutes(
 			operationId: 'updatePlaybackSettings',
 			tags: ['Playback'],
 			summary: 'Update playback settings',
-			body: playbackSettingsSchema,
+			body: playbackSettingsUpdateSchema,
 			response: { 200: responseContent('Updated playback settings', 'application/json', playbackSettingsResponseSchema) },
 			errors: [400, 500, 503],
 		}),
 	}, async (request) =>
-		playback.updateSettings(playbackSettingsSchema.parse(request.body)));
+		playback.updateSettings(playbackSettingsUpdateSchema.parse(request.body)));
 	app.get('/api/v1/viewing-preferences', {
 		schema: apiOperation({
 			operationId: 'listViewingPreferences',

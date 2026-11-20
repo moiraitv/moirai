@@ -470,20 +470,20 @@
       }
     },
     "settings.playback": {
-      "digest": "36c49a92425df89c47042379020ff0b3238211ca4526c389f4290d90f25824d3",
-      "reviewedAt": "2026-11-17T06:09:46.637Z",
+      "digest": "8ab7c21116dafe95d638f4ea0ff9209307c65b5996d16f7c53cd9f4301c9ac34",
+      "reviewedAt": "2026-11-20T23:22:25.907Z",
       "components": {
         "text": {
-          "digest": "5bffcc1cfea65983ba346d17ff5ffb2854c0df70314d19c68f91e2ed9a2675bb",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "digest": "cf5beba66c6a140ff0ef4440c2e777bf1f9e3ea7248e71dc4de75296d3f9e5fd",
+          "reviewedAt": "2026-11-20T23:22:25.907Z"
         },
         "screenshots": {
-          "digest": "b56bbf90300edbeabf8280ea8f4b5dacdb27a51d0bf3a79a940a2b9358048e3c",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "digest": "bd9ff1bf7cd038ed989a0bfc57e1e672e21712d9fd6b7a2a0bd293cc040d72d7",
+          "reviewedAt": "2026-11-20T23:22:25.907Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-20T23:22:25.907Z"
         }
       }
     },

@@ -78,17 +78,22 @@ export type EtvCompatibleChannel = Omit<Channel, 'video'> & {
 
 /**
  * Build versioned worker settings, preserving null-format copy intent without changing saved values.
- * Fallback diagnostics remain opt-in, and copied audio bypasses incompatible loudness normalization.
+ * Apply the supplied idle timeout to this worker. Fallback diagnostics remain opt-in, and copied
+ * audio bypasses incompatible loudness normalization.
  */
 export function toEtvChannelConfig(
 	channel: EtvCompatibleChannel,
 	playoutFolder = './playout',
 	showFallbackError = false,
+	idleTimeoutSeconds?: number,
 ): Record<string, unknown> {
 	const document = {
 		version: ETV_CHANNEL_VERSION,
 		fallback: { show_error: showFallbackError },
-		session: { ready_segment_count: channel.readySegmentCount ?? CHANNEL_STARTUP_SEGMENTS.default },
+		session: {
+			ready_segment_count: channel.readySegmentCount ?? CHANNEL_STARTUP_SEGMENTS.default,
+			...(idleTimeoutSeconds === undefined ? {} : { idle_timeout_seconds: idleTimeoutSeconds }),
+		},
 		playout: {
 			folder: playoutFolder,
 			virtual_start: null,

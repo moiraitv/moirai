@@ -3,10 +3,12 @@ import {
 	CHANNEL_EXTERNAL_LOGO_MAX_LENGTH,
 	CHANNEL_NUMBER_PATTERN,
 	CHANNEL_STARTUP_SEGMENTS,
+	PLAYBACK_IDLE_TIMEOUT,
 	channelCreateSchema,
 	channelUpdateSchema,
 	effectiveChannelTvgId,
 	playbackSettingsSchema,
+	playbackSettingsUpdateSchema,
 } from '@shared-source/index.js';
 
 describe('channel external contracts', () => {
@@ -94,12 +96,24 @@ describe('channel external contracts', () => {
 		expect(playbackSettingsSchema.parse({})).toEqual({
 			audioPreferences: {},
 			maxActiveSessions: 4,
+			idleTimeoutSeconds: PLAYBACK_IDLE_TIMEOUT.default,
 			viewingPreferencesEnabled: true,
 			fillerShortfallWarningThresholdPercent: 80,
 		});
 		expect(playbackSettingsSchema.safeParse({ maxActiveSessions: 32 }).success).toBe(true);
 		expect(playbackSettingsSchema.safeParse({ maxActiveSessions: 33 }).success).toBe(false);
 	});
+});
+
+it('accepts only supported idle timeout steps and allows omitted updates', () => {
+	const { min, max, step } = PLAYBACK_IDLE_TIMEOUT;
+	for (const idleTimeoutSeconds of [min, min + step, max]) {
+		expect(playbackSettingsUpdateSchema.parse({ idleTimeoutSeconds }).idleTimeoutSeconds).toBe(idleTimeoutSeconds);
+	}
+	for (const idleTimeoutSeconds of [min - step, min + 1, max + step, null, String(min)]) {
+		expect(playbackSettingsUpdateSchema.safeParse({ idleTimeoutSeconds }).success).toBe(false);
+	}
+	expect(playbackSettingsUpdateSchema.parse({})).not.toHaveProperty('idleTimeoutSeconds');
 });
 
 it('defaults legacy settings and validates whole filler warning percentages', () => {

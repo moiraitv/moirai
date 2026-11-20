@@ -411,7 +411,7 @@ describe('playback engine fallback changes', () => {
 		);
 		const internals = engine as unknown as { sessions: Map<string, unknown>; stop(id: string): Promise<void> };
 		if (active) {
-			internals.sessions.set(channel.id, {});
+			internals.sessions.set(channel.id, { channel });
 		}
 		vi.spyOn(internals, 'stop').mockImplementation(async () => {
 			order.push('stop');

@@ -15,6 +15,10 @@ Open **Settings → Playback** to adjust stream capacity, audio selection defaul
 
 Set **Maximum active channel sessions** to the number of channel streams that may play at once. The default is **4**, and the supported range is **1–32**. This does not directly control the number of simultaneously clients watching because an active stream will be shared by two or more clients watching the same channel.
 
+Set **Channel idle timeout** to choose how long a channel stays running after its last playback request. The default is **90 seconds**, but you may choose anything **15 seconds to 5 minutes** in **15-second steps**. The saved timeout applies the next time a channel starts.
+
+When a new tune hits the session limit, Moirai can free the slot held by the longest-idle channel after **20 seconds** without a playback request. Requests from a viewer, a DVR, or a recording keep the channel active. If every slot is busy, the new tune gets a retryable capacity error.
+
 ## Audio selection defaults {#audio-selection-defaults}
 
 Set **Preferred language code** to two or three letters, such as `en` or `eng`, and **Preferred audio title** to part of a track title, such as `Original` (case-insensitive). Leave a field blank to allow any language or title.

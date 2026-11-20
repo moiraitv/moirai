@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { PLAYBACK_IDLE_TIMEOUT, type PlaybackSettings } from '@moirai/shared';
 import { test } from './fixture';
 import { authenticateAdministrator } from '../authentication';
 
@@ -42,4 +43,41 @@ test('opens Settings card help at the matching tab guide section', async ({ page
 	// The adjacent help control must not expand the automatic policy or change its switch.
 	await expect(page.getByRole('button', { name: 'Automatic Backup', exact: true })).toHaveAttribute('aria-expanded', 'false');
 	await expect(page.getByRole('switch', { name: 'Enable automatic backups' })).toBeChecked();
+});
+
+test('saves and resets the channel idle timeout with keyboard steps', async ({ page }) => {
+	const csrfToken = await authenticateAdministrator(page);
+	const url = '/api/v1/playback/settings';
+	const baseline: PlaybackSettings = await (await page.request.get(url)).json();
+	const { min, max, step } = PLAYBACK_IDLE_TIMEOUT;
+	try {
+		await page.goto('/settings/playback');
+		const slider = page.getByRole('slider', { name: 'Channel idle timeout' });
+		const save = page.getByRole('button', { name: 'Save Playback Settings' });
+		await expect(slider).toHaveValue(String(baseline.idleTimeoutSeconds));
+		await slider.press('Home');
+		await expect(slider).toHaveValue(String(min));
+		await slider.press('End');
+		await expect(slider).toHaveValue(String(max));
+		await slider.press('ArrowLeft');
+		const selected = baseline.idleTimeoutSeconds === max - step ? max - 2 * step : max - step;
+		if (selected === max - 2 * step) {
+			await slider.press('ArrowLeft');
+		}
+		await expect(slider).toHaveAttribute('aria-valuetext', `${selected} seconds`);
+		await save.click();
+		await expect(save).toBeDisabled();
+		await expect.poll(async () => (await (await page.request.get(url)).json()).idleTimeoutSeconds).toBe(selected);
+		await page.reload();
+		await expect(slider).toHaveValue(String(selected));
+		await slider.press('Home');
+		await page.getByRole('button', { name: 'Reset Playback settings draft', exact: true }).click();
+		await page.getByRole('button', { name: 'Confirm Reset Playback settings draft', exact: true }).click();
+		await expect(slider).toHaveValue(String(selected));
+		await expect(save).toBeDisabled();
+	}
+	finally {
+		const restored = await page.request.put(url, { headers: { 'x-moirai-csrf': csrfToken }, data: baseline });
+		expect(restored.ok()).toBe(true);
+	}
 });

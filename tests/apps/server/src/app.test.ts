@@ -2,7 +2,7 @@ import { GUIDE_ARTWORK_GRACE_MS } from '@server/artwork/guide-artwork-store.js';
 import { discoverOnDisk } from '@server/scanner/on-disk.js';
 import { GRAPHICS_UPLOAD_LIMIT } from '@server/graphics/assets.js';
 import * as graphicsAssets from '@server/graphics/assets.js';
-import { orderSelectedMedia } from '@moirai/shared';
+import { orderSelectedMedia, PLAYBACK_IDLE_TIMEOUT } from '@moirai/shared';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
 import { ChildProcess } from 'node:child_process';
@@ -2205,18 +2205,25 @@ describe('API', () => {
 
 	it('persists and reports the integrated playback capacity', async () => {
 		const { app } = await fixture();
+		const url = '/api/v1/playback/settings';
+		const { default: standard, min, max } = PLAYBACK_IDLE_TIMEOUT;
+		expect((await app.inject(url)).json().idleTimeoutSeconds).toBe(standard);
+		expect((await app.inject({ method: 'PUT', url, payload: { idleTimeoutSeconds: min + 1 } })).statusCode).toBe(400);
+		expect((await app.inject({ method: 'PUT', url, payload: { idleTimeoutSeconds: max } })).json().idleTimeoutSeconds).toBe(max);
 		const saved = await app.inject({
 			method: 'PUT',
-			url: '/api/v1/playback/settings',
+			url,
 			payload: { maxActiveSessions: 6 },
 		});
 		expect(saved.statusCode).toBe(200);
 		expect(saved.json()).toEqual({
 			maxActiveSessions: 6,
+			idleTimeoutSeconds: max,
 			viewingPreferencesEnabled: true,
 			fillerShortfallWarningThresholdPercent: 80,
 			audioPreferences: {},
 		});
+		expect((await app.inject(url)).json().idleTimeoutSeconds).toBe(max);
 		const status = await app.inject({ url: '/api/v1/playback/status' });
 		expect(status.headers['cache-control']).toBe('private, no-store');
 		expect(status.json()).toMatchObject({

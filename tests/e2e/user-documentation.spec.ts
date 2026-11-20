@@ -787,6 +787,7 @@ test('captures channel settings and operations', { tag: '@docs-screenshot' }, as
 
 	await page.goto('/settings');
 	await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+	await expect(page.getByRole('slider', { name: 'Channel idle timeout' })).toBeVisible();
 	await expect(page.locator('.fallback-filler-loading')).toBeHidden();
 	await capture(page, 'settings.png');
 	await normalizeFixtureLogs(documentationServer.directory);

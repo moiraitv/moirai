@@ -5,7 +5,7 @@ import type {
 
 /** Maximum client identities retained for one shared channel worker. */
 const MAX_SESSION_CLIENTS = 16;
-/** Viewer activity window aligned with the integrated worker heartbeat timeout. */
+/** Recent-viewer window for status, reporting, and external media recovery. */
 const ACTIVE_CLIENT_WINDOW_MS = 90_000;
 /** Maximum server-visible network-address length retained in status. */
 const MAX_CLIENT_ADDRESS_LENGTH = 128;
@@ -123,7 +123,7 @@ export class PlaybackClientTracker {
 			}));
 	}
 
-	/** Remove viewers whose last request is older than the worker heartbeat window. */
+	/** Remove viewers whose last request is outside the observation window. */
 	private prune(nowMs: number): void {
 		const cutoff = nowMs - ACTIVE_CLIENT_WINDOW_MS;
 		for (const [key, client] of this.clients) {
