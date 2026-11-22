@@ -2052,8 +2052,10 @@ streams share a 1024 × 288 pixel badge limit. They advance from the scheduled i
 playback offset. Clock layers that have yet to be prepared are deferred when the graphics budget
 expires. Shapes support solid and two-stop linear fills and are
 rasterized to transparent snapshots. Moirai resolves optional rotation, shape skew, and attachment bounds
-before playout, retaining Next media-layer ordering and timing. Transformed animated assets are
-prepared as lossless alpha video loops capped at 128 MiB each. Layers that do not need resolved placement retain the native media path. The
+before playout, retaining Next media-layer ordering and timing. Transformed animated assets and
+native transparent VP8/VP9 WebMs use lossless alpha video loops capped at 128 MiB each. WebM
+preparation selects libvpx for alpha-tagged streams and keeps the original for the browser.
+Other layers that do not need resolved placement retain the native media path. The
 collection shows a sample channel layout for each preset. When a card comes into view, it uses the isolated Next preview
 process to render a six-second silent MP4 with native fades. The server caches up to 32 clips keyed
 by preset source. Gallery fallbacks use still frames for GIF and APNG overlays. The preset editor supports renaming in the titlebar and keeps the scrubbable
@@ -2064,17 +2066,24 @@ within the parameters column. The inspector groups layer-specific fields ahead o
 The preview and parameters stack on narrow screens. Visual mode and
 the full-width YAML editor share a draft. Existing channels opt in through a nullable preset
 assignment. Managed files resolve by stable ID and protected examples use named layers and bundled
-artwork. Text templates use bounded Liquid with channel, media, and adjacent primary airing
-metadata, including up to eight upcoming primary airings. Airing titles and subtitles use the
-channel’s EPG item renderer. Raw clip and airing fields expose descriptive catalog metadata,
+artwork. Text templates use bounded Liquid with channel, actual clip, projected Guide listings,
+and individual primary airings under `airings`, each with up to eight upcoming entries. Guide
+labels reuse the committed slot projection and XMLTV templates. Channel previews read ahead through
+the same configured Guide horizon as live playout. The editor samples the scrub
+position and live labels sample each published item start. The editor’s nonmodal values inspector
+reuses the canvas context and shows all resolved Liquid paths grouped by clip, listing, airing, and
+channel. It supports filtering by path or value and copying expressions while scrubbing. The preview
+context response includes the selected instant and configured time zone when the committed position
+can be resolved. Raw clip and airing fields expose descriptive catalog metadata,
 including cast and production credits, ratings and genres, movie editions, episode coordinates,
 and music video credits. They use committed catalog snapshots with the existing batched lookup
 for absent snapshots or fields introduced after the snapshot was captured. The programming
 fingerprint excludes the additional graphics display fields captured in these snapshots. Missing
 scalars are null and missing lists are empty. The field picker searches names and descriptions. Program fields
 describe the physical clip at
-`program.metadata` and each main airing at `now.program.metadata`, `next.program.metadata`, or
-`upcoming[n].program.metadata`. Text preparation reads referenced Program fields in batches within
+`program.metadata`, Guide listings at `now.program.metadata` and `next.program.metadata`, and
+individual main airings at `airings.now.program.metadata` and `airings.next.program.metadata`.
+Text preparation reads referenced Program fields in batches within
 the existing deadline. Metadata-only edits resynchronize graphics for affected channels.
 The preparation worker scopes label work to text
 overlays and their lookahead, with budget-limited rendering and retries through normal playout
@@ -2088,9 +2097,15 @@ or over-budget graphics produce a preparation warning while the underlying conte
 playable. Scaled overlays must fit the configured output frame, and video and APNG uploads must pass bounded
 decoding before they can be assigned. APNG uploads are identified by their animation control chunk
 even when named with a PNG extension. Font uploads and restores use Fontconfig to verify character
-coverage. Custom text uses a disposable renderer with file-specific family aliases and a five-second process limit.
-Timed fades require a positive duration. Preview samples opacity at the selected timestamp and can
-show wall-clock layers outside their scheduled times. Live playout uses the pinned engine’s native fades, which can jump when a pipeline starts mid-ramp. Playout uses
+coverage. The editor loads managed browser font faces and remeasures text on load. Server text uses
+a disposable renderer with file-specific family aliases and a five-second process limit.
+Software scaling uses accurate bicubic rounding for overlays, main video, and image subtitles.
+Timed fades require a positive duration. Selection controls remain usable at zero preview opacity.
+Preview samples opacity at the selected timestamp and can show wall-clock layers outside their
+scheduled times. RTSP joins inside a ramp apply cycle-relative alpha to the local overlay in the
+worker's existing FFmpeg process. Prepared dimensions let the worker skip probing the filtered
+source at tune time. Native fades in other pipelines can jump on a mid-ramp start.
+Playout uses
 immutable snapshots so retiring a managed original cannot invalidate a published item. Each channel
 retains up to 512 snapshots. It reclaims expired snapshots at the worker’s completed playout cursor
 and removes unreferenced files when idle. In-flight work is shared across passes, and completed

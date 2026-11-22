@@ -1,6 +1,7 @@
+import { Temporal } from '@js-temporal/polyfill';
 import {
 	effectiveChannelTvgId, emptyGraphicsContext, emptyGraphicsMedia, graphicsTimeFormatter, MAX_GRAPHICS_UPCOMING,
-	type Channel, type GraphicsAiring, type GraphicsContext, type GraphicsMedia, type SchedulableMedia,
+	type Channel, type GraphicsAiring, type GraphicsContext, type GraphicsMedia, type GraphicsNeighbours, type GuideEntry, type SchedulableMedia,
 	type ProgramMetadata, type ProgramTemplateContext, type SchedulingCatalog, type TimelineSegment,
 } from '@moirai/shared';
 import { metadataProgramIds, resolveProgramMetadata } from '../scheduling/program-metadata.js';
@@ -9,6 +10,7 @@ import { itemGuideEntry } from '../guide/projection.js';
 import { channelContext, compileGuideTemplate, seriesTitle, xmlProgrammeText } from '../guide/xmltv-template.js';
 import type { Repository } from '../repository/index.js';
 import type { GraphicsSegment } from './segments.js';
+import { graphicsGuideListings, graphicsListingsAt, graphicsPlayoutStarts, type GraphicsListingWindow } from './guide-listings.js';
 
 /** Represent the current airing and its lookahead without loading any catalog metadata. */
 interface AiringReferences<T> {
@@ -115,11 +117,15 @@ function contextAt<T extends GraphicsSegment>(
 	airing: (item: T) => GraphicsAiring,
 	program?: ProgramTemplateContext,
 ): GraphicsContext {
-	const upcoming = reference.upcoming.map(airing);
-	return {
-		...emptyGraphicsContext(channel), media: media(segment), ...(program ? { program } : {}),
-		now: reference.now ? airing(reference.now) : null, next: upcoming[0] ?? null, upcoming,
-	};
+	const airings = resolvedNeighbours(reference, airing);
+	return { ...airings, airings, channel: { name: channel.name, number: channel.number },
+		media: media(segment), ...(program ? { program } : {}) };
+}
+
+/** Keep Next identical to the first upcoming entry in either timeline. */
+function resolvedNeighbours<T>(reference: AiringReferences<T>, resolve: (value: T) => GraphicsAiring): GraphicsNeighbours {
+	const upcoming = reference.upcoming.map(resolve);
+	return { now: reference.now ? resolve(reference.now) : null, next: upcoming[0] ?? null, upcoming };
 }
 
 /** Resolve schedule-only context for callers that have no guide metadata preparation. */
@@ -183,7 +189,31 @@ async function loadMedia(repository: Repository, required: TimelineSegment[], ha
 /** Bound metadata reads between playout deadline checks without querying per item. */
 const GRAPHICS_CONTEXT_BATCH_SIZE = 32;
 
-/** Prepare guide labels once per required airing, starting with the caller's highest priority item. */
+/** Pick the exact scrub time or sample each emitted physical playout item. */
+interface GraphicsContextPosition {
+	window?: GraphicsListingWindow;
+	at?: number;
+	playout?: boolean;
+}
+
+/** Keep the segment key for its first sample and distinguish later physical parts and daily clips. */
+export function graphicsContextKey(segment: Pick<TimelineSegment, 'id' | 'start'>, at: number): string {
+	return at === Date.parse(segment.start) ? segment.id : `${segment.id}@${at}`;
+}
+
+/** Share a rendered item label between both timelines when its visible interval is identical. */
+function listingKey(entry: GuideEntry): string {
+	return JSON.stringify([entry.segmentId ?? entry.id, entry.start, entry.finish]);
+}
+
+/** Use the same date horizon as the underlying segment read. */
+function segmentWindow(segments: TimelineSegment[], timeZone: string): GraphicsListingWindow {
+	const start = Temporal.Instant.from(segments[0]!.start).toZonedDateTimeISO(timeZone).toPlainDate();
+	const end = Temporal.Instant.from(segments.at(-1)!.finish).toZonedDateTimeISO(timeZone).toPlainDate();
+	return { startDate: start.toString(), days: start.until(end).days + 1 };
+}
+
+/** Render only labels used at the requested positions, nearest items first within the caller's budget. */
 export async function prepareGraphicsContexts(
 	repository: Repository,
 	channel: Channel,
@@ -192,6 +222,7 @@ export async function prepareGraphicsContexts(
 	timeZone: string,
 	publicUrl: string,
 	remainingMs?: () => number,
+	position: GraphicsContextPosition = {},
 ): Promise<Map<string, GraphicsContext>> {
 	const contexts = new Map<string, GraphicsContext>();
 	const hasTime = (): boolean => !remainingMs || remainingMs() > 0;
@@ -199,43 +230,65 @@ export async function prepareGraphicsContexts(
 		return contexts;
 	}
 
-	const anchors = await missingPrimaryAnchors(repository, channel, segments, targets);
+	// Load one committed listing window and preserve the separate primary-airing lookahead.
+	const window = position.window ?? segmentWindow(segments, timeZone);
+	const [anchors, sources] = await Promise.all([
+		missingPrimaryAnchors(repository, channel, segments, targets), repository.guideTemplates.sourcesForChannel(channel),
+	]);
 	if (!hasTime()) {
 		return contexts;
 	}
-
+	const listingSegments = [...anchors, ...segments];
+	const listings = await graphicsGuideListings(repository, channel.id, listingSegments, timeZone, window, hasTime);
+	if (!hasTime()) {
+		return contexts;
+	}
+	const byId = new Map(listingSegments.map(segment => [segment.id, segment]));
 	const references = airingReferences(segments, anchors);
-	const sources = await repository.guideTemplates.sourcesForChannel(channel);
-	if (!hasTime()) {
-		return contexts;
-	}
 	const compiled = compileGuideTemplate(sources, { fallback: true });
 	const formatter = graphicsTimeFormatter(timeZone);
 	const guideChannel = channelContext(channel, publicUrl, effectiveChannelTvgId(channel));
-	const airings = new Map<string, GraphicsAiring>();
+	const labels = new Map<string, GraphicsAiring>();
 	const programMetadata = new Map<string, ProgramMetadata>();
 	const loadedProgramIds = new Set<string>();
 
-	// Bound each catalog read and render the closest labels before loading more of the window.
+	// Resolve a bounded group of clips and their distinct lookahead labels in each batch.
 	for (let offset = 0; offset < targets.length && hasTime(); offset += GRAPHICS_CONTEXT_BATCH_SIZE) {
 		const batch = targets.slice(offset, offset + GRAPHICS_CONTEXT_BATCH_SIZE);
-		const required = new Map(batch.map(item => [item.id, item]));
-		for (const target of batch) {
-			const reference = references.get(target.id);
-			for (const item of [reference?.now, ...(reference?.upcoming ?? [])]) {
-				if (item && !airings.has(airingId(item))) {
-					required.set(item.id, item);
+		const required = new Map(batch.filter(item => item.role !== 'dead-air').map(item => [item.id, item]));
+		const entries = new Map<string, GuideEntry>();
+		const selections = batch.flatMap(segment => {
+			const reference = references.get(segment.id);
+			const airings = {
+				now: reference?.now ? itemGuideEntry(reference.now) : null,
+				upcoming: reference?.upcoming.map(itemGuideEntry) ?? [],
+			};
+			const starts = position.playout ? graphicsPlayoutStarts(segment, timeZone, window) : [position.at ?? Date.parse(segment.start)];
+			return starts.map(at => {
+				const guide = graphicsListingsAt(listings, at);
+				for (const entry of [guide.now, ...guide.upcoming, airings.now, ...airings.upcoming]) {
+					if (!entry || labels.has(listingKey(entry))) {
+						continue;
+					}
+					entries.set(listingKey(entry), entry);
+					const item = entry.segmentId ? byId.get(entry.segmentId) : undefined;
+					if (item && item.role !== 'dead-air') {
+						required.set(item.id, item);
+					}
 				}
-			}
-		}
+				return { segment, at, guide, airings };
+			});
+		});
 		const loaded = await loadMedia(repository, [...required.values()], hasTime);
 		if (!loaded) {
 			break;
 		}
 
-		// Reuse Program values across batches, including lookahead and primary anchors.
-		const programIds = [...new Set([...required.values()].flatMap(item => metadataProgramIds(item)))]
-			.filter(id => !loadedProgramIds.has(id));
+		// Load Program fields for item and block templates once per distinct Program.
+		const programIds = [...new Set([
+			...[...required.values()].flatMap(item => metadataProgramIds(item)),
+			...[...entries.values()].flatMap(entry => entry.kind === 'block' ? metadataProgramIds(entry) : []),
+		])].filter(id => !loadedProgramIds.has(id));
 		if (programIds.length) {
 			const fields = await repository.programMetadataForIds(programIds);
 			if (!hasTime()) {
@@ -252,26 +305,20 @@ export async function prepareGraphicsContexts(
 
 		const { catalog, media, currentMedia } = loaded;
 		const raw = (item: TimelineSegment): GraphicsMedia => rawMedia(item, media.get(item.id), catalog, currentMedia(item));
-		for (const target of batch) {
-			const reference = references.get(target.id);
-			if (!reference) {
-				continue;
-			}
-
-			for (const item of [reference.now, ...reference.upcoming]) {
-				if (!item || airings.has(airingId(item))) {
+		for (const { segment, at, guide, airings } of selections) {
+			for (const entry of [guide.now, ...guide.upcoming, airings.now, ...airings.upcoming]) {
+				if (!entry || labels.has(listingKey(entry))) {
 					continue;
 				}
 				if (!hasTime()) {
 					return contexts;
 				}
-				const airing = airingMetadata(item, formatter, raw(item), resolveProgramMetadata(item, programMetadata));
-				let listing;
+				const item = entry.segmentId ? byId.get(entry.segmentId) : undefined;
 				try {
-					listing = await renderGuideListing(
-						itemGuideEntry(item),
+					const listing = await renderGuideListing(
+						entry,
 						item,
-						media.get(item.id),
+						item ? media.get(item.id) : undefined,
 						catalog,
 						guideChannel,
 						timeZone,
@@ -280,6 +327,12 @@ export async function prepareGraphicsContexts(
 						{ fallback: true, ...(remainingMs ? { remainingMs } : {}) },
 						programMetadata,
 					);
+					const text = listing ? xmlProgrammeText(listing.xml) : null;
+					labels.set(listingKey(entry), {
+						title: text?.title || entry.title, subtitle: text?.subtitle || null, start: entry.start, finish: entry.finish,
+						startTime: formatter.format(Date.parse(entry.start)), media: item ? raw(item) : emptyGraphicsMedia,
+						program: resolveProgramMetadata(entry.kind === 'block' ? entry : item, programMetadata),
+					});
 				}
 				catch (error) {
 					if (!hasTime()) {
@@ -287,25 +340,15 @@ export async function prepareGraphicsContexts(
 					}
 					throw error;
 				}
-				if (listing) {
-					const { title, subtitle } = xmlProgrammeText(listing.xml);
-					airing.title = title || airing.title;
-					airing.subtitle = subtitle || null;
-				}
-				airings.set(airingId(item), airing);
 			}
 			if (!hasTime()) {
 				return contexts;
 			}
-
-			contexts.set(target.id, contextAt(
-				channel,
-				target,
-				reference,
-				raw,
-				item => airings.get(airingId(item))!,
-				resolveProgramMetadata(target, programMetadata),
-			));
+			const resolve = (entry: GuideEntry): GraphicsAiring => labels.get(listingKey(entry))!;
+			contexts.set(graphicsContextKey(segment, at), {
+				...emptyGraphicsContext(channel), ...resolvedNeighbours(guide, resolve), airings: resolvedNeighbours(airings, resolve),
+				...(segment.role !== 'dead-air' ? { media: raw(segment), program: resolveProgramMetadata(segment, programMetadata) } : {}),
+			});
 		}
 	}
 	return contexts;

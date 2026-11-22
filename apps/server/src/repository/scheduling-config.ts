@@ -609,12 +609,12 @@ export class SchedulingConfigurationRepository {
 		return result.changes > 0;
 	}
 
-	/** List authored daily schedule templates. */
-	async listScheduleTemplates(): Promise<ScheduleTemplate[]> {
+	/** List authored daily schedule templates, optionally scoped to a channel's assignments. */
+	async listScheduleTemplates(ids?: readonly string[]): Promise<ScheduleTemplate[]> {
 		const [templates, slots, boundaries] = await Promise.all([
-			this.db.select().from(scheduleTemplates).orderBy(asc(scheduleTemplates.name)),
-			this.db.select().from(scheduleSlots).orderBy(asc(scheduleSlots.position)),
-			this.db.select().from(scheduleBoundaries).orderBy(asc(scheduleBoundaries.position)),
+			this.db.select().from(scheduleTemplates).where(ids ? inArray(scheduleTemplates.id, ids) : undefined).orderBy(asc(scheduleTemplates.name)),
+			this.db.select().from(scheduleSlots).where(ids ? inArray(scheduleSlots.templateId, ids) : undefined).orderBy(asc(scheduleSlots.position)),
+			this.db.select().from(scheduleBoundaries).where(ids ? inArray(scheduleBoundaries.templateId, ids) : undefined).orderBy(asc(scheduleBoundaries.position)),
 		]);
 		return templates.map((template) => ({
 			id: template.id,

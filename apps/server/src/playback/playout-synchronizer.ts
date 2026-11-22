@@ -1,6 +1,6 @@
 import type { GraphicsClock } from '../graphics/clock.js';
 import type { EtvGraphicsLayer } from '@moirai/ersatztv-contract';
-import { resumeRtspGraphics, type PublishedRtspGraphics } from '../graphics/rtsp-playout.js';
+import { resumeRtspGraphics, type PublishedRtspGraphics, type RtspGraphicsLayer } from '../graphics/rtsp-playout.js';
 import { GraphicsSnapshots, type GraphicsSnapshotRetries } from '../graphics/snapshots.js';
 import { graphicsPreparationBudget, preparePlayoutGraphicsLabels } from '../graphics/segments.js';
 import { graphicsFolder } from '../graphics/assets.js';
@@ -15,8 +15,8 @@ import { lstat, readFile, readdir, realpath, rename, rm, unlink, writeFile } fro
 import path from 'node:path';
 import { Temporal } from '@js-temporal/polyfill';
 import type { FastifyBaseLogger } from 'fastify';
-import { XMLTV_EPG_DAYS, type Channel, type ExternalMediaSourceType, type LiveEvent } from '@moirai/shared';
-import { buildEtvPlayoutFiles, type RemoteMediaPublishOptions } from './playout-output.js';
+import { XMLTV_EPG_DAYS, type Channel, type ExternalMediaSourceType, type GraphicsSize, type LiveEvent } from '@moirai/shared';
+import { buildEtvPlayoutFiles, MIN_PLAYOUT_DAYS, type RemoteMediaPublishOptions } from './playout-output.js';
 import type { FallbackFillerStore } from './fallback-filler-store.js';
 import type { LiveEventPublisher } from '../operations/live-events.js';
 import type { Repository } from '../repository/index.js';
@@ -155,7 +155,7 @@ export class PlayoutSynchronizer {
 	}
 
 	/** Recover native overlays when a dynamic RTSP item is resolved at airtime. */
-	externalRtspGraphics(itemId: string, startedAt: number): EtvGraphicsLayer[] | undefined {
+	externalRtspGraphics(itemId: string, startedAt: number): RtspGraphicsLayer[] | undefined {
 		for (const items of this.rtspGraphics.values()) {
 			const published = items.get(itemId);
 			if (published) {
@@ -391,7 +391,7 @@ export class PlayoutSynchronizer {
 
 		const startDate = Temporal.Now.plainDateISO(this.timeZone).toString();
 		// Publish tomorrow before midnight even when the public guide contains only today.
-		const playoutDays = Math.max(2, this.guideDays);
+		const playoutDays = Math.max(MIN_PLAYOUT_DAYS, this.guideDays);
 		const publicationRevision = this.workers?.playoutRevision(channelId);
 		const labelRevision = this.workers?.playoutRevision(channelId, true);
 		const preparation = this.workers?.databaseBacked
@@ -446,7 +446,7 @@ export class PlayoutSynchronizer {
 					this.logger.warn({ error, channelId }, 'Expired graphics cleanup failed; will retry during reconciliation');
 				});
 			}
-			const { files: generated, usedGraphics } = await this.channelFiles(channel, guide, fallback, selections, streams, files ?? undefined, graphics);
+			const { files: generated, usedGraphics, rtspSizes } = await this.channelFiles(channel, guide, fallback, selections, streams, files ?? undefined, graphics);
 			if (inputsChanged()) {
 				this.pending.add(channelId);
 				return resolvedFolder;
@@ -463,7 +463,7 @@ export class PlayoutSynchronizer {
 					};
 					for (const item of published) {
 						if (item.source?.source_type === 'dynamic' && item.graphics?.length) {
-							items.set(item.id, { start: Date.parse(item.start), layers: item.graphics });
+							items.set(item.id, { start: Date.parse(item.start), layers: item.graphics, sizes: rtspSizes });
 						}
 					}
 				}
@@ -607,6 +607,7 @@ export class PlayoutSynchronizer {
 			this.timeZone,
 			this.publicUrl,
 			() => graphicsPreparationBudget[this.liveChannels.has(channel.id) ? 'live' : 'background'],
+			{ startDate: guide.startDate, days: guide.days },
 		);
 	}
 
@@ -619,8 +620,9 @@ export class PlayoutSynchronizer {
 		streams?: PreparedMediaStreams,
 		preparedFiles?: Map<string, string>,
 		graphics?: PlayoutPreparation['graphics'],
-	): Promise<{ files: Map<string, string>; usedGraphics: Map<string, number> }> {
+	): Promise<{ files: Map<string, string>; usedGraphics: Map<string, number>; rtspSizes: Map<string, GraphicsSize> }> {
 		let usedGraphics = new Map<string, number>();
+		let rtspSizes = new Map<string, GraphicsSize>();
 		const files = new Map<string, string>();
 		const input: Parameters<typeof buildEtvPlayoutFiles> = [[channel], guide,
 			new Map([[channel.id, fallback]]), subtitles, streams?.audio, streams?.video,
@@ -646,6 +648,7 @@ export class PlayoutSynchronizer {
 				);
 				generated = result.files;
 				usedGraphics = result.used;
+				rtspSizes = result.rtspSizes;
 				for (const file of usedGraphics.keys()) {
 					retries.warmed.delete(path.basename(file));
 				}
@@ -671,6 +674,6 @@ export class PlayoutSynchronizer {
 
 			files.set(filename, content);
 		}
-		return { files, usedGraphics };
+		return { files, usedGraphics, rtspSizes };
 	}
 }

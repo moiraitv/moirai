@@ -1,5 +1,8 @@
 import { guideArtworkUrl } from '@moirai/shared';
-import type { GuideEntry, GuideOccurrence, ScheduleTemplate, TimelineSegment } from '@moirai/shared';
+import type { GuideEntry, GuideOccurrence, ScheduleSlot, ScheduleTemplate, TimelineSegment } from '@moirai/shared';
+
+/** Slot identity and presentation settings needed for Guide projection. */
+export type GuideSlot = Pick<ScheduleSlot, 'id' | 'guide'> & { templateId: string };
 
 /** Convert a concrete item into a presentation entry with a stable detail target. */
 export function itemGuideEntry(segment: TimelineSegment): GuideEntry {
@@ -57,8 +60,21 @@ export function projectGuideEntries(
 	rangeEnd: string,
 	programNames: ReadonlyMap<string, string> = new Map(),
 ): GuideEntry[] {
-	const settings = new Map(templates.flatMap((template) => template.slots.map((slot) =>
-		[`${template.id}/${slot.id}`, slot.guide] as const)));
+	const slots = templates.flatMap(template => template.slots.map(slot => ({ templateId: template.id, id: slot.id, guide: slot.guide })));
+	return projectGuideEntriesForSlots(channelId, segments, occurrences, slots, rangeStart, rangeEnd, programNames);
+}
+
+/** Project the same listings from slot settings without loading complete templates. */
+export function projectGuideEntriesForSlots(
+	channelId: string,
+	segments: TimelineSegment[],
+	occurrences: GuideOccurrence[],
+	slots: GuideSlot[],
+	rangeStart: string,
+	rangeEnd: string,
+	programNames: ReadonlyMap<string, string> = new Map(),
+): GuideEntry[] {
+	const settings = new Map(slots.map(slot => [`${slot.templateId}/${slot.id}`, slot.guide]));
 	const scheduled: GuideEntry[] = [];
 	const drift: GuideEntry[] = [];
 	for (const occurrence of occurrences) {

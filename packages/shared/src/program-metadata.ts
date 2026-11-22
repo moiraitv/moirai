@@ -48,6 +48,7 @@ interface ProgramMetadataScopes {
 	now?: { program?: ProgramTemplateContext | undefined } | null | undefined;
 	next?: { program?: ProgramTemplateContext | undefined } | null | undefined;
 	upcoming?: readonly { program?: ProgramTemplateContext | undefined }[] | undefined;
+	airings?: ProgramMetadataScopes | undefined;
 }
 
 /** Read metadata keys literally so missing fields cannot resolve to Liquid's virtual properties. */
@@ -56,9 +57,11 @@ export function useProgramMetadataLookup<ObjectValue, Key>(
 	values: ProgramMetadataScopes,
 ): void {
 	const maps = new Map<unknown, ProgramMetadata>();
-	for (const program of [values.program, values.now?.program, values.next?.program, ...values.upcoming?.map(airing => airing.program) ?? []]) {
-		if (program) {
-			maps.set(program.metadata, program.metadata);
+	for (const scope of [values, values.airings]) {
+		for (const program of [scope?.program, scope?.now?.program, scope?.next?.program, ...scope?.upcoming?.map(airing => airing.program) ?? []]) {
+			if (program) {
+				maps.set(program.metadata, program.metadata);
+			}
 		}
 	}
 	if (!maps.size) {

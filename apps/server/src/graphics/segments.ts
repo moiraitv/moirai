@@ -1,4 +1,5 @@
 import { prepareGraphicsContexts } from './context.js';
+import type { GraphicsListingWindow } from './guide-listings.js';
 import type { Repository } from '../repository/index.js';
 import type { Channel, GraphicsAssignment, GraphicsContext, TimelineSegment } from '@moirai/shared';
 import type { GraphicsAssignments, GraphicsRepository, PreparedGraphicsPresets } from '../repository/graphics.js';
@@ -114,6 +115,7 @@ export async function preparePlayoutGraphicsLabels(
 	timeZone: string,
 	publicUrl: string,
 	budgetMs: number | (() => number),
+	window?: GraphicsListingWindow,
 ): Promise<PlayoutGraphics | undefined> {
 	const graphics = preparePlayoutGraphics(repository.graphics, channel, committed);
 	if (!graphics) {
@@ -140,6 +142,7 @@ export async function preparePlayoutGraphicsLabels(
 			timeZone,
 			publicUrl,
 			() => (typeof budgetMs === 'number' ? budgetMs : budgetMs()) - (performance.now() - started),
+			{ ...(window ? { window } : {}), playout: true },
 		);
 	}
 	catch {

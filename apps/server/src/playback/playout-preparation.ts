@@ -126,6 +126,7 @@ export class PlayoutPreparationReader {
 			request.timeZone,
 			request.publicUrl ?? 'http://localhost',
 			() => graphicsPreparationBudget[request.live || (request.priority && Atomics.load(request.priority, 0)) ? 'live' : 'background'],
+			{ startDate: guide.startDate, days: guide.days },
 		));
 		return { channel, guide: compact, programs: assetPrograms, ...(graphics ? { graphics } : {}) };
 	}

@@ -1,5 +1,5 @@
 import { graphicsPresets, materializedTimelineSegments } from '@server/db/schema.js';
-import { prepareGraphicsContexts } from '@server/graphics/context.js';
+import { graphicsContextKey, prepareGraphicsContexts } from '@server/graphics/context.js';
 import { graphicsPreparationBudget, preparePlayoutGraphicsLabels } from '@server/graphics/segments.js';
 import type { GraphicsClock } from '@server/graphics/clock.js';
 import { resolveGraphicsPreviewPosition } from '@server/graphics/preview-context.js';
@@ -13,8 +13,9 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import Database from 'better-sqlite3';
-import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, programCreateSchema, resolveGraphicsGeometry, scheduleTemplateCreateSchema, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
+import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, programCreateSchema, resolveGraphicsGeometry, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, XMLTV_EPG_DAYS, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
 import { ETV_PLAYOUT_VERSION } from '@moirai/ersatztv-contract';
+import { Temporal } from '@js-temporal/polyfill';
 import { applyNextMigration, readMigrationJournal } from '@server/db/migrations.js';
 import { createDatabase } from '@server/db/index.js';
 import { Repository } from '@server/repository/index.js';
@@ -29,6 +30,7 @@ import { graphicsPresetIds } from '@server/graphics/segments.js';
 import { decorateGraphics } from '@server/graphics/playout.js';
 import { graphicsPreviewExecutable, graphicsPreviewOpacity, renderGraphicsPreview, renderGraphicsSampleClip } from '@server/graphics/preview.js';
 import { createBoundedLiquid } from '@server/liquid-template.js';
+import { MIN_PLAYOUT_DAYS } from '@server/playback/playout-output.js';
 import { transformedGraphics } from '@server/graphics/transforms.js';
 import * as graphicsRendering from '@server/graphics/render.js';
 import { graphicsContexts, graphicsTiming, prepareGraphicsLayer, sampleGraphicsContext } from '@server/graphics/render.js';
@@ -132,12 +134,13 @@ it('uses the channel guide item labels for split airings and raw snapshot metada
 			program: { metadata: { showcase_actor: 'Station' } },
 			now: { program: { metadata: { showcase_actor: 'A & <B>' } }, title: 'Alpine Series & Friends', subtitle: 'Raw Episode & Beyond', start: primary.start, finish: airing.finish,
 				media: { title: 'Raw Episode', episodeEndNumber: 3, description: 'Catalog synopsis' } },
-			next: { program: { metadata: { showcase_actor: 'C' } }, title: 'Raw Movie Premiere', subtitle: null, media: { title: 'Raw Movie' } },
+			next: { title: 'No programming' },
+			airings: { next: { program: { metadata: { showcase_actor: 'C' } }, title: 'Raw Movie Premiere', subtitle: null, media: { title: 'Raw Movie' } } },
 		});
 		expect(inRoll.next).toBe(inRoll.upcoming[0]);
 		expect(contexts.get(split.id)?.now).toEqual(inRoll.now);
-		expect(contexts.get(standalone.id)).toMatchObject({ now: null, next: inRoll.next });
-		expect(inRoll.next?.startTime).toBe(new Intl.DateTimeFormat('en-GB', { timeZone: zone,
+		expect(contexts.get(standalone.id)).toMatchObject({ now: { media: { title: 'Station Ident' } }, airings: { now: null, next: inRoll.airings.next } });
+		expect(inRoll.airings.next?.startTime).toBe(new Intl.DateTimeFormat('en-GB', { timeZone: zone,
 			hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(start + 5000));
 		expect(catalogRead).toHaveBeenCalledTimes(1);
 		expect(catalogRead).toHaveBeenCalledWith(expect.arrayContaining([fillerId, movieId]));
@@ -161,9 +164,13 @@ it('uses the channel guide item labels for split airings and raw snapshot metada
 		});
 		expect(grouped).toContain('<title>Evening Block</title>');
 		const selected = await resolveGraphicsPreviewPosition(repository, channel, 1500, zone, publicUrl);
-		expect(selected.preview).toEqual({ availability: 'available', context: inRoll });
+		expect(selected.preview).toEqual({ availability: 'available', context: inRoll,
+			position: { at: new Date(start + 1500).toISOString(), timeZone: zone },
+		});
 		const inGap = await resolveGraphicsPreviewPosition(repository, channel, 3500, zone, publicUrl);
-		expect(inGap.preview).toEqual({ availability: 'gap', context: { channel: inRoll.channel, media: null, now: null, next: null, upcoming: [] } });
+		expect(inGap.preview).toMatchObject({ availability: 'gap', position: { at: new Date(start + 3500).toISOString(), timeZone: zone }, context: {
+			channel: inRoll.channel, media: null, now: { title: 'No programming' }, airings: { now: null, next: null },
+		} });
 
 		const { contexts: labels } = (await preparePlayoutGraphicsLabels(repository, channel, spans, zone, publicUrl, 1000))!;
 		expect(labels?.get(split.id)?.now).toEqual(inRoll.now);
@@ -235,6 +242,198 @@ it('recovers the committed primary label for a post-roll in the next broadcast d
 			next: { title: 'After midnight' },
 		});
 		expect(contexts.get(next.id)?.upcoming).toEqual([]);
+	}
+	finally {
+		await state.close();
+	}
+});
+
+it('includes the same later Guide listings and individual airings in preview and live playout', async () => {
+	const state = await fixture();
+	const date = Temporal.PlainDate.from('2026-01-16');
+	const today = date.toZonedDateTime('UTC').toInstant();
+	const days = Math.max(XMLTV_EPG_DAYS, MIN_PLAYOUT_DAYS + 1);
+	const priorCutoff = date.add({ days: MIN_PLAYOUT_DAYS }).toZonedDateTime('UTC').epochMilliseconds;
+	const finish = date.add({ days }).toZonedDateTime('UTC').toInstant();
+	const dateNow = vi.spyOn(Date, 'now').mockReturnValue(today.epochMilliseconds);
+	const instantNow = vi.spyOn(Temporal.Now, 'instant').mockReturnValue(today);
+	try {
+		const { repository } = state;
+		const channel = await repository.createChannel(channelCreateSchema.parse({
+			number: '26', name: 'Weekend station', graphicsPresetId: graphicsExamples[1]!.id,
+		}));
+		const current = segment(priorCutoff - 600_000, priorCutoff, { channelId: channel.id, title: 'Saturday', sourceFinishSeconds: 600 });
+		const next = segment(priorCutoff, finish.epochMilliseconds, { channelId: channel.id, title: 'Sunday' });
+		const outside = segment(finish.epochMilliseconds, finish.epochMilliseconds + 60_000, { channelId: channel.id, title: 'Outside horizon' });
+		repository.commitMaterializedTimeline({
+			channelId: channel.id, windowStart: current.start, windowEnd: outside.finish, replaceFrom: current.start,
+			committedAt: today.toString(), continuationAt: outside.finish, inputFingerprint: 'graphics-lookahead',
+			baseState: [], finalState: [], issues: [], segments: [current, next, outside].map(segment => ({ segment, mediaSnapshot: null, stateDelta: [] })),
+		});
+
+		const rows = await repository.listMaterializedTimelineSegments(today.toString(), finish.toString(), channel.id);
+		const live = await preparePlayoutGraphicsLabels(
+			repository,
+			channel,
+			rows.map(row => row.segment),
+			'UTC',
+			'http://localhost',
+			graphicsPreparationBudget.background,
+			{ startDate: date.toString(), days },
+		);
+		const preview = await resolveGraphicsPreviewPosition(repository, channel, 5000, 'UTC', 'http://localhost', true, days);
+		expect(preview.preview.context).toMatchObject({ next: { title: next.title, start: next.start }, airings: { next: { title: next.title } } });
+		expect(preview.preview.context.upcoming).toEqual(live?.contexts?.get(current.id)?.upcoming);
+		expect(preview.preview.context.airings.upcoming).toEqual(live?.contexts?.get(current.id)?.airings.upcoming);
+		expect(preview.preview.context.upcoming.map(listing => listing.title)).toEqual([next.title]);
+	}
+	finally {
+		dateNow.mockRestore();
+		instantNow.mockRestore();
+		await state.close();
+	}
+});
+
+it.each(['scheduled', 'drift'] as const)('uses overnight Single Block listings with %s timing while retaining actual items', async boundary => {
+	const state = await fixture();
+	const date = Temporal.Now.plainDateISO('UTC');
+	const midnight = date.toZonedDateTime('UTC').epochMilliseconds;
+	const now = midnight + 1000;
+	const dateNow = vi.spyOn(Date, 'now').mockReturnValue(now);
+	const instantNow = vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.fromEpochMilliseconds(now));
+	try {
+		const { repository } = state;
+		const program = await repository.createProgram(programCreateSchema.parse({ name: 'Music programme', metadata: { showcase_actor: 'DJ' },
+			config: { type: 'content', source: { type: 'library-query', libraryId: randomUUID(), filter: {} }, strategy: { type: 'sequential' } } }));
+		const base = '<programme start="{{ start }}" stop="{{ stop }}" channel="{{ channel.id }}">';
+		const assigned = await repository.guideTemplates.save({ name: 'Block labels', description: '', sources: {
+			...BUILTIN_GUIDE_TEMPLATE.sources,
+			block: base + '<title>{{ block.title }} Hour</title><sub-title>{{ program.metadata.showcase_actor }}</sub-title></programme>',
+		} });
+		const channel = await repository.createChannel(channelCreateSchema.parse({
+			name: 'Music station', number: '27', guideTemplateId: assigned.id, graphicsPresetId: graphicsExamples[1]!.id,
+		}));
+		const first = randomUUID();
+		const second = randomUUID();
+		const firstTitle = boundary === 'scheduled' ? 'Indie' : '';
+		const blockTitle = `${firstTitle || program.name} Hour`;
+		const template = await repository.createScheduleTemplate(scheduleTemplateCreateSchema.parse({
+			name: 'Music blocks', slots: [
+				{ id: first, startSeconds: 0, programId: program.id, guide: { mode: 'block', boundary, title: firstTitle } },
+				{ id: second, startSeconds: 10, programId: program.id, guide: { mode: 'block', boundary: 'drift', title: 'Jazz' } },
+			],
+			boundaries: [
+				{ id: randomUUID(), leftSlotId: first, rightSlotId: second, targetSeconds: 10 },
+				{ id: randomUUID(), leftSlotId: second, rightSlotId: first, targetSeconds: SECONDS_PER_SCHEDULING_DAY },
+			],
+		}));
+		await repository.setChannelSchedule(channel.id, channelScheduleConfigSchema.parse({ defaultTemplateId: template.id }));
+		const unrelatedSlot = randomUUID();
+		await repository.createScheduleTemplate(scheduleTemplateCreateSchema.parse({
+			name: 'Unrelated block', slots: [
+				{ id: unrelatedSlot, startSeconds: 0, programId: program.id, guide: { mode: 'block', title: '' } },
+			],
+			boundaries: [{ id: randomUUID(), leftSlotId: unrelatedSlot, rightSlotId: unrelatedSlot, targetSeconds: SECONDS_PER_SCHEDULING_DAY }],
+		}));
+		const start = midnight - 5000;
+		const instant = (offset: number) => new Date(start + offset).toISOString();
+		const owner = { channelId: channel.id, templateId: template.id, slotId: first, programId: program.id };
+		const intro = segment(start, start + 7000, { ...owner, title: 'First video' });
+		const split = segment(start + 7000, start + 12000, { ...owner, title: 'Second video', playbackParts: [
+			{ playbackPath: '/media/a.mp4', durationSeconds: 4 }, { playbackPath: '/media/b.mp4', durationSeconds: 1 },
+		] });
+		const guideEnd = date.add({ days: XMLTV_EPG_DAYS }).toZonedDateTime('UTC').epochMilliseconds;
+		const longBlockEnd = date.add({ days: XMLTV_EPG_DAYS + 1 }).toZonedDateTime('UTC').epochMilliseconds;
+		const outro = segment(start + 12000, longBlockEnd, { ...owner, slotId: second, title: 'Jazz video' });
+		const segments = [intro, split, outro];
+		repository.commitMaterializedTimeline({
+			channelId: channel.id, windowStart: intro.start, windowEnd: outro.finish, replaceFrom: intro.start,
+			committedAt: new Date().toISOString(), continuationAt: outro.finish, inputFingerprint: 'graphics-test',
+			baseState: [], finalState: [], issues: [],
+			segments: segments.map(segment => ({ segment, mediaSnapshot: null, stateDelta: [] })),
+			guideOccurrences: [
+				{ ...owner, id: randomUUID(), scheduleLayerId: null, start: instant(0), finish: instant(10000), actualStart: instant(0), actualFinish: instant(12000) },
+				{ ...owner, id: randomUUID(), slotId: second, scheduleLayerId: null, start: instant(10000), finish: outro.finish, actualStart: outro.start, actualFinish: outro.finish },
+			],
+		});
+		const templateReads = vi.spyOn(repository, 'listScheduleTemplates');
+		const programReads = vi.spyOn(repository, 'listPrograms');
+		const slotReads = vi.spyOn(repository, 'guideBlockSlotsForIds');
+		const programNames = vi.spyOn(repository, 'guideProgramsForIds');
+		const labels = (await preparePlayoutGraphicsLabels(
+			repository,
+			channel,
+			segments,
+			'UTC',
+			'http://localhost',
+			2000,
+			{ startDate: date.toString(), days: XMLTV_EPG_DAYS },
+		))?.contexts;
+		const firstPart = labels?.get(graphicsContextKey(intro, midnight));
+		expect(Date.parse(firstPart?.now?.start ?? '')).toBe(midnight);
+		expect(firstPart).toMatchObject({
+			now: { title: blockTitle, subtitle: 'DJ', finish: instant(boundary === 'scheduled' ? 10000 : 12000) },
+			next: { title: boundary === 'scheduled' ? 'Second video' : 'Jazz Hour' },
+			airings: { now: { title: 'First video', start: intro.start }, next: { title: 'Second video' } },
+		});
+		expect(labels?.get(split.id)?.now?.title).toBe(blockTitle);
+		const secondPart = labels?.get(graphicsContextKey(split, start + 11000));
+		expect(secondPart?.now?.title).toBe(boundary === 'scheduled' ? 'Second video' : blockTitle);
+		expect(secondPart?.next?.title).toBe('Jazz Hour');
+		expect(Date.parse(secondPart?.next?.finish ?? '')).toBe(guideEnd);
+		expect(secondPart?.airings.now?.title).toBe('Second video');
+
+		const midnightPreview = await resolveGraphicsPreviewPosition(repository, channel, 5000, 'UTC', 'http://localhost');
+		expect(midnightPreview.preview).toEqual({ availability: 'available', context: firstPart,
+			position: { at: instant(5000), timeZone: 'UTC' },
+		});
+		const scrubbed = await resolveGraphicsPreviewPosition(repository, channel, 11000, 'UTC', 'http://localhost');
+		expect(scrubbed.preview).toEqual({ availability: 'available', context: secondPart,
+			position: { at: instant(11000), timeZone: 'UTC' },
+		});
+		expect(templateReads).not.toHaveBeenCalled();
+		expect(programReads).not.toHaveBeenCalled();
+		expect(slotReads.mock.calls.every(([ids]) => ids.length === 2 && ids.includes(first) && ids.includes(second))).toBe(true);
+		if (boundary === 'scheduled') {
+			expect(programNames).not.toHaveBeenCalled();
+		}
+		else {
+			expect(programNames.mock.calls).toEqual(Array.from({ length: 3 }, () => [[program.id]]));
+		}
+	}
+	finally {
+		dateNow.mockRestore();
+		instantNow.mockRestore();
+		await state.close();
+	}
+});
+
+it('recovers block labels for older commits from the channel’s assigned template', async () => {
+	const state = await fixture();
+	try {
+		const { repository } = state;
+		const channel = await repository.createChannel(channelCreateSchema.parse({ number: '16', name: 'Legacy guide' }));
+		const program = await repository.createProgram(programCreateSchema.parse({ name: 'Legacy Program',
+			config: { type: 'content', source: { type: 'library-query', libraryId: randomUUID(), filter: {} }, strategy: { type: 'sequential' } } }));
+		const slotId = randomUUID();
+		const template = await repository.createScheduleTemplate(scheduleTemplateCreateSchema.parse({
+			name: 'Legacy template',
+			slots: [{ id: slotId, startSeconds: 0, programId: program.id, guide: { mode: 'block', title: 'Legacy block' } }],
+			boundaries: [{ id: randomUUID(), leftSlotId: slotId, rightSlotId: slotId, targetSeconds: SECONDS_PER_SCHEDULING_DAY }],
+		}));
+		await repository.setChannelSchedule(channel.id, channelScheduleConfigSchema.parse({ defaultTemplateId: template.id }));
+		const date = Temporal.Now.plainDateISO('UTC').add({ days: 1 });
+		const midnight = date.toZonedDateTime('UTC').epochMilliseconds;
+		const item = segment(midnight, midnight + 180000, { channelId: channel.id, templateId: template.id, slotId, programId: program.id });
+		repository.commitMaterializedTimeline({
+			channelId: channel.id, windowStart: item.start, windowEnd: item.finish, replaceFrom: item.start,
+			committedAt: new Date().toISOString(), continuationAt: item.finish, inputFingerprint: 'legacy-graphics-test',
+			baseState: [], finalState: [], issues: [], segments: [{ segment: item, mediaSnapshot: null, stateDelta: [] }],
+		});
+		const templateReads = vi.spyOn(repository, 'listScheduleTemplates');
+		const contexts = await prepareGraphicsContexts(repository, channel, [item], [item], 'UTC', 'http://localhost');
+		expect(contexts.get(item.id)).toMatchObject({ now: { title: 'Legacy block' }, airings: { now: { title: item.title } } });
+		expect(templateReads.mock.calls).toEqual([[[template.id]]]);
 	}
 	finally {
 		await state.close();
@@ -430,6 +629,30 @@ describe('channel graphics', () => {
 		}
 		finally {
 			await state.close();
+		}
+	});
+
+	it('prepares the intrinsic overlay size for a timed dynamic RTSP item', async () => {
+		const { repository, root, close } = await fixture();
+		try {
+			const layer = { ...shapedFixture.layers[0], timing: { mode: 'once', phase: 2000, fade: 500, hold: 1000 } };
+			const preset = repository.graphics.save({ name: 'Timed RTSP graphic', yaml: JSON.stringify({ version: 1, layers: [layer] }) });
+			const channel = await repository.createChannel(channelCreateSchema.parse({ number: '8', name: 'Camera', graphicsPresetId: preset.id }));
+			const at = Date.now();
+			const span = segment(at, at + 5000, { channelId: channel.id });
+			const files = new Map([['day.json', JSON.stringify({ version: ETV_PLAYOUT_VERSION, items: [{
+				id: `external:${span.id}:2026-01-15`, start: span.start, finish: span.finish,
+				source: { source_type: 'dynamic', uri: 'http://127.0.0.1/resolved-item' },
+			}] })]]);
+			const snapshots = await GraphicsSnapshots.open(path.join(root, 'snapshots'));
+			const result = await decorateGraphics(root, repository.graphics.preparePresets(new Set([preset.id])), channel, [span], files, () => false, snapshots);
+			const [{ graphics: [published] }] = JSON.parse(result.files.get('day.json')!).items;
+			const { width, height } = await sharp(published.source.path).metadata();
+			expect(result.rtspSizes.get(published.source.path)).toMatchObject({ width, height });
+			expect(published.source.source_type).toBe('local');
+		}
+		finally {
+			await close();
 		}
 	});
 

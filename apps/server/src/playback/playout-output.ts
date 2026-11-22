@@ -22,6 +22,9 @@ import {
 /** Maximum source span exposed through one fallback playout item. */
 export const FALLBACK_ITEM_MAX_MILLISECONDS = 5 * 60 * 1_000;
 
+/** Publish today and tomorrow even when the public Guide is shorter. */
+export const MIN_PLAYOUT_DAYS = 2;
+
 /** Loopback publisher used when a segment has no local file. */
 export interface RemoteMediaPublishOptions {
 	origin: string;
@@ -59,6 +62,87 @@ function elapsedMilliseconds(start: Temporal.Instant, finish: Temporal.Instant):
 	return finish.since(start).total({ unit: 'milliseconds' });
 }
 
+/** Clip one committed segment to the daily document being published. */
+function segmentWindow(segment: TimelineSegment, windowStart: Temporal.Instant, windowEnd: Temporal.Instant) {
+	const segmentStart = Temporal.Instant.from(segment.start);
+	const segmentFinish = Temporal.Instant.from(segment.finish);
+	const start = Temporal.Instant.compare(segmentStart, windowStart) < 0 ? windowStart : segmentStart;
+	const finish = Temporal.Instant.compare(segmentFinish, windowEnd) > 0 ? windowEnd : segmentFinish;
+	return Temporal.Instant.compare(start, finish) < 0 ? { segmentStart, segmentFinish, start, finish } : null;
+}
+
+/** Physical playback timing shared by publication and graphics label preparation. */
+interface PlayoutPart {
+	index: number;
+	playbackPath: string;
+	start: Temporal.Instant;
+	finish: Temporal.Instant;
+	inPointMs: number;
+	outPointMs: number | null;
+	multipart: boolean;
+}
+
+/** Expand the clipped source offsets into the physical parts that will actually play. */
+function playoutPartSpans(segment: TimelineSegment, { segmentStart, segmentFinish, start, finish }: NonNullable<ReturnType<typeof segmentWindow>>): PlayoutPart[] {
+	if (segment.role === 'dead-air' || !segment.playbackPath) {
+		return [];
+	}
+
+	const segmentDurationMs = Math.round(elapsedMilliseconds(segmentStart, segmentFinish));
+	const sourceStartMs = Math.round(segment.sourceStartSeconds * 1_000);
+	const parts = (segment.playbackParts?.length ?? 0) > 0
+		? segment.playbackParts!.map((part) => ({
+			playbackPath: part.playbackPath,
+			durationMs: Math.round(part.durationSeconds * 1_000),
+		}))
+		: [{
+			playbackPath: segment.playbackPath,
+			durationMs: Math.max(
+				Math.round((segment.sourceFinishSeconds ?? 0) * 1_000),
+				sourceStartMs + segmentDurationMs,
+			),
+		}];
+	const virtualStartMs = sourceStartMs + Math.round(elapsedMilliseconds(segmentStart, start));
+	const virtualFinishMs = virtualStartMs + Math.round(elapsedMilliseconds(start, finish));
+	const output: PlayoutPart[] = [];
+	let partStartMs = 0;
+	for (const [index, part] of parts.entries()) {
+		const partFinishMs = partStartMs + part.durationMs;
+		const overlapStartMs = Math.max(virtualStartMs, partStartMs);
+		const overlapFinishMs = Math.min(virtualFinishMs, partFinishMs);
+		if (overlapStartMs < overlapFinishMs) {
+			const itemStartOffsetMs = overlapStartMs - virtualStartMs;
+			const itemFinishOffsetMs = overlapFinishMs - virtualStartMs;
+			const itemStart = start.add({ milliseconds: itemStartOffsetMs });
+			const itemFinish = start.add({ milliseconds: itemFinishOffsetMs });
+			const inPointMs = overlapStartMs - partStartMs;
+			const outPointMs = overlapFinishMs < partFinishMs
+				|| (parts.length === 1 && segment.sourceFinishSeconds !== null)
+				? overlapFinishMs - partStartMs
+				: null;
+			output.push({ index, playbackPath: part.playbackPath, start: itemStart, finish: itemFinish,
+				inPointMs, outPointMs, multipart: parts.length > 1 });
+		}
+		partStartMs = partFinishMs;
+		if (partStartMs >= virtualFinishMs) {
+			break;
+		}
+	}
+	return output;
+}
+
+/** Return the exact label sampling instants without opening media or signing source URLs. */
+export function playoutItemStarts(segment: TimelineSegment, windowStart: Temporal.Instant, windowEnd: Temporal.Instant): number[] {
+	const bounds = segmentWindow(segment, windowStart, windowEnd);
+	if (!bounds) {
+		return [];
+	}
+	if (segment.externalSourceType && segment.programId) {
+		return [bounds.start.epochMilliseconds];
+	}
+	return playoutPartSpans(segment, bounds).map(part => part.start.epochMilliseconds);
+}
+
 /** Clip one materialized segment to a daily window and expand its physical playback parts. */
 export function playoutItems(
 	segment: TimelineSegment,
@@ -70,13 +154,11 @@ export function playoutItems(
 	video?: PreparedAudio,
 	remoteMedia?: RemoteMediaPublishOptions,
 ): EtvPlayoutItem[] {
-	const segmentStart = Temporal.Instant.from(segment.start);
-	const segmentFinish = Temporal.Instant.from(segment.finish);
-	const start = Temporal.Instant.compare(segmentStart, windowStart) < 0 ? windowStart : segmentStart;
-	const finish = Temporal.Instant.compare(segmentFinish, windowEnd) > 0 ? windowEnd : segmentFinish;
-	if (Temporal.Instant.compare(start, finish) >= 0) {
+	const bounds = segmentWindow(segment, windowStart, windowEnd);
+	if (!bounds) {
 		return [];
 	}
+	const { segmentStart, start, finish } = bounds;
 
 	if (segment.externalSourceType && segment.programId) {
 		if (!remoteMedia) {
@@ -104,84 +186,45 @@ export function playoutItems(
 			: [{ type: 'http', live, ...item }];
 	}
 
-	if (segment.role === 'dead-air' || !segment.playbackPath) {
-		return [];
-	}
-
-	const segmentDurationMs = Math.round(elapsedMilliseconds(segmentStart, segmentFinish));
-	const sourceStartMs = Math.round(segment.sourceStartSeconds * 1_000);
-	const parts = (segment.playbackParts?.length ?? 0) > 0
-		? segment.playbackParts!.map((part) => ({
-			playbackPath: part.playbackPath,
-			durationMs: Math.round(part.durationSeconds * 1_000),
-		}))
-		: [{
-			playbackPath: segment.playbackPath,
-			durationMs: Math.max(
-				Math.round((segment.sourceFinishSeconds ?? 0) * 1_000),
-				sourceStartMs + segmentDurationMs,
-			),
-		}];
-	const virtualStartMs = sourceStartMs + Math.round(elapsedMilliseconds(segmentStart, start));
-	const virtualFinishMs = virtualStartMs + Math.round(elapsedMilliseconds(start, finish));
 	const output: EtvPlayoutItem[] = [];
-	let partStartMs = 0;
-	for (const [index, part] of parts.entries()) {
-		const partFinishMs = partStartMs + part.durationMs;
-		const overlapStartMs = Math.max(virtualStartMs, partStartMs);
-		const overlapFinishMs = Math.min(virtualFinishMs, partFinishMs);
-		if (overlapStartMs < overlapFinishMs) {
-			const itemStartOffsetMs = overlapStartMs - virtualStartMs;
-			const itemFinishOffsetMs = overlapFinishMs - virtualStartMs;
-			const itemStart = start.add({ milliseconds: itemStartOffsetMs });
-			const itemFinish = start.add({ milliseconds: itemFinishOffsetMs });
-			const inPointMs = overlapStartMs - partStartMs;
-			const outPointMs = overlapFinishMs < partFinishMs
-				|| (parts.length === 1 && segment.sourceFinishSeconds !== null)
-				? overlapFinishMs - partStartMs
-				: null;
-			const remote = parseRemotePlaybackReference(part.playbackPath);
-			const shared = {
-				id: `${segment.id}:${date}${parts.length > 1 ? `:${index}` : ''}`,
-				start: itemStart.toString(),
-				finish: itemFinish.toString(),
-				subtitle: subtitles?.get(segment.id)?.[index] ?? null,
-				audioStreamIndex: audio?.get(segment.id)?.[index] ?? null,
-				videoStreamIndex: video?.get(segment.id)?.[index] ?? null,
-				inPointMs: inPointMs === 0 ? null : inPointMs,
-				outPointMs,
-			};
-			if (remote) {
-				if (!remoteMedia) {
-					throw new Error('Remote media needs a signed playback address');
-				}
+	for (const { index, playbackPath, start: itemStart, finish: itemFinish, inPointMs, outPointMs, multipart } of playoutPartSpans(segment, bounds)) {
+		const remote = parseRemotePlaybackReference(playbackPath);
+		const shared = {
+			id: `${segment.id}:${date}${multipart ? `:${index}` : ''}`,
+			start: itemStart.toString(),
+			finish: itemFinish.toString(),
+			subtitle: subtitles?.get(segment.id)?.[index] ?? null,
+			audioStreamIndex: audio?.get(segment.id)?.[index] ?? null,
+			videoStreamIndex: video?.get(segment.id)?.[index] ?? null,
+			inPointMs: inPointMs === 0 ? null : inPointMs,
+			outPointMs,
+		};
+		if (remote) {
+			if (!remoteMedia) {
+				throw new Error('Remote media needs a signed playback address');
+			}
 
-				const expiresAt = itemFinish.epochMilliseconds + MEDIA_STREAM_GRACE_MILLISECONDS;
-				const signature = signMediaStream(
-					remoteMedia.secret,
-					expiresAt,
+			const expiresAt = itemFinish.epochMilliseconds + MEDIA_STREAM_GRACE_MILLISECONDS;
+			const signature = signMediaStream(
+				remoteMedia.secret,
+				expiresAt,
+				remote.mediaServerId,
+				remote.partId,
+			);
+			output.push({
+				type: 'http',
+				uri: mediaStreamUrl(
+					remoteMedia.origin,
 					remote.mediaServerId,
 					remote.partId,
-				);
-				output.push({
-					type: 'http',
-					uri: mediaStreamUrl(
-						remoteMedia.origin,
-						remote.mediaServerId,
-						remote.partId,
-						expiresAt,
-						signature,
-					),
-					...shared,
-				});
-			}
-			else {
-				output.push({ type: 'local', path: part.playbackPath, ...shared });
-			}
+					expiresAt,
+					signature,
+				),
+				...shared,
+			});
 		}
-		partStartMs = partFinishMs;
-		if (partStartMs >= virtualFinishMs) {
-			break;
+		else {
+			output.push({ type: 'local', path: playbackPath, ...shared });
 		}
 	}
 	return output;

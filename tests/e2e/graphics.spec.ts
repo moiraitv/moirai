@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Locator } from '@playwright/test';
-import { emptyGraphicsMedia, graphicsExampleIds, MAX_GRAPHICS_TEXT_LENGTH } from '@moirai/shared';
+import { emptyGraphicsContext, emptyGraphicsMedia, graphicsExampleIds, MAX_GRAPHICS_TEXT_LENGTH, sampleGraphicsContext } from '@moirai/shared';
 import { parse } from 'yaml';
 import { authenticateAdministrator } from './authentication';
 
@@ -188,8 +189,8 @@ test('finds and inserts music video fields and renders them in the channel previ
 	const album = 'Night Signals';
 	await page.route('**/api/v1/channels', route => route.fulfill({ json: [channel] }));
 	await page.route('**/api/v1/graphics/preview-context?**', route => route.fulfill({ json: {
-		availability: 'available', context: { channel, media: { ...emptyGraphicsMedia, kind: 'music-video', artists, album },
-			now: null, next: null, upcoming: [] },
+		availability: 'available', context: { ...emptyGraphicsContext(channel),
+			media: { ...emptyGraphicsMedia, kind: 'music-video', artists, album } },
 	} }));
 
 	await page.goto('/graphics/new');
@@ -211,6 +212,127 @@ test('finds and inserts music video fields and renders them in the channel previ
 	await editor.getByRole('combobox', { name: 'Preview channel' }).click();
 	await editor.getByRole('option', { name: /Music TV/ }).click();
 	await expect(editor.locator('.graphics-canvas')).toContainText(`${artists.join(', ')} ${album}`);
+});
+
+test('inspects, searches, and copies the same Liquid values that the canvas receives while scrubbing', async ({ page, context }) => {
+	await authenticateAdministrator(page);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+	const channel = { id: randomUUID(), number: '23', name: 'Alpine TV', logo: null };
+	const playing = { ...sampleGraphicsContext.now!, title: 'Ridge Crossing' };
+	const nextAiring = { ...sampleGraphicsContext.next!, title: 'Base Camp' };
+	const channelContext = {
+		...sampleGraphicsContext, channel, media: { ...emptyGraphicsMedia, title: playing.title, cast: [{ name: 'Dana Summers', role: null }] },
+		program: { metadata: { showcase_actor: 'Sigourney Weaver', empty_credit: '' } },
+		airings: { now: playing, next: nextAiring, upcoming: [nextAiring] },
+	};
+	await page.route('**/api/v1/channels', route => route.fulfill({ json: [channel] }));
+	let releaseGap!: () => void;
+	const gapResponse = new Promise<void>(resolve => {
+		releaseGap = resolve;
+	});
+	await page.route('**/api/v1/graphics/preview-context?**', async route => {
+		const elapsed = Number(new URL(route.request().url()).searchParams.get('elapsedMs'));
+		if (elapsed === 5200) {
+			await route.abort();
+			return;
+		}
+		const gap = elapsed === 5100;
+		if (gap) {
+			await gapResponse;
+		}
+		await route.fulfill({ json: {
+			availability: gap ? 'gap' : 'available',
+			context: gap ? { ...emptyGraphicsContext(channel), now: { ...sampleGraphicsContext.now!, title: 'No programming' } } : channelContext,
+			position: { at: gap ? '2026-11-20T22:32:07Z' : '2026-11-20T22:32:06Z', timeZone: 'America/Los_Angeles' },
+		} });
+	});
+
+	await page.goto('/graphics/new');
+	const editor = page.getByRole('dialog', { name: 'New Graphics Preset' });
+	await addLayer(editor, 'text');
+	await editor.getByRole('textbox', { name: 'Text or Liquid template' }).fill('{{ media.title }}');
+	const trigger = editor.getByRole('button', { name: 'Inspect values' });
+	const panel = editor.getByRole('dialog', { name: 'Inspect values' });
+	const search = panel.getByRole('searchbox', { name: 'Search fields or values' });
+	await trigger.click();
+	await expect(search).toBeFocused();
+	await expect(panel).toContainText('Moirai TV (sample) · 14:27:41');
+	const picker = editor.getByRole('combobox', { name: 'Preview channel' });
+	await picker.click();
+	await editor.getByRole('option', { name: /Alpine TV/ }).click();
+	await expect(panel).toContainText('Alpine TV · 14:32:06');
+	await expect(panel.locator('time')).toHaveAttribute('datetime', '2026-11-20T22:32:06Z');
+	const row = (path: string) => panel.locator('dl > div').filter({ has: page.getByRole('button', { name: `Copy ${path}`, exact: true }) });
+	await expect(editor.locator('.graphics-canvas')).toContainText(playing.title);
+	await expect(row('media.title')).toContainText(playing.title);
+	await expect(row('now.title')).toContainText(sampleGraphicsContext.now!.title);
+	await expect(row('airings.next.title')).toContainText(nextAiring.title);
+	await expect(row('channel.number')).toContainText(channel.number);
+	await expect(row('program.metadata.empty_credit')).toContainText('Blank');
+	await search.fill('dana summers');
+	await expect(row('media.cast[0].name')).toContainText('Dana Summers');
+	await expect(row('media.title')).toHaveCount(0);
+	await panel.getByRole('button', { name: 'Copy media.cast[0].name', exact: true }).click();
+	await expect(panel.getByRole('status').getByText('Liquid expression copied', { exact: true })).toBeVisible();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('{{ media.cast[0].name }}');
+	await search.fill('empty_credit');
+	await expect(row('program.metadata.empty_credit')).toContainText('Blank');
+	await search.fill('media.subtitle');
+	await expect(row('media.subtitle')).toContainText('Missing');
+	await search.fill('a value that is absent');
+	await expect(panel.getByText('No matching fields.')).toBeVisible();
+	await search.clear();
+	await expect(row('channel.number')).toContainText(channel.number);
+	await expect(row('media.title')).toContainText(playing.title);
+
+	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
+	try {
+		await slider.press('ArrowRight');
+		await expect(panel.getByText('Loading schedule…')).toBeVisible();
+		await expect(row('media.title')).toHaveCount(0);
+	}
+	finally {
+		releaseGap();
+	}
+	await expect(panel.getByText('Schedule gap')).toBeVisible();
+	await expect(panel.locator('time')).toHaveText('14:32:07');
+	await expect(row('now.title')).toContainText('No programming');
+	await expect(row('media')).toContainText('Missing');
+	await slider.press('ArrowRight');
+	await expect(panel.getByText('Could not load schedule values.')).toBeVisible();
+	await expect(panel.getByText('No programming')).toHaveCount(0);
+	await slider.press('Escape');
+	await expect(panel).toBeHidden();
+	await expect(trigger).toBeFocused();
+	await expect(editor).toBeVisible();
+});
+
+test('expands the values inspector on large screens and fits above the controls on narrow screens', async ({ page }) => {
+	await page.setViewportSize({ width: 1600, height: 1150 });
+	await authenticateAdministrator(page);
+	await page.goto('/graphics/new');
+	const editor = page.getByRole('dialog', { name: 'New Graphics Preset' });
+	const trigger = editor.getByRole('button', { name: 'Inspect values' });
+	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
+	const panel = editor.getByRole('dialog', { name: 'Inspect values' });
+	await trigger.click();
+	const wideBounds = (await panel.boundingBox())!;
+	const rem = await page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize));
+	expect(wideBounds.width).toBeCloseTo(48 * rem, 0);
+	expect(wideBounds.height).toBeCloseTo(42 * rem, 0);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await expect.poll(async () => {
+		const [bounds, anchor] = await Promise.all([panel.boundingBox(), slider.boundingBox()]);
+		return bounds!.y + bounds!.height - anchor!.y;
+	}).toBeLessThanOrEqual(0);
+	await expect(panel).toBeInViewport({ ratio: 1 });
+	const picker = editor.getByRole('combobox', { name: 'Preview channel' });
+	await picker.click();
+	await editor.getByRole('option', { name: 'Sample channel' }).click();
+	await expect(panel).toBeVisible();
+	await panel.getByRole('button', { name: 'Close values' }).click();
+	await expect(panel).toBeHidden();
+	await expect(trigger).toBeFocused();
 });
 
 test('distinguishes preset loading failure from a preparation warning failure', async ({ page }) => {
@@ -242,7 +364,7 @@ test('distinguishes preset loading failure from a preparation warning failure', 
 		expect(context.ok()).toBe(true);
 		expect(await context.json()).toEqual({
 			availability: 'unavailable',
-			context: { channel: { name: 'Graphics test station', number }, media: null, now: null, next: null, upcoming: [] },
+			context: emptyGraphicsContext({ name: 'Graphics test station', number }),
 		});
 
 		await page.goto('/graphics/new');
@@ -293,11 +415,95 @@ test('keeps wall-clock layers visible in layout and directs timing checks to the
 	await expect(editor.getByRole('checkbox', { name: 'Show wall-clock layers outside their scheduled times' })).toBeChecked();
 	const layer = editor.getByRole('button', { name: 'Select layer 1' });
 	await expect(layer).toContainText('Moirai TV');
-	const opacity = await layer.evaluate(element => getComputedStyle(element).opacity);
+	const artwork = layer.locator('.graphics-layer-text');
+	const opacity = await artwork.evaluate(element => getComputedStyle(element).opacity);
 	expect(Number(opacity)).toBeGreaterThan(0.25);
 	await editor.getByRole('slider', { name: /Elapsed time/ }).press('End');
-	await expect(layer).toHaveCSS('opacity', opacity);
+	await expect(artwork).toHaveCSS('opacity', opacity);
 	await expect(editor.getByRole('button', { name: 'Preview', exact: true })).toBeEnabled();
+});
+
+test('hides selected artwork after its fade and keeps the editing controls active', async ({ page }) => {
+	await authenticateAdministrator(page);
+	await page.goto('/graphics/new');
+	const editor = page.getByRole('dialog');
+	await addLayer(editor, 'shape');
+	await editor.getByLabel('Visibility').selectOption('once');
+	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
+	const layer = editor.getByRole('button', { name: 'Select layer 1' });
+	const artwork = layer.locator('img');
+	const phase = Number(await editor.getByLabel('Delay or phase (ms)').inputValue());
+	const fade = Number(await editor.getByLabel('Each fade (ms)').inputValue());
+	await slider.evaluate((input: HTMLInputElement, time) => {
+		input.value = String(time);
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	}, phase + fade + 100);
+	await expect(artwork).toHaveCSS('opacity', '1');
+	await slider.press('End');
+	await expect(artwork).toHaveCSS('opacity', '0');
+	await expect(layer).toHaveCSS('outline-style', 'solid');
+	const width = editor.getByLabel('Width (px)', { exact: true });
+	const previous = Number(await width.inputValue());
+	await editor.getByRole('button', { name: 'Resize layer e' }).press('Shift+ArrowRight');
+	await expect.poll(async () => Number(await width.inputValue())).toBeGreaterThan(previous);
+});
+
+test('repositions attached artwork when an uploaded font loads or is deleted', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const font = await readFile('vendor/ersatztv-next/crates/ffpipeline/tests/fixtures/fonts/etv_box.ttf');
+	const response = await page.request.post('/api/v1/graphics/assets', { headers, multipart: {
+		file: { name: 'ETV Box.ttf', mimeType: 'font/ttf', buffer: font },
+	} });
+	expect(response.ok()).toBe(true);
+	const { id: fontId } = await response.json();
+	let release!: () => void;
+	const hold = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	await page.route(`**/api/v1/graphics/assets/${fontId}`, async route => {
+		await hold;
+		await route.continue();
+	});
+	try {
+		await page.goto('/graphics/new');
+		const editor = page.getByRole('dialog');
+		const textId = randomUUID();
+		const common = {
+			anchor: 'top_left', horizontalMargin: 5, verticalMargin: 5, opacity: 100, withinSource: false, timing: { mode: 'always' },
+		};
+		await editor.getByRole('button', { name: 'YAML', exact: true }).click();
+		await editor.getByRole('textbox', { name: 'Graphics YAML' }).fill(JSON.stringify({ version: 1, layers: [
+			{ ...common, id: textId, kind: 'text', text: 'AAAA[box]AAAA[/box]', style: { color: '#FFFFFF', size: 100, fontId },
+				styles: { box: { color: '#FFFFFF', size: 100, fontId } } },
+			{ ...common, id: randomUUID(), kind: 'shape', shape: { primitive: 'rectangle', width: 100, height: 100, fill: '#FF0000', stroke: '#000000', strokeWidth: 0, radius: 0 },
+				attachment: { layerId: textId, anchor: 'top_right', offsetX: 0, offsetY: 0 } },
+		] }));
+		await editor.getByRole('button', { name: 'Visual', exact: true }).click();
+		const text = editor.locator(`[data-graphics-source="${textId}"]`);
+		const shape = editor.getByRole('button', { name: 'Select layer 1' });
+		await editor.getByText('Manage assets', { exact: true }).click();
+		await expect(text.locator('span')).toHaveCount(2);
+		await expect(shape.locator('img')).toBeVisible();
+		const before = (await shape.boundingBox())!.x;
+		const width = (await text.boundingBox())!.width;
+		release();
+		await expect.poll(() => page.evaluate(id =>
+			[...document.fonts].some(face => face.family.includes(id) && face.status === 'loaded'), fontId)).toBe(true);
+		for (const run of await text.locator('span').all()) {
+			await expect(run).toHaveCSS('font-family', new RegExp(fontId));
+		}
+		await expect.poll(async () => Math.abs((await text.boundingBox())!.width - width)).toBeGreaterThan(1);
+		await expect.poll(async () => Math.abs((await shape.boundingBox())!.x - before)).toBeGreaterThan(1);
+
+		await editor.getByRole('listitem').filter({ hasText: 'ETV Box.ttf' }).getByRole('button', { name: 'Delete', exact: true }).click();
+		await page.getByRole('button', { name: 'Delete Asset', exact: true }).click();
+		await expect.poll(async () => (await text.boundingBox())!.width).toBeCloseTo(width, 0);
+		await expect.poll(async () => (await shape.boundingBox())!.x).toBeCloseTo(before, 0);
+	}
+	finally {
+		release();
+		await page.request.delete(`/api/v1/graphics/assets/${fontId}`, { headers });
+	}
 });
 
 test('selects, positions, and reorders layers and previews the resulting draft', async ({ page }) => {
@@ -630,8 +836,7 @@ test('uses the latest channel and scrub position for editable Liquid labels', as
 
 		await route.fulfill({ json: {
 			availability: elapsed === 8500 ? 'gap' : 'available',
-			context: { channel, media: null, now: elapsed === 8500 ? null : { title: `${channel.name} at ${elapsed}` },
-				next: null, upcoming: [] },
+			context: { ...emptyGraphicsContext(channel), now: elapsed === 8500 ? null : { title: `${channel.name} at ${elapsed}` } },
 		} }).catch(() => undefined);
 	});
 

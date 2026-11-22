@@ -1,16 +1,15 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { graphicsShapeSvg, resolveGraphicsGeometry, type Channel, type GraphicsAsset, type GraphicsGeometry, type GraphicsLayer, type GraphicsRect, type GraphicsSize } from '@moirai/shared';
 import type { EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { graphicsAssetPath, graphicsDecoder, publishGraphicsFile, runGraphicsProcess } from './assets.js';
 import { graphicsDimensions } from './dimensions.js';
+import { writeGraphicsMedia } from './media.js';
 import { graphicsTiming, prepareGraphicsLayer, type GraphicsContext } from './render.js';
 import type { GraphicsSnapshots } from './snapshots.js';
 
-/** Maximum on-disk size of one generated lossless loop. */
-const loopLimit = 128 * 1024 * 1024;
 /** Source track information used for padded-output placement. */
 export interface GraphicsPrimary {
 	path: string;
@@ -88,7 +87,7 @@ export async function outputGeometry(video: Channel['video'], primary: GraphicsP
 }
 
 /** Rasterize vector shapes or encode a single transparent cycle of the source. */
-async function transformAsset(destination: string, source: string, layer: GraphicsLayer, geometry: GraphicsGeometry, crop: GraphicsRect, animated: boolean, ffmpeg: string): Promise<void> {
+async function transformAsset(destination: string, source: string, layer: GraphicsLayer, geometry: GraphicsGeometry, crop: GraphicsRect, animated: boolean, ffmpeg: string, alphaDecoder?: 'libvpx' | 'libvpx-vp9'): Promise<void> {
 	const { size, bounds, matrix } = geometry;
 	if (layer.kind === 'shape') {
 		const svg = graphicsShapeSvg(layer.shape);
@@ -97,8 +96,6 @@ async function transformAsset(destination: string, source: string, layer: Graphi
 		await publishGraphicsFile(destination, await sharp(Buffer.from(image)).timeout({ seconds: 1 }).png().toBuffer());
 		return;
 	}
-	await mkdir(path.dirname(destination), { recursive: true });
-	const temporary = `${destination}.${randomUUID()}`;
 	if (animated && /\.gif$/i.test(source)) {
 		const { delay } = await sharp(source, { animated: true }).metadata();
 		if (delay && delay.reduce((total, frame) => total + frame, 0) > 60_000) {
@@ -106,32 +103,17 @@ async function transformAsset(destination: string, source: string, layer: Graphi
 		}
 	}
 	const filter = [
-		'format=rgba', `scale=${Math.max(1, Math.round(size.width))}:${Math.max(1, Math.round(size.height))}`,
+		'format=rgba', `scale=${Math.max(1, Math.round(size.width))}:${Math.max(1, Math.round(size.height))}:flags=bicubic+accurate_rnd`,
 		'setsar=1', `rotate=${(layer.rotation ?? 0) * Math.PI / 180}:ow=${Math.ceil(bounds.width)}:oh=${Math.ceil(bounds.height)}:c=black@0`,
 		`crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}:exact=1`,
 	].join(',');
-	try {
-		await runGraphicsProcess(ffmpeg, [
-			'-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist', 'file', '-filter_threads', '1', '-threads', '2', '-noautorotate',
-			...(/\.(gif|apng)$/i.test(source) ? ['-ignore_loop', '1'] : []), '-i', source,
-			'-map', '0:v:0', '-an', '-sn', '-dn', '-vf', filter,
-			...(animated ? ['-t', '60', '-fs', String(loopLimit), '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-pix_fmt', 'bgra', '-f', 'matroska']
-				: ['-frames:v', '1', '-c:v', 'png', '-f', 'image2']), '-threads', '2', temporary,
-		], { timeout: 15_000, maxBuffer: 64 * 1024 });
-		if ((await stat(temporary)).size >= loopLimit) {
-			throw new Error('The transformed overlay exceeds the 128 MiB limit');
-		}
-		await rename(temporary, destination);
-	}
-	finally {
-		await rm(temporary, { force: true });
-	}
+	await writeGraphicsMedia(destination, source, animated, ffmpeg, filter, alphaDecoder);
 }
 
 /** Prepare geometry on demand so unrelated layers and invisible targets keep their own timing. */
 export function transformedGraphics(root: string, layers: readonly GraphicsLayer[], assets: Map<string, GraphicsAsset>, context: GraphicsContext, snapshots: GraphicsSnapshots, video: Channel['video'], primary: GraphicsPrimary | undefined, ffmpeg: string | null, ffprobe: string) {
 	const byId = new Map(layers.map(layer => [layer.id, layer]));
-	const sources = new Map<string, Promise<{ source: string; size: GraphicsSize; animated: boolean } | null>>();
+	const sources = new Map<string, ReturnType<typeof load>>();
 	const outputs = new Map<boolean, ReturnType<typeof outputGeometry>>();
 
 	/** Prepare an unscaled source and retain its intrinsic dimensions for dependent layers. */
@@ -140,20 +122,20 @@ export function transformedGraphics(root: string, layers: readonly GraphicsLayer
 			return null;
 		}
 		if (layer.kind === 'shape') {
-			return { source: layer.id, size: layer.shape, animated: false };
+			return { source: layer.id, size: layer.shape, animated: false, alphaDecoder: undefined };
 		}
 		if (layer.kind === 'media') {
 			const asset = assets.get(layer.assetId)!;
 			const source = await graphicsAssetPath(root, asset);
 			const size = await graphicsDimensions(source, asset.kind === 'video', ffprobe);
-			return { source, size, animated: asset.kind === 'video' || asset.format === 'gif' || asset.format === 'apng' };
+			return { source, size, animated: asset.kind === 'video' || asset.format === 'gif' || asset.format === 'apng', alphaDecoder: size.alphaDecoder };
 		}
 		const prepared = await prepareGraphicsLayer(root, { ...layer, timing: { mode: 'always' } }, assets, context, 0, snapshots, { width: null, height: null }, ffprobe);
 		if (!prepared) {
 			return null;
 		}
 		const source = prepared.source.path;
-		return { source, size: await graphicsDimensions(source, false, ffprobe), animated: false };
+		return { source, size: await graphicsDimensions(source, false, ffprobe), animated: false, alphaDecoder: undefined };
 	}
 
 	return async (layer: GraphicsLayer, duration: number): Promise<EtvMediaGraphicsLayer | null> => {
@@ -202,9 +184,9 @@ export function transformedGraphics(root: string, layers: readonly GraphicsLayer
 		if (crop.width <= 0 || crop.height <= 0) {
 			return null;
 		}
-		const hash = createHash('sha256').update(JSON.stringify([2, layer.kind === 'shape' ? layer.shape : path.basename(loaded.source), size, geometry.matrix, crop])).digest('hex');
+		const hash = createHash('sha256').update(JSON.stringify([3, layer.kind === 'shape' ? layer.shape : path.basename(loaded.source), size, geometry.matrix, crop, loaded.alphaDecoder])).digest('hex');
 		const source = await snapshots.use(`${hash}.${loaded.animated ? 'mkv' : 'png'}`, async destination =>
-			await transformAsset(destination, loaded.source, layer, geometry, crop, loaded.animated, ffmpeg ?? await graphicsDecoder(ffprobe)));
+			await transformAsset(destination, loaded.source, layer, geometry, crop, loaded.animated, ffmpeg ?? await graphicsDecoder(ffprobe), loaded.alphaDecoder));
 		const timing = graphicsTiming(layer.timing, duration);
 		return {
 			kind: 'media', source: { source_type: 'local', path: source }, location: 'top_left',

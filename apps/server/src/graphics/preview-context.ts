@@ -1,7 +1,8 @@
 import { Temporal } from '@js-temporal/polyfill';
-import { emptyGraphicsContext, type Channel, type GraphicsPreviewContext, type TimelineSegment } from '@moirai/shared';
+import { emptyGraphicsContext, XMLTV_EPG_DAYS, type Channel, type GraphicsPreviewContext, type TimelineSegment } from '@moirai/shared';
+import { MIN_PLAYOUT_DAYS } from '../playback/playout-output.js';
 import type { Repository } from '../repository/index.js';
-import { prepareGraphicsContexts } from './context.js';
+import { graphicsContextKey, prepareGraphicsContexts } from './context.js';
 import { graphicsPreparationBudget } from './segments.js';
 
 /** Internal preview selection. Only the path-free preview context is returned to the browser. */
@@ -20,11 +21,13 @@ export async function resolveGraphicsPreviewPosition(
 	timeZone: string,
 	publicUrl: string,
 	includeContext = true,
+	guideDays = XMLTV_EPG_DAYS,
 ): Promise<GraphicsPreviewPosition> {
 	const now = Temporal.Now.instant();
 	const today = now.toZonedDateTimeISO(timeZone).toPlainDate();
 	const start = today.subtract({ days: 1 }).toZonedDateTime(timeZone).toInstant();
-	const finish = today.add({ days: 2 }).toZonedDateTime(timeZone).toInstant();
+	const guideEnd = today.add({ days: Math.max(MIN_PLAYOUT_DAYS, guideDays) });
+	const finish = guideEnd.toZonedDateTime(timeZone).toInstant();
 	const rows = await repository.listMaterializedTimelineSegments(start.toString(), finish.toString(), channel.id);
 	const segments = rows.map(row => row.segment);
 	const reference = segments.find(item => item.role === 'primary'
@@ -36,23 +39,36 @@ export async function resolveGraphicsPreviewPosition(
 		channel, at, segment,
 		preview: { availability: 'unavailable', context: emptyGraphicsContext(channel) },
 	};
-	if (!reference) {
+	if (!reference && !segment) {
 		return position;
 	}
+	position.preview.position = { at: new Date(at).toISOString(), timeZone };
 	if (!segment || segment.role === 'dead-air') {
 		position.preview.availability = 'gap';
-		return position;
 	}
 
-	if (!includeContext) {
+	if (!includeContext || !segment) {
 		return position;
 	}
 	try {
 		const deadline = performance.now() + graphicsPreparationBudget.background;
-		const contexts = await prepareGraphicsContexts(repository, channel, segments, [segment], timeZone, publicUrl, () => deadline - performance.now());
-		const context = contexts.get(segment.id);
+		// An overnight reference can still be scrubbed before today's published range.
+		const sampleDate = Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(timeZone).toPlainDate();
+		const guideStart = Temporal.PlainDate.compare(sampleDate, today) < 0 ? sampleDate : today;
+		const contexts = await prepareGraphicsContexts(
+			repository,
+			channel,
+			segments,
+			[segment],
+			timeZone,
+			publicUrl,
+			() => deadline - performance.now(),
+			{ at, window: { startDate: guideStart.toString(), days: guideStart.until(guideEnd).days, rows } },
+		);
+		const context = contexts.get(graphicsContextKey(segment, at));
 		if (context) {
-			position.preview = { availability: 'available', context };
+			position.preview.availability = segment.role === 'dead-air' ? 'gap' : 'available';
+			position.preview.context = context;
 		}
 	}
 	catch {

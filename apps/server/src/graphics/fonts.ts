@@ -3,13 +3,8 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { GraphicsAsset } from '@moirai/shared';
+import { graphicsFontAlias, type GraphicsAsset } from '@moirai/shared';
 import { graphicsAssetPath, runGraphicsProcess } from './assets.js';
-
-/** Give every selected asset a private family name for this render. */
-export function graphicsFontAlias(id: string): string {
-	return `MoiraiGraphics-${id}`;
-}
 
 /** Escape private paths embedded in a Fontconfig XML document. */
 function xmlText(value: string): string {

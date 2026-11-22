@@ -1,6 +1,8 @@
 import { GraphicsClockSizeError, type GraphicsClock } from './clock.js';
+import { graphicsContextKey } from './context.js';
 import { validateEtvDocument, type EtvGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
-import { emptyGraphicsContext, hasGraphicsTransform, type Channel, type GraphicsContext } from '@moirai/shared';
+import { emptyGraphicsContext, hasGraphicsTransform, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
+import { graphicsDimensions } from './dimensions.js';
 import type { PreparedGraphicsPresets } from '../repository/graphics.js';
 import { graphicsAssignmentsForSegment, graphicsPreparationBudget, isGraphicsEligible, type GraphicsSegment } from './segments.js';
 import { GraphicsSnapshotBusyError, type GraphicsSnapshots } from './snapshots.js';
@@ -10,7 +12,7 @@ import { externalPlayoutSegmentId } from '../playback/external-media-reference.j
 
 /** A schema-validated document emitted by the scheduling worker. */
 interface PlayoutDocument {
-	items: Array<{ id: string; start: string; finish: string; source?: { path?: string }; tracks?: { video?: { stream_index?: number } }; graphics?: EtvGraphicsLayer[] }>;
+	items: Array<{ id: string; start: string; finish: string; source?: { path?: string; source_type?: string }; tracks?: { video?: { stream_index?: number } }; graphics?: EtvGraphicsLayer[] }>;
 }
 
 /** Return the remaining graphics preparation budget, including any live promotion. */
@@ -61,12 +63,13 @@ export async function decorateGraphics(
 	timeZone = 'UTC',
 	clock?: Pick<GraphicsClock, 'layer'>,
 	contexts?: Map<string, GraphicsContext>,
-): Promise<{ files: Map<string, string>; issue?: string; used: Map<string, number> }> {
+): Promise<{ files: Map<string, string>; issue?: string; used: Map<string, number>; rtspSizes: Map<string, GraphicsSize> }> {
 	const started = performance.now();
 	let issue: string | undefined;
 	const segmentById = new Map(segments.map(segment => [segment.id, segment]));
 	const output = new Map<string, string>();
 	const used = new Map<string, number>();
+	const rtspAssets = new Set<string>();
 	const now = Date.now();
 	const resolved = new Map<string, EtvMediaGraphicsLayer | null>();
 	let scheduleOnly: Map<string, GraphicsContext> | undefined;
@@ -79,7 +82,7 @@ export async function decorateGraphics(
 		if (!segment || !isGraphicsEligible(segment)) {
 			continue;
 		}
-		const preparedContext = contexts?.get(segment.id);
+		const preparedContext = contexts?.get(graphicsContextKey(segment, Date.parse(item.start)));
 		const duration = Date.parse(item.finish) - Date.parse(item.start);
 		for (const assignment of graphicsAssignmentsForSegment(channel, segment)) {
 			const preset = presets.get(assignment.id);
@@ -140,7 +143,7 @@ export async function decorateGraphics(
 						const prepared = await prepareWithinBudget(
 							started,
 							live,
-							() => advanced ? transformed(layer, duration) : prepareGraphicsLayer(root, layer, preset.assets, context, duration, snapshots, channel.video, probe),
+							() => advanced ? transformed(layer, duration) : prepareGraphicsLayer(root, layer, preset.assets, context, duration, snapshots, channel.video, probe, channel.ffmpegPath),
 						);
 						if (prepared === undefined) {
 							issue ??= 'Some graphics are still being prepared';
@@ -153,6 +156,9 @@ export async function decorateGraphics(
 						(item.graphics ??= []).push(graphics);
 						const file = graphics.source.path;
 						used.set(file, Math.max(used.get(file) ?? 0, Date.parse(item.finish)));
+						if (graphics.timing?.fade_ms && item.source?.source_type === 'dynamic') {
+							rtspAssets.add(file);
+						}
 					}
 				}
 				catch (error) {
@@ -163,9 +169,22 @@ export async function decorateGraphics(
 			}
 		}
 	}
+	// Record intrinsic sizes within the existing budget so mid-ramp RTSP tunes can skip a filtered probe.
+	const rtspSizes = new Map<string, GraphicsSize>();
+	for (const file of rtspAssets) {
+		const size = await prepareWithinBudget(started, live, () => graphicsDimensions(file, /\.(?:mkv|mp4|webm)$/iu.test(file), channel.ffprobePath ?? ffprobe)
+			.catch(() => null));
+		if (size === undefined) {
+			break;
+		}
+		if (size?.width && size.height) {
+			rtspSizes.set(file, size);
+		}
+	}
+
 	for (const { filename, document } of documents) {
 		validateEtvDocument('playout', document);
 		output.set(filename, `${JSON.stringify(document, null, 2)}\n`);
 	}
-	return { files: output, used, ...(issue ? { issue } : {}) };
+	return { files: output, used, rtspSizes, ...(issue ? { issue } : {}) };
 }

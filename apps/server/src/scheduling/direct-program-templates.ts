@@ -9,6 +9,9 @@ import {
 } from '@moirai/shared';
 import { SchedulingValidationError } from './validation.js';
 
+/** Program fields used to derive a virtual daily template. */
+type DirectProgramIdentity = Pick<SchedulingProgram, 'id' | 'name' | 'createdAt' | 'updatedAt'>;
+
 /** Derive a stable UUID without reserving an identity in the repository. */
 function virtualId(parts: string[]): string {
 	const bytes = createHash('sha256').update(JSON.stringify(['direct-program-template', ...parts])).digest();
@@ -22,7 +25,7 @@ function virtualId(parts: string[]): string {
 export function directProgramTemplates(
 	channelId: string,
 	schedule: ChannelScheduleConfig,
-	programs: SchedulingProgram[],
+	programs: readonly DirectProgramIdentity[],
 ): ScheduleTemplate[] {
 	const byId = new Map(programs.map((program) => [program.id, program]));
 	const assignments = [
@@ -63,7 +66,7 @@ export function resolveProgramSchedule(
 	channelId: string,
 	schedule: ChannelScheduleConfig,
 	templates: ScheduleTemplate[],
-	programs: SchedulingProgram[],
+	programs: readonly DirectProgramIdentity[],
 ): { schedule: ChannelScheduleConfig; template: ScheduleTemplate | null; templates: ScheduleTemplate[] } {
 	const virtual = directProgramTemplates(channelId, schedule, programs);
 	const all = [...templates, ...virtual];

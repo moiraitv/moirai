@@ -17,6 +17,7 @@ export interface GraphicsContextReadRequest {
 	elapsedMs: number;
 	timeZone: string;
 	publicUrl: string;
+	guideDays?: number;
 	render?: boolean;
 	includeContext?: boolean;
 }
@@ -91,6 +92,7 @@ export class DatabaseJobReader {
 					request.timeZone,
 					request.publicUrl,
 					request.includeContext,
+					request.guideDays,
 				);
 				return { body: JSON.stringify(request.render ? position : position.preview) };
 			}

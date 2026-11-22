@@ -40,6 +40,11 @@ const style = z.object({
 	bold: z.boolean().optional(),
 	italic: z.boolean().optional(),
 }).strict();
+
+/** Give each managed font a family independent of its installed name. */
+export function graphicsFontAlias(id: string): string {
+	return `MoiraiGraphics-${id}`;
+}
 /** Maximum length of a layer name in the editor and YAML. */
 export const MAX_GRAPHICS_LAYER_NAME_LENGTH = 80;
 /** Maximum number of layers in one graphics preset. */
@@ -207,15 +212,23 @@ export const graphicsAiringSchema = z.object({
 /** One complete primary airing exposed to Liquid. */
 export type GraphicsAiring = z.infer<typeof graphicsAiringSchema>;
 
-/** Maximum number of distinct upcoming primary airings available to a graphics template. */
+/** Maximum number of upcoming listings or primary airings available to a graphics template. */
 export const MAX_GRAPHICS_UPCOMING = 8;
 
-/** Path-free Liquid context shared by both previews and playback. */
-export const graphicsContextSchema = z.object({
-	channel: z.object({ name: z.string(), number: z.string() }), media: graphicsMediaSchema.nullable(),
-	program: programTemplateContextSchema.optional(),
+/** Current, next, and upcoming entries in a single timeline. */
+const graphicsNeighboursSchema = z.object({
 	now: graphicsAiringSchema.nullable(), next: graphicsAiringSchema.nullable(),
 	upcoming: z.array(graphicsAiringSchema).max(MAX_GRAPHICS_UPCOMING),
+});
+
+/** One sequence of resolved listings or individual airings. */
+export type GraphicsNeighbours = z.infer<typeof graphicsNeighboursSchema>;
+
+/** Path-free Liquid context shared by both previews and playback. */
+export const graphicsContextSchema = graphicsNeighboursSchema.extend({
+	channel: z.object({ name: z.string(), number: z.string() }), media: graphicsMediaSchema.nullable(),
+	program: programTemplateContextSchema.optional(),
+	airings: graphicsNeighboursSchema,
 });
 
 /** Complete graphics Liquid values at one point in the broadcast. */
@@ -232,7 +245,10 @@ export const emptyGraphicsMedia: GraphicsMedia = {
 
 /** Keep channel identity available while no item can be resolved. */
 export function emptyGraphicsContext(channel: GraphicsContext['channel']): GraphicsContext {
-	return { channel: { name: channel.name, number: channel.number }, media: null, now: null, next: null, upcoming: [] };
+	return {
+		channel: { name: channel.name, number: channel.number }, media: null, now: null, next: null, upcoming: [],
+		airings: { now: null, next: null, upcoming: [] },
+	};
 }
 
 /** Use the same representative guide and catalog values in every sample preview. */
@@ -243,11 +259,16 @@ const sampleAirings = graphicsSampleSchedule.map((airing, index): GraphicsAiring
 		seasonNumber: 1, episodeNumber: index + 1, year: 2026, durationSeconds: index === 0 ? 1800 : 3600 },
 }));
 
+/** Both sample timelines use the same representative individual listings. */
+const sampleNeighbours: GraphicsNeighbours = {
+	now: sampleAirings[0]!, next: sampleAirings[1]!, upcoming: sampleAirings.slice(1),
+};
+
 /** Shared deterministic sample Liquid values. */
 export const sampleGraphicsContext: GraphicsContext = {
 	channel: { name: 'Moirai TV', number: '12' }, media: sampleAirings[0]!.media,
 	program: { metadata: { showcase_actor: 'Sigourney Weaver' } },
-	now: sampleAirings[0]!, next: sampleAirings[1]!, upcoming: sampleAirings.slice(1),
+	...sampleNeighbours, airings: sampleNeighbours,
 };
 
 /** Draw a validated clock badge at a fixed aspect ratio for compositing. */
@@ -319,6 +340,7 @@ export const graphicsPreviewContextQuerySchema = z.object({
 /** Tell the editor whether item fields are available for the selected position. */
 export const graphicsPreviewContextSchema = z.object({
 	availability: z.enum(['available', 'gap', 'unavailable']), context: graphicsContextSchema,
+	position: z.object({ at: z.iso.datetime(), timeZone: z.string() }).optional(),
 });
 
 /** Public response for the editable graphics preview. */

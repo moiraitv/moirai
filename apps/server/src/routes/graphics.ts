@@ -257,12 +257,12 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 	app.get('/api/v1/graphics/preview-context', { schema: apiOperation({
 		operationId: 'readGraphicsPreviewContext', tags, summary: 'Read graphics template values at a committed channel position',
 		querystring: graphicsPreviewContextQuerySchema,
-		response: { 200: responseContent('Path-free preview context', 'application/json', graphicsPreviewContextSchema) },
+		response: { 200: responseContent('Path-free preview context with a broadcast position when resolved', 'application/json', graphicsPreviewContextSchema) },
 		errors: [400, 404, 500, 503],
 	}) }, async (request, reply) => {
 		const query = graphicsPreviewContextQuerySchema.parse(request.query);
 		const { body } = await schedulingWorkers.read({
-			kind: 'graphics-context', ...query, timeZone: config.timeZone, publicUrl: config.publicUrl,
+			kind: 'graphics-context', ...query, timeZone: config.timeZone, publicUrl: config.publicUrl, guideDays: config.guideDays,
 		}, workerRequestSignal(reply));
 		if (body === 'null') {
 			throw app.httpErrors.notFound('Channel not found');
@@ -292,7 +292,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 				try {
 					const { body } = await schedulingWorkers.read({
 						kind: 'graphics-context', channelId, elapsedMs, timeZone: config.timeZone, publicUrl: config.publicUrl,
-						render: true, includeContext: document.layers.some(layer => layer.kind === 'text'),
+						guideDays: config.guideDays, render: true, includeContext: document.layers.some(layer => layer.kind === 'text'),
 					}, workerRequestSignal(reply));
 					position = (JSON.parse(body) as GraphicsPreviewPosition | null) ?? undefined;
 				}

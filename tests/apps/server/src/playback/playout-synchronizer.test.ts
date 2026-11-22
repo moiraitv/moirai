@@ -154,7 +154,7 @@ describe('playout synchronizer', () => {
 			if (documentReads <= 3) {
 				workers.invalidateReads(event);
 			}
-			return { files: args[4], used: new Map() };
+			return { files: args[4], used: new Map(), rtspSizes: new Map() };
 		}) : undefined;
 		const read = vi.spyOn(workers, 'playoutRead').mockImplementation(async request => {
 			if (request.kind === 'playout-preparation') {

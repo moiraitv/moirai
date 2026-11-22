@@ -18,6 +18,7 @@ import { RtspProbeHintRepository } from './rtsp-probe-hints.js';
 import { sql } from 'drizzle-orm';
 import { CreditTemplateRepository } from './credit-templates.js';
 import { GuideTemplateRepository } from './guide-templates.js';
+import { guideBlockSlotsForIds, guideProgramsForIds } from './guide-listings.js';
 import type {
 	Channel,
 	ChannelCreate,
@@ -365,6 +366,11 @@ export class Repository extends LibraryRepository {
 		return this.scheduling.listPrograms();
 	}
 
+	/** Read the Program identities needed by Guide projection. */
+	guideProgramsForIds(ids: readonly string[]) {
+		return guideProgramsForIds(this.database, ids);
+	}
+
 	/** Read custom text fields for the Programs used by a graphics preparation batch. */
 	programMetadataForIds(ids: readonly string[]) {
 		return this.scheduling.programMetadataForIds(ids);
@@ -422,9 +428,17 @@ export class Repository extends LibraryRepository {
 		return this.scheduling.deleteProgram(id);
 	}
 
-	/** List authored daily schedule templates. */
-	async listScheduleTemplates(): Promise<ScheduleTemplate[]> {
-		return this.scheduling.listScheduleTemplates();
+	/** List authored daily schedule templates, optionally scoped to specific IDs. */
+	async listScheduleTemplates(ids?: readonly string[]): Promise<ScheduleTemplate[]> {
+		if (ids && !ids.length) {
+			return [];
+		}
+		return this.scheduling.listScheduleTemplates(ids);
+	}
+
+	/** Read block presentation settings for the committed slots in a Guide window. */
+	guideBlockSlotsForIds(ids: readonly string[]) {
+		return guideBlockSlotsForIds(this.database, ids);
 	}
 
 	/** Return one authored daily schedule template. */

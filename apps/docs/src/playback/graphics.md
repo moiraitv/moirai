@@ -101,6 +101,8 @@ Use a media layer for an existing logo, image, or looping animation. Choose an a
 | Animated image | APNG, GIF | Plays as a looping overlay. APNG is also recognized when the file has a `.png` extension. |
 | Looping video | WebM, MP4 | Use a supported video codec: H.264, HEVC, VP8, VP9, or AV1. Maximum duration is 60 seconds. |
 
+For transparent video, upload a VP8 or VP9 WebM with an alpha channel. Moirai limits the lossless playback copy to 128 MiB. If that copy is too large, export a shorter or lower-resolution WebM with alpha in your video editor, then use **Upload media** to apply the new file to the layer.
+
 Uploads are limited to 32 MiB and 3840 × 2160 pixels. Images also have decoding limits; animated images can contain up to 240 frames, and large animations may need to be reduced further to fit those limits.
 
 The layer-specific YAML field is `assetId`, the UUID of an uploaded or built-in asset. Select an asset in the visual editor and switch to YAML to see its ID. Files are managed by Moirai; enter an asset ID rather than a path or URL.
@@ -144,22 +146,23 @@ A text layer displays authored text, schedule information, or a mixture of both.
 
 ### Channel and schedule placeholders
 
-The selected preview channel and live playback use committed schedule data. The sample channel uses the Alpine example data shown below. `now`, `next`, and each entry in `upcoming` describe main airings, skipping filler and schedule gaps. `next` is the same airing as `upcoming[0]`.
+The selected preview channel and live playback use committed schedule data. The sample channel uses the Alpine example data shown below. `now`, `next`, and `upcoming` follow the Guide’s listings. With **Single block**, the entire block is one listing and `next` advances to the listing after it. The editor follows the elapsed-time slider. Live titles update at the start of each playout item, including a new physical part.
 
 | Field | What it contains | Liquid example | Example output |
 | --- | --- | --- | --- |
 | `channel.name` | Selected channel’s name | <code v-pre>{{ channel.name }}</code> | Moirai TV |
 | `channel.number` | Selected channel’s number as text | <code v-pre>{{ channel.number }}</code> | 12 |
-| `now` | Current main airing, including during attached filler; otherwise null | <code v-pre>{% if now %}On air{% endif %}</code> | On air |
-| `next` | First upcoming main airing, or null | <code v-pre>{{ next.title }}</code> | Mountain Rescue |
-| `upcoming` | Up to eight distinct upcoming main airings in chronological order; an empty list when none are scheduled | <code v-pre>{{ upcoming.size }}</code> | 2 |
-| `now.title`, `next.title`, `upcoming[0].title` | Title from the channel’s guide template, falling back to the committed airing title | <code v-pre>{{ now.title }}</code> | The Alpine Expedition |
+| `now` | Current Guide listing, or null when there is no listing | <code v-pre>{% if now %}On air{% endif %}</code> | On air |
+| `next` | First upcoming Guide listing, the same as `upcoming[0]` | <code v-pre>{{ next.title }}</code> | Mountain Rescue |
+| `upcoming` | Up to eight upcoming Guide listings in chronological order | <code v-pre>{{ upcoming.size }}</code> | 2 |
+| `now.title`, `next.title`, `upcoming[0].title` | Title from the channel’s guide template, falling back to the listing title | <code v-pre>{{ now.title }}</code> | The Alpine Expedition |
 | `now.subtitle`, `next.subtitle`, `upcoming[0].subtitle` | Subtitle from the channel’s guide template, or null if omitted | <code v-pre>{{ now.subtitle }}</code> | A journey through the high Alps |
-| `now.start`, `next.start`, `upcoming[0].start` | Full airing’s start as ISO 8601 | <code v-pre>{{ now.start }}</code> | `2026-01-01T14:00:00Z` |
-| `now.finish`, `next.finish`, `upcoming[0].finish` | Full airing’s end as ISO 8601 | <code v-pre>{{ now.finish }}</code> | `2026-01-01T14:30:00Z` |
+| `now.start`, `next.start`, `upcoming[0].start` | Listing start as ISO 8601 | <code v-pre>{{ now.start }}</code> | `2026-01-01T14:00:00Z` |
+| `now.finish`, `next.finish`, `upcoming[0].finish` | Listing end as ISO 8601 | <code v-pre>{{ now.finish }}</code> | `2026-01-01T14:30:00Z` |
 | `now.startTime`, `next.startTime`, `upcoming[0].startTime` | Scheduled start as `HH:mm` in the broadcast time zone | <code v-pre>{{ upcoming[0].startTime }}</code> | `14:30` |
+| `airings.now`, `airings.next`, `airings.upcoming` | The same fields for individual main airings, even within a Single Block | <code v-pre>{{ airings.next.title }}</code> | Mountain Rescue |
 
-Titles and subtitles follow the channel’s assigned [guide template](/playback/guide-templates), or the default template when none is assigned. If the guide groups content into a block, graphics still uses the template for the individual airing. Use `now.media.title` when you want the raw catalog title instead of the guide’s display title.
+Titles and subtitles follow the channel’s assigned [guide template](/playback/guide-templates), or the default template when none is assigned. To instead reference individual airings regardless of the guide template, change `now.title` to `airings.now.title` and `next.title` to `airings.next.title`.
 
 ### Program metadata placeholders
 
@@ -168,15 +171,15 @@ Use fields from a Program’s [Guide and graphics metadata](/scheduling/programs
 | Liquid example | What it shows |
 | --- | --- |
 | <code v-pre>{{ program.metadata.showcase_actor }}</code> | The field for the clip actually playing, including filler |
-| <code v-pre>{{ now.program.metadata.showcase_actor }}</code> | The field for the current main airing, including during its attached filler |
-| <code v-pre>{{ next.program.metadata.showcase_actor }}</code> | The field for the next main airing |
-| <code v-pre>{{ upcoming[0].program.metadata.showcase_actor }}</code> | The field for the first upcoming airing, the same as `next` |
+| <code v-pre>{{ now.program.metadata.showcase_actor }}</code> | The field for the current Guide listing, including its slot’s Program for a block |
+| <code v-pre>{{ next.program.metadata.showcase_actor }}</code> | The field for the next Guide listing |
+| <code v-pre>{{ airings.next.program.metadata.showcase_actor }}</code> | The field for the next individual main airing |
 
 Each airing resolves its own fields. Fields from a Sequence are inherited, and a child’s field takes precedence. The sample preview supplies example actor names. A channel preview uses the fields on its committed airings. Missing fields render as blank text. Changes apply when graphics are next prepared.
 
 ### Raw media placeholders
 
-`media` describes the clip actually playing, including filler. `now.media`, `next.media`, and `upcoming[n].media` provide the same fields for their respective airings. Values come from the committed catalog snapshot. A catalog lookup supplies missing snapshots and newly available fields that older snapshots did not capture. Unavailable text and numbers are null, and unavailable lists are empty.
+`media` describes the clip actually playing, including filler. `now.media`, `next.media`, and `upcoming[n].media` describe the media associated with a Guide listing. Blocks have empty media fields. Use `airings.now.media` or `airings.next.media` for the underlying main airings. Values come from the committed catalog snapshot. A catalog lookup supplies missing snapshots and newly available fields that older snapshots did not capture. Unavailable text and numbers are null, and unavailable lists are empty.
 
 | Field on each media object | What it contains | Liquid example | Example output |
 | --- | --- | --- | --- |
@@ -203,7 +206,7 @@ Each airing resolves its own fields. Fields from a Sequence are inherited, and a
 | `album` | Music video’s indexed album | <code v-pre>{{ media.album }}</code> | Night Signals |
 | `trackNumber`, `discNumber` | Music video’s track and disc numbers | <code v-pre>{{ media.trackNumber }}</code> | 4 |
 
-During attached filler, `now` continues to identify the main airing while `media` identifies the filler clip. Standalone filler has no `now`, but can still have `next`. At gaps or unavailable positions, the editable preview keeps the real channel name and number and clears item values, with a status message.
+During attached filler, `airings.now` continues to identify the main airing while `media` identifies the filler clip. The editor shows a status message at schedule gaps or unavailable positions and keeps the real channel name and number. A committed gap can still have a Guide listing, such as a Single Block or a no-programming listing.
 
 Missing values print blank. Use `default` for a fallback or a conditional to hide a line when its value is absent.
 
@@ -292,6 +295,12 @@ Gallery clocks use a deterministic sample time that advances in the looping clip
 6. Choose **Save** to keep the preset. **Reset** restores the saved draft after confirmation. Closing with unsaved changes offers Save, Discard, and Cancel.
 
 For a real channel, elapsed time is measured from the start of the reference airing selected from its committed schedule. Preview positions without playable main video cannot produce a rendered frame. Choose another position or channel if a gap or unavailable video prevents rendering.
+
+### Inspect template values
+
+Choose **Inspect values** beside **Elapsed time** to see what Liquid can read at the selected position. Compare **Playing clip**, **Guide listings**, and **Individual airings** to see which value a template will use. The panel shows all fields, including custom Program metadata. Search by field path or value to narrow the list. **Blank** means the field contains an empty string. **Missing** means there is no value. Use a row’s copy button to copy the Liquid expression to the clipboard. During a schedule gap, Guide listing values may still be available.
+
+### Preview rendering
 
 For periodic wall-clock graphics, enable **Show wall-clock layers outside their scheduled times** to inspect their placement even when they would normally be hidden. Turn it off to check the actual visibility at the selected time.
 

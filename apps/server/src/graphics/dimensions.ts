@@ -1,10 +1,11 @@
 import sharp from 'sharp';
 import { runGraphicsProcess } from './assets.js';
 
-/** Dimensions of the first graphics video stream or image frame. */
+/** Intrinsic size and any decoder required to retain the first video stream's alpha. */
 interface Dimensions {
 	width: number;
 	height: number;
+	alphaDecoder?: 'libvpx' | 'libvpx-vp9';
 }
 
 /** Reuse metadata for immutable files without accumulating paths across schedule changes. */
@@ -15,9 +16,15 @@ async function readDimensions(source: string, video: boolean, ffprobe: string): 
 	if (video) {
 		const { stdout } = await runGraphicsProcess(ffprobe, [
 			'-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0',
-			'-show_entries', 'stream=width,height', '-of', 'json', source,
+			'-show_entries', 'stream=width,height,codec_name:stream_tags=alpha_mode,ALPHA_MODE', '-of', 'json', source,
 		], { timeout: 2000, maxBuffer: 4096 });
-		return JSON.parse(stdout).streams?.[0] ?? { width: 0, height: 0 };
+		const stream = JSON.parse(stdout).streams?.[0];
+		const alpha = /\.webm$/i.test(source) && (stream?.tags?.alpha_mode ?? stream?.tags?.ALPHA_MODE) === '1';
+		const alphaDecoder = stream?.codec_name === 'vp9' ? 'libvpx-vp9' : stream?.codec_name === 'vp8' ? 'libvpx' : undefined;
+		return {
+			width: stream?.width ?? 0, height: stream?.height ?? 0,
+			...(alpha && alphaDecoder ? { alphaDecoder } : {}),
+		};
 	}
 	const image = await sharp(source, { limitInputPixels: 24_000_000 }).metadata();
 	return { width: image.width, height: image.pageHeight ?? image.height };

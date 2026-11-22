@@ -192,6 +192,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				config.timeZone,
 				config.publicUrl,
 				needsLabels,
+				config.guideDays,
 			);
 			const { segment } = selected;
 			virtualStart = selected.at;
@@ -277,7 +278,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 			const sampled = clip ? layer : { ...layer, opacity, timing: { mode: 'always' } as const };
 			try {
 				const prepared = (hasGraphicsTransform(sampled) || (nativeSize && sampled.width !== undefined)) ? await transformed(sampled, renderDuration)
-					: await prepareGraphicsLayer(graphicsFolder(config.dataDir), sampled, assets, context, renderDuration, snapshots, { width, height }, ffprobe);
+					: await prepareGraphicsLayer(graphicsFolder(config.dataDir), sampled, assets, context, renderDuration, snapshots, { width, height }, ffprobe, ffmpeg);
 				if (prepared) {
 					graphics.push(prepared);
 				}

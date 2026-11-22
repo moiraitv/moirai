@@ -15,6 +15,7 @@ import GraphicsSample from '../components/graphics/GraphicsSample.vue';
 import GraphicsCanvas from '../components/graphics/GraphicsCanvas.vue';
 import GraphicsLayerAddMenu from '../components/graphics/GraphicsLayerAddMenu.vue';
 import GraphicsLayerInspector from '../components/graphics/GraphicsLayerInspector.vue';
+import GraphicsValuesInspector from '../components/graphics/GraphicsValuesInspector.vue';
 import LoadingState from '../components/LoadingState.vue';
 import PageHeader from '../components/PageHeader.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
@@ -61,6 +62,8 @@ const showWallClockLayers = ref(true);
 const selectedChannel = computed(() => channels.value.find(channel => channel.id === previewChannel.value));
 const previewMetadata = ref<GraphicsPreviewContext>();
 const previewMetadataLoading = ref(false);
+const previewMetadataFailed = ref(false);
+const valuesInspector = ref<InstanceType<typeof GraphicsValuesInspector>>();
 const canvasContext = computed(() => previewMetadata.value?.context
 	?? (selectedChannel.value ? emptyGraphicsContext(selectedChannel.value) : undefined));
 const elapsed = ref(5000);
@@ -77,6 +80,7 @@ watch(
 	([channelId, elapsedMs], previous, onCleanup) => {
 		previewMetadata.value = undefined;
 		previewMetadataLoading.value = Boolean(channelId);
+		previewMetadataFailed.value = false;
 		if (!channelId) {
 			return;
 		}
@@ -91,7 +95,9 @@ watch(
 				}
 			}
 			catch {
-				// Keep the actual channel identity while the selected position is unavailable.
+				if (!controller.signal.aborted) {
+					previewMetadataFailed.value = true;
+				}
 			}
 			finally {
 				if (!controller.signal.aborted) {
@@ -151,6 +157,13 @@ const valid = computed(() => Boolean(draft.value.data) && graphicsDraftSchema.sa
 		: layer.kind !== 'text' || [layer.style, ...Object.values(layer.styles ?? {})].every(style => !style.fontId || assets.value.some(asset => asset.id === style.fontId && asset.kind === 'font'))));
 let previewRequest: AbortController | undefined;
 let opener: HTMLElement | null = null;
+
+/** Let Escape close the nonmodal values inspector before the preset editor. */
+function dismissValues(event: KeyboardEvent): void {
+	if (!event.defaultPrevented && valuesInspector.value?.close()) {
+		event.preventDefault();
+	}
+}
 
 /** Load collections before resolving the route or claiming that the workspace is empty. */
 async function load(): Promise<void> {
@@ -537,7 +550,7 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 			</article>
 		</div>
 		<div v-if="editing" class="moirai-dialog-backdrop" @click.self="close">
-			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal graphics-editor" role="dialog" aria-modal="true" aria-labelledby="graphics-editor-title" @submit.prevent="save()">
+			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal graphics-editor" role="dialog" aria-modal="true" aria-labelledby="graphics-editor-title" @submit.prevent="save()" @keydown.esc="dismissValues">
 				<ResourceEditorHeader close-label="Close graphics preset" :disabled="busy" @close="close">
 					<h2 id="graphics-editor-title" :class="{ 'sr-only': !protectedPreset && (active || route.params.id === 'new') }">{{ name.trim() || 'New Graphics Preset' }}</h2>
 					<label v-if="!protectedPreset && (active || route.params.id === 'new')" class="graphics-title-field">
@@ -579,6 +592,9 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 							<div class="graphics-preview-controls">
 								<div class="graphics-preview-fields">
 									<label class="graphics-scrubber"><span>Elapsed time ({{ (elapsed / 1000).toFixed(1) }} s)</span><input v-model.number="elapsed" type="range" min="0" :max="previewLimit" step="100" @input="clearFrame" /></label>
+									<GraphicsValuesInspector
+										ref="valuesInspector" :channel-name="previewChannel ? selectedChannel?.name ?? 'Selected channel' : undefined"
+										:elapsed="elapsed" :preview="previewMetadata" :loading="previewMetadataLoading" :failed="previewMetadataFailed" />
 									<GraphicsPicker v-model="previewChannel" label="Preview channel" :options="previewChannels" @update:model-value="clearFrame">
 										<template #default="{ option }">
 											<span class="graphics-picker-thumbnail" aria-hidden="true">

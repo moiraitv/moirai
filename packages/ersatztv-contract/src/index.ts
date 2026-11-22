@@ -135,7 +135,7 @@ export function toEtvChannelConfig(
 				vaapi_device: channel.video.vaapiDevice,
 				vaapi_driver: channel.video.vaapiDriver,
 				deinterlace: channel.video.deinterlace,
-				filters: {},
+				filters: { scale: { flags: 'bicubic+accurate_rnd' } },
 			},
 			subtitle: {
 				mode: channel.subtitleMode,

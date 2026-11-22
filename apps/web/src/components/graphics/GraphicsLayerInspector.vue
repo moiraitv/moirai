@@ -46,14 +46,17 @@ const rawFields = {
 /** String lists insert a comma-separated caption. */
 const listFields = new Set(['genres', 'tags', 'directors', 'writers', 'studios', 'countries', 'artists']);
 
+/** Show the same fields for Guide listings and individual airings. */
+const scheduleFields = ['now', 'next', 'upcoming[0]', 'airings.now', 'airings.next', 'airings.upcoming[0]'];
+
 /** Liquid fields shown in the insertion picker. */
 const fields: Array<GuideTemplatePreviewValue & { expression?: string }> = [
-	...['program', 'now.program', 'next.program', 'upcoming[0].program'].map(scope => ({
+	...['program', ...scheduleFields.map(scope => `${scope}.program`)].map(scope => ({
 		name: `${scope}.metadata.showcase_actor`, value: 'Example Program field. Replace showcase_actor with your field key.',
 	})),
 	{ name: 'channel.name', value: 'Moirai TV' }, { name: 'channel.number', value: '12' },
-	...['now', 'next', 'upcoming[0]'].flatMap(scope => Object.entries(airingFields).map(([field, value]) => ({ name: `${scope}.${field}`, value }))),
-	...['media', 'now.media', 'next.media', 'upcoming[0].media'].flatMap(scope => Object.entries(rawFields)
+	...scheduleFields.flatMap(scope => Object.entries(airingFields).map(([field, value]) => ({ name: `${scope}.${field}`, value }))),
+	...['media', ...scheduleFields.map(scope => `${scope}.media`)].flatMap(scope => Object.entries(rawFields)
 		.map(([field, value]) => {
 			const name = `${scope}.${field}`;
 			const filter = field === 'cast' ? " | map: 'name' | join: ', '" : listFields.has(field) ? " | join: ', '" : '';

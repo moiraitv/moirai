@@ -3,9 +3,9 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createConnection, isIPv6 } from 'node:net';
 import type { IncomingMessage } from 'node:http';
-import type { EtvGraphicsLayer } from '@moirai/ersatztv-contract';
 import { promisify } from 'node:util';
 import { DIRECT_EXTERNAL_RESOLVER_ID, MAX_MEDIA_DURATION_MILLISECONDS, type ExternalMediaSourceType, type ExternalResolverCreate } from '@moirai/shared';
+import type { RtspGraphicsLayer } from '../graphics/rtsp-playout.js';
 import { externalMediaWorkerUrl, EXTERNAL_MEDIA_WORKER_PREFIX } from '../playback/external-media-reference.js';
 import type { Repository } from '../repository/index.js';
 import { externalMediaAddresses, externalMediaUrl, pinnedExternalLookup } from './external-media-url.js';
@@ -46,7 +46,7 @@ export class ExternalMediaService {
 	/** Persist RTSP topology without adding metadata collection to a tune. */
 	readonly rtspHints: RtspProbeHints;
 	/** Decorations authored on a dynamic item must be returned in the worker callback. */
-	rtspGraphics: (itemId: string, startedAt: number) => EtvGraphicsLayer[] | undefined = () => undefined;
+	rtspGraphics: (itemId: string, startedAt: number) => RtspGraphicsLayer[] | undefined = () => undefined;
 	private readonly resources = new ExternalHlsResources();
 	private readonly resolverRuntime = new ExternalResolverRuntime();
 	private readonly resolved = new Map<string, ResolvedHlsSession>();

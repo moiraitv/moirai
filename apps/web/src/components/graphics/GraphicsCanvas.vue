@@ -2,7 +2,7 @@
 import { Context, Liquid } from 'liquidjs';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import sampleStill from '../../../../server/assets/graphics-preview.jpg';
-import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsTextStyle } from '@moirai/shared';
+import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsTextStyle } from '@moirai/shared';
 
 const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean }>();
 const emit = defineEmits<{ select: [id: string]; patch: [id: string, changes: Record<string, unknown>] }>();
@@ -65,6 +65,39 @@ const visibleHandles = computed(() => {
 	});
 });
 let observer: ResizeObserver | undefined;
+const fontFaces = new Map<string, FontFace>();
+const fontIds = computed(() => new Set(props.layers.flatMap(layer => layer.kind === 'text'
+	? [layer.style, ...Object.values(layer.styles ?? {})].flatMap(style => style.fontId ? [style.fontId] : [])
+	: [])));
+
+/** Load only referenced faces and remeasure geometry when the browser can use them. */
+function syncFonts(): void {
+	const fonts = new Set(props.assets.filter(asset => asset.kind === 'font' && fontIds.value.has(asset.id)).map(asset => asset.id));
+	let removedFace = false;
+	for (const [id, face] of fontFaces) {
+		if (!fonts.has(id)) {
+			removedFace = document.fonts.delete(face) || removedFace;
+			fontFaces.delete(id);
+		}
+	}
+	if (removedFace) {
+		measure();
+	}
+
+	for (const id of fonts) {
+		if (fontFaces.has(id)) {
+			continue;
+		}
+		const face = new FontFace(graphicsFontAlias(id), `url("/api/v1/graphics/assets/${id}")`);
+		fontFaces.set(id, face);
+		void face.load().then(() => {
+			if (fontFaces.get(id) === face) {
+				document.fonts.add(face);
+				measure();
+			}
+		}).catch(() => undefined);
+	}
+}
 
 /** Store intrinsic media or text size without reacting to its own CSS transform. */
 function measure(): void {
@@ -115,7 +148,8 @@ function layout(layer: GraphicsLayer) {
 		width: unit(size.width),
 		height: unit(size.height),
 		transform: `matrix(${matrix.join(',')},0,0)`,
-		opacity: Math.max(layer.id === props.selected ? 0.25 : 0, alpha),
+		'--graphics-layer-opacity': alpha,
+		pointerEvents: alpha === 0 && layer.id !== props.selected ? 'none' as const : undefined,
 	};
 }
 
@@ -257,11 +291,17 @@ onMounted(() => {
 		observer.observe(stage.value);
 	}
 	window.addEventListener('keydown', cancel, true);
+	syncFonts();
 });
 watch(() => [props.layers, props.context, props.frame], measure, { flush: 'post' });
+watch([fontIds, () => props.assets], syncFonts, { flush: 'post' });
 onBeforeUnmount(() => {
 	observer?.disconnect();
 	window.removeEventListener('keydown', cancel, true);
+	for (const face of fontFaces.values()) {
+		document.fonts.delete(face);
+	}
+	fontFaces.clear();
 });
 
 /** Substitute committed or sample fields and styles in the immediate placement preview. */
@@ -287,7 +327,11 @@ function mediaImageUrl(assetId: string): string {
 
 /** Match the authoring frame scale when showing immediate text edits. */
 function textStyle(style: GraphicsTextStyle) {
-	return { color: style.color, fontSize: `${style.size / 19.2}cqw`, fontWeight: style.bold ? 700 : 400, fontStyle: style.italic ? 'italic' : 'normal' } as const;
+	return {
+		color: style.color, fontSize: `${style.size / 19.2}cqw`, fontWeight: style.bold ? 700 : 400,
+		fontStyle: style.italic ? 'italic' : 'normal',
+		...(style.fontId ? { fontFamily: `"${graphicsFontAlias(style.fontId)}", var(--font-sans, sans-serif)` } : {}),
+	} as const;
 }
 </script>
 

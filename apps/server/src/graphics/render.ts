@@ -1,13 +1,14 @@
-import { assertGraphicsScale, validateGraphicsScale } from './dimensions.js';
-import { graphicsFontAlias, renderWithGraphicsFonts } from './fonts.js';
+import { assertGraphicsScale, graphicsDimensions, validateGraphicsScale } from './dimensions.js';
+import { renderWithGraphicsFonts } from './fonts.js';
 import { createHash } from 'node:crypto';
 import { Context } from 'liquidjs';
 import { createBoundedLiquid } from '../liquid-template.js';
 import sharp from 'sharp';
-import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsShapeSvg, graphicsTextRuns, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsContext, type GraphicsTextStyle } from '@moirai/shared';
+import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsFontAlias, graphicsShapeSvg, graphicsTextRuns, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsContext, type GraphicsTextStyle } from '@moirai/shared';
 import type { EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import type { GraphicsSnapshots } from './snapshots.js';
-import { graphicsAssetPath, publishGraphicsFile } from './assets.js';
+import { graphicsAssetPath, graphicsDecoder, publishGraphicsFile } from './assets.js';
+import { writeGraphicsMedia } from './media.js';
 
 /** Safe Liquid engine shared by preview and playout. */
 const liquid = createBoundedLiquid({
@@ -67,7 +68,7 @@ function styleTag(style: GraphicsTextStyle, family = 'Sans'): string {
 }
 
 /** Prepare one native media layer using the same contract for preview and playout. */
-export async function prepareGraphicsLayer(root: string, layer: GraphicsLayer, assets: Map<string, GraphicsAsset>, context: GraphicsContext, durationMs: number, snapshots: GraphicsSnapshots, output: Pick<Channel['video'], 'width' | 'height'>, ffprobe = 'ffprobe'): Promise<EtvMediaGraphicsLayer | null> {
+export async function prepareGraphicsLayer(root: string, layer: GraphicsLayer, assets: Map<string, GraphicsAsset>, context: GraphicsContext, durationMs: number, snapshots: GraphicsSnapshots, output: Pick<Channel['video'], 'width' | 'height'>, ffprobe = 'ffprobe', ffmpeg: string | null = null): Promise<EtvMediaGraphicsLayer | null> {
 	if (layer.kind === 'clock') {
 		throw new Error('Live clock layers require a canvas source');
 	}
@@ -77,7 +78,14 @@ export async function prepareGraphicsLayer(root: string, layer: GraphicsLayer, a
 		const asset = assets.get(layer.assetId)!;
 		source = await graphicsAssetPath(root, asset);
 		await validateGraphicsScale(source, asset.kind === 'video', ffprobe, layer.width, output);
-		if (!asset.protected) {
+		const alphaDecoder = asset.format === 'webm' ? (await graphicsDimensions(source, true, ffprobe)).alphaDecoder : undefined;
+		if (alphaDecoder) {
+			const original = source;
+			const key = createHash('sha256').update(JSON.stringify(['webm-alpha', 1, asset.id, alphaDecoder])).digest('hex');
+			source = await snapshots.use(`${key}.mkv`, async destination =>
+				writeGraphicsMedia(destination, original, true, ffmpeg ?? await graphicsDecoder(ffprobe), undefined, alphaDecoder));
+		}
+		else if (!asset.protected) {
 			source = await snapshots.media(source);
 		}
 	}
