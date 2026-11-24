@@ -2054,9 +2054,12 @@ Graphics presets store versioned YAML with ordered media, shape, text, and clock
 use bounded, signed loopback alpha streams positioned as Next canvas regions. Clock previews and
 streams share a 1024 × 288 pixel badge limit. They advance from the scheduled item time plus the
 playback offset. Clock layers that have yet to be prepared are deferred when the graphics budget
-expires. Shapes support solid and two-stop linear fills and are
-rasterized to transparent snapshots. Moirai resolves optional rotation, shape skew, and attachment bounds
-before playout, retaining Next media-layer ordering and timing. Transformed animated assets and
+expires. Shapes support solid fills and linear and radial gradients with fixed endpoints and up to 16
+intermediate color and opacity stops at distinct percentage positions. The gradient strip supports
+pointer and keyboard editing. Radial gradients fit the shape's fill bounds and fade from its center
+to its edge. The editor and server share the shape SVG renderer, and the server rasterizes the result
+to transparent snapshots. Moirai resolves optional rotation, shape skew, and attachment bounds before
+playout, retaining Next media-layer ordering and timing. Transformed animated assets and
 native transparent VP8/VP9 WebMs use lossless alpha video loops capped at 128 MiB each. WebM
 preparation selects libvpx for alpha-tagged streams and keeps the original for the browser.
 Other layers that do not need resolved placement retain the native media path. The

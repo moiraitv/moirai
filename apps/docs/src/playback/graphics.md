@@ -120,7 +120,7 @@ Use shapes for lower-third backgrounds, tabs, accent lines, and other artwork yo
 | Height | `height` | Source height, 1–1080 pixels, before percentage scaling. |
 | Radius | `radius` | Rounded-rectangle corner radius, 0–540 pixels. Use `0` for other shapes. |
 | Fill | `fill` | Solid interior color in six-digit hex, for example `'#18344A'`. Retained in YAML when a gradient is active. |
-| Fill mode | `gradient` | Omit for solid fill; add the gradient fields below for a linear fill. Available for closed shapes. |
+| Fill mode | `gradient` | Choose Solid, Linear gradient, or Radial gradient for a closed shape. Omit `gradient` in YAML for a solid fill. |
 | Stroke | `stroke` | Outline or line color, for example `'#FFFFFF'`. |
 | Stroke width | `strokeWidth` | 0–64 pixels. Zero hides a closed shape’s outline; lines use at least 1 pixel. |
 | Skew X | `skewX` | Horizontal skew, −40° to 40°. Optional; defaults to 0°. |
@@ -130,15 +130,20 @@ Skew controls are in **Layout**, beside **Rotation**. Scaling, skew, and rotatio
 
 ### Gradient fills
 
-Choose **Linear gradient** under **Fill mode** to blend between two colors or fade the shape into the picture. Each end has an independent opacity, so a navy-to-transparent background can keep the text area readable without covering the whole picture.
+Choose **Linear gradient** under **Fill mode** to fade in one direction, or **Radial gradient** to fade from the center outward. The radial fade stretches with the shape and reaches the edge color and opacity at the top, bottom, and sides.
+
+Select a marker below the gradient strip to edit that stop’s color and opacity. Click the strip where you want a new stop, or use **Add stop** to place one in the widest gap. Drag an intermediate marker between its neighbors or enter its **Position (%)**. You can also focus a marker and use the left and right arrow keys. The end markers stay at 0% and 100%. To delete an intermediate stop, select it and press **Remove stop** twice.
 
 | Field inside `shape.gradient` | Purpose | YAML Example |
 | --- | --- | --- |
-| `angle` | Direction, 0–360°. At 90° the gradient runs left to right; at 0° it runs bottom to top. | `angle: 90` |
-| `start.color` | Starting color in six-digit hex | `color: '#18344A'` |
-| `start.opacity` | Starting opacity, 0–100% | `opacity: 100` |
-| `end.color` | Ending color in six-digit hex | `color: '#18344A'` |
-| `end.opacity` | Ending opacity, 0–100%. Use 0 to fade into the video. | `opacity: 0` |
+| `mode` | Set to `radial` for a center-to-edge fade. Omit for a linear fill. | `mode: radial` |
+| `angle` | Required for linear fills, 0–360°. At 90° the gradient runs left to right. At 0° it runs bottom to top. Omit for radial fills. | `angle: 90` |
+| `start.color` | Start or center color in six-digit hex | `color: '#000000'` |
+| `start.opacity` | Start or center opacity, 0–100% | `opacity: 60` |
+| `end.color` | End or edge color in six-digit hex | `color: '#000000'` |
+| `end.opacity` | End or edge opacity, 0–100%. Use 0 to fade into the video. | `opacity: 0` |
+| `stops` | Optional list of up to 16 intermediate stops. Each entry has a `position` from 1 to 99 in whole percentages, a six-digit hex `color`, and an `opacity` from 0 to 100%. List positions in strictly increasing order. | `stops: [{position: 40, color: '#000000', opacity: 60}]` |
+
 
 ## Text layers
 
@@ -342,7 +347,7 @@ A document contains `version: 1` and a `layers` list. YAML lists layers from bac
 | `id` | Required unique UUID for each layer in the preset | `id: 2cd52ff4-16dc-4349-9000-166b643d1031` |
 | `kind` | Required layer type: `media`, `shape`, `text`, or `clock` | `kind: text` |
 
-Every layer also requires `anchor`, `horizontalMargin`, `verticalMargin`, `opacity`, `withinSource`, and `timing`. `name`, `rotation`, `attachment`, and percentage `width` are optional, with the clock restrictions described above. Media requires `assetId`; shape requires `shape`; text requires `text` and `style`; clock requires `width` and `badge`. Shape geometry requires all fields except `gradient`, `skewX`, and `skewY`. A gradient requires its angle and both color/opacity endpoints. Each text style requires size and color; bold, italic, and font are optional.
+Every layer also requires `anchor`, `horizontalMargin`, `verticalMargin`, `opacity`, `withinSource`, and `timing`. `name`, `rotation`, `attachment`, and percentage `width` are optional, with the clock restrictions described above. Media requires `assetId`; shape requires `shape`; text requires `text` and `style`; clock requires `width` and `badge`. Shape geometry requires all fields except `gradient`, `skewX`, and `skewY`. Both gradient modes require `start` and `end` stops and accept optional intermediate `stops`. Linear also requires `angle`, and radial requires `mode: radial`. Each text style requires size and color; bold, italic, and font are optional.
 
 Duplicate an example and switch to YAML for a complete working definition. The following example puts styled text over a rounded navy background, using a layer attachment to maintain the gutter:
 

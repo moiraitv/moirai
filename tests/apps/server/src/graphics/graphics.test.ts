@@ -13,7 +13,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import Database from 'better-sqlite3';
-import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, programCreateSchema, resolveGraphicsGeometry, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, XMLTV_EPG_DAYS, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
+import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, resolveGraphicsGeometry, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, XMLTV_EPG_DAYS, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
 import { ETV_PLAYOUT_VERSION } from '@moirai/ersatztv-contract';
 import { Temporal } from '@js-temporal/polyfill';
 import { applyNextMigration, readMigrationJournal } from '@server/db/migrations.js';
@@ -566,6 +566,39 @@ describe('channel graphics', () => {
 		expect(() => parseGraphics(graphicsExamples[0]!.yaml.replace('opacity: 70', 'opacity: 170'))).toThrow(/Line \d+, layers\.0\.opacity/);
 	});
 
+	it('accepts existing gradients and validates positioned stops', () => {
+		const [layer] = shapedFixture.layers;
+		if (layer?.kind !== 'shape') {
+			throw new Error('Expected a shape fixture');
+		}
+		const start = { color: '#000000', opacity: 60 };
+		const end = { color: '#000000', opacity: 0 };
+		const radial = { mode: 'radial', start, end };
+		const linear = { angle: 90, start, end };
+		const parseGradient = (gradient: unknown) => parseGraphics(JSON.stringify({
+			version: 1, layers: [{ ...layer, shape: { ...layer.shape, gradient } }],
+		})).layers[0];
+
+		expect(parseGradient(radial)).toMatchObject({ shape: { gradient: radial } });
+		expect(parseGradient(linear)).toMatchObject({ shape: { gradient: linear } });
+		expect(() => parseGradient({ ...radial, start: { ...start, opacity: 101 } })).toThrow(/gradient\.start\.opacity/);
+		expect(() => parseGradient({ ...radial, end: { ...end, color: 'transparent' } })).toThrow(/gradient\.end\.color/);
+		expect(() => parseGradient({ ...radial, end: undefined })).toThrow(/gradient\.end/);
+		expect(() => parseGradient({ ...radial, angle: 90 })).toThrow(/Unrecognized key.*angle/);
+
+		const stops = [{ ...start, position: 25 }, { ...end, position: 75 }];
+		for (const gradient of [radial, linear]) {
+			expect(parseGradient({ ...gradient, stops })).toMatchObject({ shape: { gradient: { ...gradient, stops } } });
+			expect(() => parseGradient({ ...gradient, stops: stops.toReversed() })).toThrow(/gradient\.stops\.1\.position/);
+			expect(() => parseGradient({ ...gradient, stops: [stops[0], stops[0]] })).toThrow(/gradient\.stops\.1\.position/);
+			for (const position of [0, 0.5, 100]) {
+				expect(() => parseGradient({ ...gradient, stops: [{ ...start, position }] })).toThrow(/gradient\.stops\.0\.position/);
+			}
+			const tooMany = Array.from({ length: MAX_GRAPHICS_GRADIENT_STOPS + 1 }, (_, index) => ({ ...start, position: index + 1 }));
+			expect(() => parseGradient({ ...gradient, stops: tooMany })).toThrow(/gradient\.stops/);
+		}
+	});
+
 	it('publishes primary text and images, inherited images over filler media, and no graphics over dead air', async () => {
 		const state = await fixture();
 		try {
@@ -749,6 +782,79 @@ describe('channel graphics', () => {
 		finally {
 			await state.close();
 		}
+	});
+
+	it.each([
+		{ primitive: 'rectangle', rotation: 0 },
+		{ primitive: 'roundedRectangle', rotation: 0 },
+		{ primitive: 'ellipse', rotation: 90 },
+	] as const)('rasterizes a centered radial fade in a $primitive rotated $rotation degrees', async ({ primitive, rotation }) => {
+		const state = await fixture();
+		try {
+			const [example] = shapedFixture.layers;
+			if (example?.kind !== 'shape') {
+				throw new Error('Expected a shape fixture');
+			}
+			const document = parseGraphics(JSON.stringify({ version: 1, layers: [{
+				...example, anchor: 'center', horizontalMargin: 0, verticalMargin: 0, withinSource: false, rotation,
+				width: rotation ? 20 : undefined, height: rotation ? 25 : undefined,
+				shape: { ...example.shape, primitive, width: 160, height: 80, strokeWidth: 0, gradient: {
+					mode: 'radial', start: { color: '#000000', opacity: 60 }, end: { color: '#000000', opacity: 0 },
+				} },
+			}] }));
+			const [layer] = document.layers;
+			const snapshots = await GraphicsSnapshots.open(path.join(state.root, 'snapshots'));
+			const video = channelCreateSchema.parse({ number: '1', name: 'Gradient', video: { width: 640, height: 360 } }).video;
+			const assets = state.repository.graphics.validateAssets(document);
+			const rendered = rotation
+				? await transformedGraphics(state.root, document.layers, assets, sampleGraphicsContext, snapshots, video, undefined, null, 'ffprobe')(layer!, 5000)
+				: await prepareGraphicsLayer(state.root, layer!, assets, sampleGraphicsContext, 5000, snapshots, video);
+			const { data, info } = await sharp(rendered!.source.path).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+			const pixel = (x: number, y: number) => [...data.subarray((y * info.width + x) * 4, (y * info.width + x) * 4 + 4)];
+			const x = Math.floor(info.width / 2);
+			const y = Math.floor(info.height / 2);
+			const [red, green, blue, alpha] = pixel(x, y);
+			expect([red, green, blue]).toEqual([0, 0, 0]);
+			expect(alpha).toBeGreaterThanOrEqual(145);
+			expect(alpha).toBeLessThanOrEqual(153);
+			for (const [sampleX, sampleY] of [[Math.floor(x / 2), y], [x, Math.floor(y / 2)]] as const) {
+				const middleAlpha = pixel(sampleX, sampleY)[3];
+				expect(middleAlpha).toBeGreaterThan(65);
+				expect(middleAlpha).toBeLessThan(85);
+			}
+			for (const [sampleX, sampleY] of [[0, y], [info.width - 1, y], [x, 0], [x, info.height - 1], [0, 0]] as const) {
+				expect(pixel(sampleX, sampleY)[3]).toBeLessThan(6);
+			}
+		}
+		finally {
+			await state.close();
+		}
+	});
+
+	it.each(['linear', 'radial'] as const)('rasterizes authored colors and alpha at both intermediate %s stops', async mode => {
+		const [layer] = shapedFixture.layers;
+		if (layer?.kind !== 'shape') {
+			throw new Error('Expected a shape fixture');
+		}
+		const paint = {
+			start: { color: '#000000', opacity: 100 }, end: { color: '#FFFFFF', opacity: 0 },
+			stops: [{ position: 25, color: '#FF0000', opacity: 80 }, { position: 75, color: '#0000FF', opacity: 30 }],
+		};
+		const geometry = {
+			...layer.shape, primitive: 'rectangle' as const, width: 201, height: 101, strokeWidth: 0,
+			gradient: mode === 'linear' ? { angle: 90, ...paint } : { mode, ...paint },
+		};
+		const { data, info } = await sharp(Buffer.from(graphicsShapeSvg(geometry))).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+		const pixel = (x: number) => [...data.subarray((50 * info.width + x) * 4, (50 * info.width + x) * 4 + 4)];
+		const [first, second] = mode === 'linear' ? [pixel(50), pixel(150)] : [pixel(125), pixel(175)];
+		expect(first[0]).toBeGreaterThan(245);
+		expect(first[2]).toBeLessThan(10);
+		expect(first[3]).toBeGreaterThanOrEqual(200);
+		expect(first[3]).toBeLessThanOrEqual(208);
+		expect(second[0]).toBeLessThan(10);
+		expect(second[2]).toBeGreaterThan(245);
+		expect(second[3]).toBeGreaterThanOrEqual(72);
+		expect(second[3]).toBeLessThanOrEqual(81);
 	});
 
 	it('materializes the animated example with multiple GIF frames', async () => {

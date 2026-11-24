@@ -80,18 +80,49 @@ const common = {
 /** Shape primitives supported by the visual editor and rasterizer. */
 export const graphicsShapes = ['rectangle', 'roundedRectangle', 'ellipse', 'line'] as const;
 
-/** Color and independent alpha at one endpoint of a shape gradient. */
+/** Color and independent alpha at one point of a shape gradient. */
 const gradientStop = z.object({
 	color: z.string().regex(/^#[0-9a-f]{6}$/i),
-	opacity: z.number().min(0).max(100),
+	opacity: percent,
 }).strict();
 
-/** Two-stop linear fill with a clockwise angle measured from up. */
-const shapeGradient = z.object({
-	angle: z.number().min(0).max(360),
-	start: gradientStop,
-	end: gradientStop,
-}).strict();
+/** Maximum number of intermediate stops in one shape gradient. */
+export const MAX_GRAPHICS_GRADIENT_STOPS = 16;
+
+/** A gradient stop with an explicit position between the endpoints. */
+const positionedGradientStop = gradientStop.extend({ position: z.number().int().min(1).max(99) });
+
+/** A strictly ascending sequence gives each intermediate stop a distinct position. */
+const gradientStops = z.array(positionedGradientStop).max(MAX_GRAPHICS_GRADIENT_STOPS).superRefine((stops, context) => {
+	for (let index = 1; index < stops.length; index++) {
+		if (stops[index]!.position <= stops[index - 1]!.position) {
+			context.addIssue({ code: 'custom', path: [index, 'position'], message: 'Stop positions must be unique and in increasing order' });
+			break;
+		}
+	}
+});
+
+/** Paint fields shared by the two gradient modes. */
+const gradientPaint = { start: gradientStop, end: gradientStop, stops: gradientStops.optional() };
+
+/** Linear fills use a clockwise angle from up. Radial fills run from center to edge. */
+const shapeGradient = z.discriminatedUnion('mode', [
+	z.object({
+		mode: z.undefined().optional(), angle: z.number().min(0).max(360), ...gradientPaint,
+	}).strict(),
+	z.object({ mode: z.literal('radial'), ...gradientPaint }).strict(),
+]);
+
+/** The authorable paint for a linear or radial shape fill. */
+export type GraphicsShapeGradient = z.infer<typeof shapeGradient>;
+
+/** One color and opacity on a gradient ramp, including its percentage position. */
+export type GraphicsGradientStop = z.infer<typeof positionedGradientStop>;
+
+/** Combine the fixed endpoints with any authored stops for display or rendering. */
+export function graphicsGradientStops(gradient: GraphicsShapeGradient): GraphicsGradientStop[] {
+	return [{ ...gradient.start, position: 0 }, ...(gradient.stops ?? []), { ...gradient.end, position: 100 }];
+}
 
 /** Bounded vector geometry in pixels, before native layer scaling. */
 const shape = z.object({
@@ -276,13 +307,19 @@ export function graphicsClockSvg(badge: Extract<GraphicsLayer, { kind: 'clock' }
 	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 384 108"><g opacity="${opacity / 100}"><rect width="384" height="108" rx="22" fill="${badge.background}" fill-opacity="${badge.backgroundOpacity / 100}"/><text x="192" y="75" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="74" fill="${badge.color}">${time}</text></g></svg>`;
 }
 
-/** Build SVG stops along the same direction and span as a CSS linear gradient. */
-function graphicsGradientSvg(gradient: z.infer<typeof shapeGradient>, width: number, height: number): string {
+/** Fit radial stops to the fill bounds and linear stops to the CSS gradient line. */
+function graphicsGradientSvg(gradient: GraphicsShapeGradient, width: number, height: number): string {
+	const stops = graphicsGradientStops(gradient).map(({ position, color, opacity }) =>
+		`<stop offset="${position / 100}" stop-color="${color}" stop-opacity="${opacity / 100}"/>`).join('');
+	if (gradient.mode === 'radial') {
+		return `<defs><radialGradient id="fill-gradient" gradientUnits="objectBoundingBox" cx="50%" cy="50%" r="50%">${stops}</radialGradient></defs>`;
+	}
+
 	const radians = gradient.angle * Math.PI / 180;
 	const x = Math.sin(radians);
 	const y = -Math.cos(radians);
 	const halfSpan = (Math.abs(x) * width + Math.abs(y) * height) / 2;
-	return `<defs><linearGradient id="fill-gradient" gradientUnits="userSpaceOnUse" x1="${width / 2 - x * halfSpan}" y1="${height / 2 - y * halfSpan}" x2="${width / 2 + x * halfSpan}" y2="${height / 2 + y * halfSpan}"><stop offset="0" stop-color="${gradient.start.color}" stop-opacity="${gradient.start.opacity / 100}"/><stop offset="1" stop-color="${gradient.end.color}" stop-opacity="${gradient.end.opacity / 100}"/></linearGradient></defs>`;
+	return `<defs><linearGradient id="fill-gradient" gradientUnits="userSpaceOnUse" x1="${width / 2 - x * halfSpan}" y1="${height / 2 - y * halfSpan}" x2="${width / 2 + x * halfSpan}" y2="${height / 2 + y * halfSpan}">${stops}</linearGradient></defs>`;
 }
 
 /** Convert validated geometry into an SVG primitive shared by preview and rasterization. */

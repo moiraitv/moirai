@@ -1,5 +1,5 @@
 import { graphicsDocumentSchema } from '@moirai/shared';
-import { isAlias, isMap, LineCounter, parseDocument, visit, type Document } from 'yaml';
+import { isAlias, isMap, isSeq, LineCounter, parseDocument, visit, type Document } from 'yaml';
 
 /** Parse the editor draft without expanding aliases or accepting custom tags. */
 export function readGraphicsDraft(source: string) {
@@ -34,7 +34,7 @@ export function readGraphicsDraft(source: string) {
 	}
 }
 
-/** Update only changed YAML nodes, retaining comments on neighboring style and timing fields. */
+/** Retain comments on neighboring fields and existing entries when editing sequences in place. */
 export function patchGraphicsYaml(yaml: Document, path: (string | number)[], value: unknown): void {
 	if (value === undefined) {
 		yaml.deleteIn(path);
@@ -51,6 +51,12 @@ export function patchGraphicsYaml(yaml: Document, path: (string | number)[], val
 		}
 		for (const [key, child] of Object.entries(fields)) {
 			patchGraphicsYaml(yaml, [...path, key], child);
+		}
+		return;
+	}
+	if (isSeq(node) && Array.isArray(value) && node.items.length === value.length) {
+		for (const [index, child] of value.entries()) {
+			patchGraphicsYaml(yaml, [...path, index], child);
 		}
 		return;
 	}

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Upload } from '@lucide/vue';
 import { computed, nextTick, ref, useId } from 'vue';
-import { graphicsAnchors, graphicsShapes, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_TEXT_LENGTH, MIN_GRAPHICS_FADE_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsMedia, type GuideTemplatePreviewValue } from '@moirai/shared';
+import { graphicsAnchors, graphicsShapes, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_TEXT_LENGTH, MIN_GRAPHICS_FADE_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsMedia, type GraphicsShapeGradient, type GuideTemplatePreviewValue } from '@moirai/shared';
+import GraphicsGradientEditor from './GraphicsGradientEditor.vue';
 import GraphicsPicker from './GraphicsPicker.vue';
 import GraphicsMediaThumbnail from './GraphicsMediaThumbnail.vue';
 import GuideTemplateValuesPopover from '../GuideTemplateValuesPopover.vue';
@@ -9,14 +10,12 @@ import TwoStepActionButton from '../TwoStepActionButton.vue';
 
 const props = defineProps<{ layer: GraphicsLayer; layers: GraphicsLayer[]; assets: GraphicsAsset[]; disabled: boolean }>();
 const emit = defineEmits<{ patch: [changes: Record<string, unknown>]; uploadMedia: [event: Event, layerId: string] }>();
-const gradientSwatch = computed(() => {
-	const gradient = props.layer.kind === 'shape' ? props.layer.shape.gradient : undefined;
-	if (!gradient) {
-		return undefined;
+const shapeGradient = computed(() => props.layer.kind === 'shape' ? props.layer.shape.gradient : undefined);
+const fillMode = computed(() => {
+	if (!shapeGradient.value) {
+		return 'solid';
 	}
-	const stops = [gradient.start, gradient.end].map(({ color, opacity }) =>
-		color + Math.round(opacity * 255 / 100).toString(16).padStart(2, '0'));
-	return `linear-gradient(${gradient.angle}deg, ${stops.join(', ')})`;
+	return shapeGradient.value.mode === 'radial' ? 'radial' : 'gradient';
 });
 const mediaAssets = computed(() => props.assets.filter(asset => asset.kind !== 'font'));
 const styleName = ref('');
@@ -193,24 +192,30 @@ function patchShapeNumber(key: 'width' | 'height' | 'radius' | 'strokeWidth', ev
 	emit('patch', { shape: { ...props.layer.shape, [key]: value } });
 }
 
-/** Enable a fade from the current solid color, or return to the stored solid fill. */
+/** Keep the paint stops when switching between gradient modes. */
 function setFillMode(event: Event): void {
 	if (props.layer.kind !== 'shape') {
 		return;
 	}
 	const shape = props.layer.shape;
-	const gradient = (event.target as HTMLSelectElement).value === 'gradient'
-		? { angle: 90, start: { color: shape.fill, opacity: 100 }, end: { color: shape.fill, opacity: 0 } }
-		: undefined;
-	emit('patch', { shape: { ...shape, gradient } });
+	const mode = (event.target as HTMLSelectElement).value;
+	if (mode === 'solid') {
+		emit('patch', { shape: { ...shape, gradient: undefined } });
+		return;
+	}
+
+	const paint = {
+		start: shape.gradient?.start ?? { color: shape.fill, opacity: 100 },
+		end: shape.gradient?.end ?? { color: shape.fill, opacity: 0 },
+		stops: shape.gradient?.stops,
+	};
+	patchGradient(mode === 'radial' ? { mode: 'radial', ...paint } : { angle: 90, ...paint });
 }
 
-/** Update one endpoint without changing its other property or the opposite endpoint. */
-function patchGradientStop(stop: 'start' | 'end', change: { color: string } | { opacity: number }): void {
-	if (props.layer.kind === 'shape' && props.layer.shape.gradient) {
-		const { shape } = props.layer;
-		const gradient = shape.gradient!;
-		emit('patch', { shape: { ...shape, gradient: { ...gradient, [stop]: { ...gradient[stop], ...change } } } });
+/** Save the authored ramp while retaining the rest of the shape. */
+function patchGradient(gradient: GraphicsShapeGradient): void {
+	if (props.layer.kind === 'shape') {
+		emit('patch', { shape: { ...props.layer.shape, gradient } });
 	}
 }
 </script>
@@ -247,19 +252,14 @@ function patchGradientStop(stop: 'start' | 'end', change: { color: string } | { 
 				</label>
 			</div>
 			<template v-if="layer.shape.primitive !== 'line'">
-				<label class="graphics-inspector-inline"><span>Fill mode</span><select :value="layer.shape.gradient ? 'gradient' : 'solid'" @change="setFillMode">
+				<label class="graphics-inspector-inline"><span>Fill mode</span><select :value="fillMode" @change="setFillMode">
 					<option value="solid">Solid</option>
 					<option value="gradient">Linear gradient</option>
+					<option value="radial">Radial gradient</option>
 				</select></label>
 				<template v-if="layer.shape.gradient">
-					<div class="graphics-gradient-swatch" aria-hidden="true">
-						<div :style="{ background: gradientSwatch }"></div>
-					</div>
-					<div v-for="stop in (['start', 'end'] as const)" :key="stop" class="graphics-property-row">
-						<label><span>{{ stop === 'start' ? 'Start color' : 'End color' }}</span><input type="color" :value="layer.shape.gradient[stop].color" @change="patchGradientStop(stop, { color: ($event.target as HTMLInputElement).value })" /></label>
-						<label><span>{{ stop === 'start' ? 'Start opacity (%)' : 'End opacity (%)' }}</span><input type="number" min="0" max="100" step="any" :value="layer.shape.gradient[stop].opacity" @change="patchGradientStop(stop, { opacity: boundedNumber($event, 0, 100) })" /></label>
-					</div>
-					<label><span>Angle (°)</span><input type="number" min="0" max="360" step="any" :value="layer.shape.gradient.angle" @change="emit('patch', { shape: { ...layer.shape, gradient: { ...layer.shape.gradient, angle: boundedNumber($event, 0, 360) } } })" /></label>
+					<GraphicsGradientEditor :key="layer.id" :gradient="layer.shape.gradient" :disabled="disabled" @update="patchGradient" />
+					<label v-if="layer.shape.gradient.mode !== 'radial'"><span>Angle (°)</span><input type="number" min="0" max="360" step="any" :value="layer.shape.gradient.angle" @change="patchGradient({ ...layer.shape.gradient, angle: boundedNumber($event, 0, 360) })" /></label>
 				</template>
 				<label v-else><span>Fill</span><input type="color" :value="layer.shape.fill" @change="emit('patch', { shape: { ...layer.shape, fill: ($event.target as HTMLInputElement).value } })" /></label>
 			</template>

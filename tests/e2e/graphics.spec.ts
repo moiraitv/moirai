@@ -693,7 +693,7 @@ test('adds, duplicates, and removes layers from the list footer', async ({ page 
 	await expect(list.getByRole('button', { name: '1. Station ID', exact: true })).toBeVisible();
 });
 
-test('edits a shape gradient and preserves it through YAML mode', async ({ page }) => {
+test('adds, moves, and removes shape gradient stops in the visual editor', async ({ page }) => {
 	await authenticateAdministrator(page);
 	await page.goto('/graphics/new');
 	const editor = page.getByRole('dialog');
@@ -703,16 +703,148 @@ test('edits a shape gradient and preserves it through YAML mode', async ({ page 
 	await editor.getByLabel('Height (px)', { exact: true }).press('Tab');
 	await expect(editor.getByRole('combobox', { name: 'Fill mode' })).toHaveValue('solid');
 	await editor.getByRole('combobox', { name: 'Fill mode' }).selectOption('gradient');
+	const markers = editor.getByRole('group', { name: 'Gradient stops' });
+	const end = markers.getByRole('button', { name: 'End stop at 100%' });
+	await end.click();
 	await editor.getByLabel('End opacity (%)').fill('25');
 	await editor.getByLabel('End opacity (%)').press('Tab');
+	await editor.getByRole('button', { name: 'Add stop', exact: true }).click();
+	const midpoint = markers.getByRole('button', { name: 'Stop at 50%', exact: true });
+	await expect(midpoint).toBeFocused();
+	await expect(editor.getByLabel('Stop opacity (%)', { exact: true })).toHaveValue('62.5');
+	await editor.getByLabel('Stop color', { exact: true }).fill('#9955cc');
+	await editor.getByLabel('Stop opacity (%)', { exact: true }).fill('70');
+	await editor.getByLabel('Stop opacity (%)', { exact: true }).press('Tab');
+
+	const rail = markers.locator('.graphics-gradient-rail');
+	await markers.scrollIntoViewIfNeeded();
+	const track = (await rail.boundingBox())!;
+	const handle = (await midpoint.boundingBox())!;
+	await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(track.x + track.width * 0.65, handle.y + handle.height / 2, { steps: 5 });
+	await expect(editor.getByLabel('Position (%)')).toHaveValue('65');
+	await page.mouse.up();
+	const moved = markers.getByRole('button', { name: 'Stop at 65%', exact: true });
+	await moved.press('ArrowLeft');
+	await expect(editor.getByLabel('Position (%)')).toHaveValue('64');
+	await editor.getByLabel('Position (%)').fill('60');
+	await editor.getByLabel('Position (%)').press('Tab');
+	await rail.click({ position: { x: Math.round(track.width / 4), y: Math.round(track.height / 2) } });
+	await expect(markers.getByRole('button', { name: 'Stop at 25%', exact: true })).toBeFocused();
+
 	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
-	await expect(editor.getByRole('textbox', { name: 'Graphics YAML' })).toHaveValue(/primitive: ellipse[\s\S]*height: 200/);
+	const yaml = editor.getByRole('textbox', { name: 'Graphics YAML' });
+	const [shape] = parse(await yaml.inputValue()).layers;
+	expect(shape.shape).toMatchObject({ primitive: 'ellipse', height: 200, gradient: {
+		end: { opacity: 25 }, stops: [{ position: 25 }, { position: 60, color: '#9955cc', opacity: 70 }],
+	} });
 	await editor.getByRole('button', { name: 'Visual', exact: true }).click();
 	await expect(editor.getByRole('combobox', { name: /^Type/ })).toHaveValue('ellipse');
+	await markers.getByRole('button', { name: 'Stop at 25%', exact: true }).click();
+	const remove = editor.getByRole('button', { name: 'Remove stop', exact: true });
+	const confirm = editor.getByRole('button', { name: 'Confirm remove stop', exact: true });
+	await remove.click();
+	await confirm.press('Escape');
+	await expect(markers.getByRole('button', { name: 'Stop at 25%', exact: true })).toBeVisible();
+	await remove.click();
+	await confirm.click();
+	await expect(markers.getByRole('button', { name: 'Stop at 25%', exact: true })).toHaveCount(0);
+	await expect(markers.getByRole('button', { name: 'Stop at 60%', exact: true })).toBeVisible();
+	await end.click();
 	await expect(editor.getByLabel('End opacity (%)')).toHaveValue('25');
 	await editor.getByRole('combobox', { name: 'Fill mode' }).selectOption('solid');
 	await expect(editor.getByLabel('Fill', { exact: true })).toBeVisible();
 	await expect(editor.getByLabel('End opacity (%)')).toHaveCount(0);
+});
+
+test('saves a radial gradient behind sample weather', async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
+	await page.goto('/graphics');
+	const forecast = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Seven-Day Forecast', exact: true }) });
+	await forecast.getByRole('button', { name: 'Duplicate' }).click();
+	const editor = page.getByRole('dialog');
+	const bezel = editor.getByRole('region', { name: 'Layer list' }).getByRole('button', { name: /Weather Bezel$/ });
+	await bezel.click();
+	const mode = editor.getByRole('combobox', { name: 'Fill mode' });
+	const markers = editor.getByRole('group', { name: 'Gradient stops' });
+	const centerStop = markers.getByRole('button', { name: 'Center stop at 0%' });
+	const edgeStop = markers.getByRole('button', { name: 'Edge stop at 100%' });
+	const solid = await editor.getByLabel('Fill', { exact: true }).inputValue();
+	await mode.selectOption('radial');
+	await expect(editor.getByLabel('Center color')).toHaveValue(solid);
+	await expect(editor.getByLabel('Angle (°)')).toHaveCount(0);
+	await editor.getByLabel('Center color').fill('#000000');
+	await editor.getByLabel('Center opacity (%)').fill('60');
+	await editor.getByLabel('Center opacity (%)').press('Tab');
+	await edgeStop.click();
+	await expect(editor.getByLabel('Edge color')).toHaveValue(solid);
+	await expect(editor.getByLabel('Edge opacity (%)')).toHaveValue('0');
+	await editor.getByLabel('Edge color').fill('#000000');
+	await editor.getByRole('button', { name: 'Add stop', exact: true }).click();
+	await editor.getByLabel('Position (%)').fill('40');
+	await editor.getByLabel('Position (%)').press('Tab');
+	await editor.getByLabel('Stop opacity (%)', { exact: true }).fill('60');
+	await editor.getByLabel('Stop opacity (%)', { exact: true }).press('Tab');
+	await editor.getByLabel('Stroke (px)').fill('0');
+	await editor.getByLabel('Stroke (px)').press('Tab');
+	await editor.getByLabel('Opacity (%)', { exact: true }).fill('100');
+	await editor.getByLabel('Opacity (%)', { exact: true }).press('Tab');
+	await mode.selectOption('gradient');
+	await markers.getByRole('button', { name: 'Start stop at 0%' }).click();
+	await expect(editor.getByLabel('Start opacity (%)')).toHaveValue('60');
+	await expect(editor.getByLabel('Angle (°)')).toHaveValue('90');
+	await mode.selectOption('radial');
+	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
+	const yaml = editor.getByRole('textbox', { name: 'Graphics YAML' });
+	const preset = parse(await yaml.inputValue());
+	expect(preset.layers.find((layer: { name?: string }) => layer.name === 'Weather Bezel').shape.gradient).toEqual({
+		mode: 'radial', start: { color: '#000000', opacity: 60 }, end: { color: '#000000', opacity: 0 },
+		stops: [{ position: 40, color: '#000000', opacity: 60 }],
+	});
+	await editor.getByRole('button', { name: 'Visual', exact: true }).click();
+	await expect(mode).toHaveValue('radial');
+	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill(`Radial backdrop ${randomUUID().slice(0, 8)}`);
+	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
+	const id = new URL(page.url()).pathname.split('/').at(-1)!;
+	try {
+		await page.reload();
+		await bezel.click();
+		await expect(mode).toHaveValue('radial');
+		await centerStop.click();
+		await expect(editor.getByLabel('Center opacity (%)')).toHaveValue('60');
+		await edgeStop.click();
+		await expect(editor.getByLabel('Edge opacity (%)')).toHaveValue('0');
+		await markers.getByRole('button', { name: 'Stop at 40%', exact: true }).click();
+		await expect(editor.getByLabel('Stop opacity (%)', { exact: true })).toHaveValue('60');
+		await expect(editor.locator('.graphics-weather-preview')).toContainText('Sample Weather');
+		const backdrop = editor.locator('.graphics-canvas-layer').first();
+		await expect(backdrop).toHaveAccessibleName(/Weather Bezel$/);
+		const { center, inner, edge } = await backdrop.locator('img').evaluate(async (image: HTMLImageElement) => {
+			await image.decode();
+			const canvas = document.createElement('canvas');
+			canvas.width = image.naturalWidth;
+			canvas.height = image.naturalHeight;
+			const context = canvas.getContext('2d')!;
+			context.drawImage(image, 0, 0);
+			const x = Math.floor(canvas.width / 2);
+			const y = Math.floor(canvas.height / 2);
+			return {
+				center: [...context.getImageData(x, y, 1, 1).data],
+				inner: context.getImageData(x, Math.floor(canvas.height * 0.35), 1, 1).data[3],
+				edge: context.getImageData(x, 0, 1, 1).data[3],
+			};
+		});
+		expect(center.slice(0, 3)).toEqual([0, 0, 0]);
+		expect(center[3]).toBeGreaterThanOrEqual(145);
+		expect(center[3]).toBeLessThanOrEqual(153);
+		expect(inner).toBe(center[3]);
+		expect(edge).toBeLessThan(6);
+	}
+	finally {
+		await page.request.delete(`/api/v1/graphics/presets/${id}`, { headers: { 'x-moirai-csrf': csrf } });
+	}
 });
 
 test('uploads and selects custom media from the layer inspector', async ({ page }) => {
