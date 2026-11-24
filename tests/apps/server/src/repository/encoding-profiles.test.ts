@@ -61,6 +61,27 @@ it('applies linked settings to channel reads and next output while preserving in
 	expect(await repo.getChannelByNumber('1')).toEqual(updated);
 });
 
+it('reads omitted frame rates as Auto and propagates frame-rate-only edits and clearing', async () => {
+	const repo = repository();
+	const legacy = draft('Camera');
+	const { profile } = await repo.encodingProfiles.save(legacy);
+	const linked = await repo.createChannel(channelCreateSchema.parse({ number: '1', name: 'Linked', encodingProfileId: profile.id }));
+	const custom = await repo.createChannel(channelCreateSchema.parse({ number: '2', name: 'Custom', video: { frameRate: '12' } }));
+	const profiles = await repo.encodingProfiles.list();
+	expect(profiles.find(entry => entry.id === profile.id)?.video).not.toHaveProperty('frameRate');
+	expect(profiles.filter(entry => entry.isBuiltin).every(entry => entry.video.frameRate === undefined)).toBe(true);
+	expect((await repo.getChannel(linked.id))?.video).not.toHaveProperty('frameRate');
+
+	const fixed = { ...legacy, video: { ...legacy.video, frameRate: '8' } };
+	expect((await repo.encodingProfiles.save(fixed, profile.id)).channelIds).toEqual([linked.id]);
+	expect((await repo.getChannel(linked.id))?.video.frameRate).toBe('8');
+	expect((await repo.getChannel(custom.id))?.video.frameRate).toBe('12');
+
+	expect((await repo.encodingProfiles.save(legacy, profile.id)).channelIds).toEqual([linked.id]);
+	expect((await repo.getChannel(linked.id))?.video).not.toHaveProperty('frameRate');
+	expect((await repo.getChannel(custom.id))?.video.frameRate).toBe('12');
+});
+
 it('detaches into Custom without losing effective values and ignores profile-inconsistent channel writes', async () => {
 	const repo = repository();
 	const { profile } = await repo.encodingProfiles.save(draft());

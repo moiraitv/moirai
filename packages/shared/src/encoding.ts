@@ -43,12 +43,23 @@ export type ConcreteHardwareAcceleration = z.infer<typeof concreteHardwareAccele
 /** Authored channel acceleration choice, including Moirai-owned automatic selection. */
 export type HardwareAcceleration = z.infer<typeof hardwareAccelerationSchema>;
 
+/** Next accepts positive 32-bit integer components and rates from 1 through 240 fps. */
+const outputFrameRateSchema = z.string().trim()
+	.regex(/^[1-9][0-9]{0,9}(?:\/[1-9][0-9]{0,9})?$/u, 'Enter a whole number or a fraction such as 30000/1001.')
+	.refine(value => {
+		const [numerator = 0, denominator = 1] = value.split('/', 2).map(Number);
+		return numerator <= 0xffff_ffff && denominator <= 0xffff_ffff
+			&& numerator >= denominator && numerator <= 240 * denominator;
+	}, 'Enter a frame rate from 1 to 240 fps with integer components up to 4294967295.')
+	.describe('Fixed output frame rate as a whole number or fraction from 1 to 240 fps. Omit to use the source rate.');
+
 /** Validate the video normalization contract at runtime. */
 export const videoNormalizationSchema = z.object({
 	format: z.enum(['h264', 'hevc']).nullable().default('h264'),
 	bitDepth: z.number().int().min(8).max(16).nullable().default(8),
 	width: z.number().int().positive().nullable().default(1920),
 	height: z.number().int().positive().nullable().default(1080),
+	frameRate: outputFrameRateSchema.optional(),
 	scalingMode: z.enum(['scale_and_pad', 'stretch', 'crop']).default('scale_and_pad'),
 	bitrateKbps: z.number().int().positive().nullable().default(2000),
 	bufferKbps: z.number().int().positive().nullable().default(4000),

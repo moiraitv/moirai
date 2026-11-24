@@ -356,6 +356,10 @@ and non-deletable. Camera Passthrough requests video copy and AAC audio with lou
 off. Each stream may independently request copy with a null codec. The worker uses the H.264 or
 AAC encoder when an item cannot be copied. Automatic acceleration predicts the H.264 fallback
 even when video copy is preferred.
+Video normalization can specify a fixed output rate as a whole number or fraction from 1 through
+240 fps. The worker receives the target only when one is set. Older settings and built-in profiles
+use each source's rate by default. Next converts to the target before compositing graphics and
+encodes video when the source rate differs, including during copy-preferred playback.
 A single saved default starts at 1080p and applies only to new channels; Quick Setup and API creation
 without explicit normalization use it. Explicit Custom or legacy manual API input stays independent.
 Migrations preserve existing profiles and assignments, suffixing colliding built-in names.

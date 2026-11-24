@@ -89,6 +89,23 @@ describe('ErsatzTV adapter', () => {
 		expect(ETV_CONTRACT_REVISION).toMatch(/^[a-f0-9]{40}$/);
 	});
 
+	it('leaves the worker frame rate unset for Auto', () => {
+		expect(toEtvChannelConfig(channel())).not.toHaveProperty('normalization.video.frame_rate');
+	});
+
+	it.each(['8', '30000/1001', '1', '240', '4294967295/4294967295'])('preserves the configured %s fps target', frameRate => {
+		const configured = channel();
+		configured.video = { ...channelCreateSchema.shape.video.parse({ format: null, frameRate }), accel: null };
+		const document = toEtvChannelConfig(configured);
+		expect(document).toMatchObject({ normalization: { video: { frame_rate: frameRate, mode: 'copy' } } });
+		expect(() => validateEtvDocument('channel', document)).not.toThrow();
+	});
+
+	it.each(['29.97', '24/0', '0', '1/2', '241', '481/2', '4294967296/4294967296', '024', '8\n/1'])('rejects invalid output frame rate %j', frameRate => {
+		const result = channelCreateSchema.safeParse({ number: '1', name: 'Camera', video: { frameRate } });
+		expect(result.error?.issues).toEqual(expect.arrayContaining([expect.objectContaining({ path: ['video', 'frameRate'] })]));
+	});
+
 	it('maps local media and dead air into the pinned playout contract', () => {
 		const document = toEtvPlayout([
 			{

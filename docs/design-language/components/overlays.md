@@ -78,3 +78,6 @@ Loading, failed/retry and loaded topic states stay distinct. The navigation draw
 surface at the left; Program inspection uses its own right-side drawer below the inline breakpoint.
 The local chapter snapshot preserves the source review status and copied assets; it never approves
 or publishes the guide. See [the audit boundary](../docs/audit.md#help-content-boundary).
+
+Standalone guide links inside editors or diagnostics panels use the
+[external help link pattern](actions.md#external-help-links).

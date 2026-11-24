@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import FormDisclosure from './FormDisclosure.vue';
-import { Monitor, Volume2 } from '@lucide/vue';
+import { ArrowUpRight, Monitor, Volume2 } from '@lucide/vue';
 import { computed, ref, useId, watch } from 'vue';
 import { useFieldValidation, numericInputAttributes } from '../field-validation';
 import { audioNormalizationSchema, videoNormalizationSchema, type ChannelCreate } from '@moirai/shared';
@@ -8,6 +8,12 @@ import { audioNormalizationSchema, videoNormalizationSchema, type ChannelCreate 
 const props = defineProps<{ disabled?: boolean; showDescriptions?: boolean; accelerationPredictionText?: string; accelerationDetail?: string | undefined }>();
 const audio = defineModel<ChannelCreate['audio']>('audio', { required: true });
 const video = defineModel<ChannelCreate['video']>('video', { required: true });
+const frameRate = computed({
+	get: () => video.value.frameRate ?? '',
+	set: value => {
+		video.value.frameRate = value.trim() ? value : undefined;
+	},
+});
 const diagnosticsOpen = ref(false);
 const videoCopyHelpId = useId();
 const audioCopyHelpId = useId();
@@ -46,7 +52,7 @@ const numericFields = {
 	<div class="encoding-settings-sections">
 		<fieldset :disabled="disabled" class="encoding-settings-section" aria-label="Video">
 			<legend><span class="encoding-profile-icon" aria-hidden="true"><Monitor :size="26" /></span><span>Video<small v-if="showDescriptions">Video encoding and output settings</small></span></legend>
-			<p v-if="video.format === null" :id="videoCopyHelpId" class="encoding-copy-help">The settings below apply when video needs H.264 encoding, such as for graphics or burned-in subtitles.</p>
+			<p v-if="video.format === null" :id="videoCopyHelpId" class="encoding-copy-help">Video uses H.264 when encoding is needed, such as for graphics, burned-in subtitles, or a different output frame rate.</p>
 			<div class="form-grid three">
 				<label
 				><span>Format</span
@@ -59,6 +65,8 @@ const numericFields = {
 				><span>Width</span><input v-model.number="video.width" type="number" v-bind="{ ...numericFields['video.width'], ...validation.attributes('video.width') }" /><small v-if="!disabled && validation.error('video.width')" :id="validation.errorId('video.width')" class="field-error">{{ validation.error('video.width') }}</small></label
 				><label
 				><span>Height</span><input v-model.number="video.height" type="number" v-bind="{ ...numericFields['video.height'], ...validation.attributes('video.height') }" /><small v-if="!disabled && validation.error('video.height')" :id="validation.errorId('video.height')" class="field-error">{{ validation.error('video.height') }}</small></label
+				><label
+				><span>Output frame rate</span><input v-model="frameRate" type="text" aria-label="Output frame rate" placeholder="Auto" v-bind="validation.attributes('video.frameRate')" /><small v-if="!disabled && validation.error('video.frameRate')" :id="validation.errorId('video.frameRate')" class="field-error">{{ validation.error('video.frameRate') }}</small></label
 				><label
 				><span>Bitrate kbps</span
 				><input v-model.number="video.bitrateKbps" type="number" v-bind="{ ...numericFields['video.bitrateKbps'], ...validation.attributes('video.bitrateKbps') }" /><small v-if="!disabled && validation.error('video.bitrateKbps')" :id="validation.errorId('video.bitrateKbps')" class="field-error">{{ validation.error('video.bitrateKbps') }}</small></label
@@ -107,10 +115,14 @@ const numericFields = {
 			</div>
 		</fieldset>
 		<FormDisclosure v-model:open="diagnosticsOpen" plain class="acceleration-setup-details">
-			<template #summary>Hardware acceleration setup and diagnostics</template>
-			<p v-if="video.accel === 'automatic' && accelerationDetail" class="acceleration-diagnostic" role="status">{{ accelerationDetail }}</p>
-			<p v-else>Choose Automatic to check which encoders can use the hardware visible to Moirai for these video settings.</p>
-			<a href="/help/getting-started/docker.html#hardware-acceleration" target="_blank" rel="noopener">Device mapping and permissions guide</a>
+			<template #summary><span>Hardware acceleration setup and diagnostics</span></template>
+			<div class="acceleration-setup-content">
+				<p v-if="video.accel === 'automatic' && accelerationDetail" class="acceleration-diagnostic" role="status">{{ accelerationDetail }}</p>
+				<p v-else>Choose Automatic to check which encoders can use the hardware visible to Moirai for these video settings.</p>
+				<a class="acceleration-setup-link" href="/help/getting-started/docker.html#hardware-acceleration" target="_blank" rel="noopener">
+					<span>Device mapping and permissions guide</span><ArrowUpRight :size="16" aria-hidden="true" /><span class="sr-only"> (opens in a new tab)</span>
+				</a>
+			</div>
 		</FormDisclosure>
 		<fieldset :disabled="disabled" class="encoding-settings-section" aria-label="Audio">
 			<legend><span class="encoding-profile-icon" aria-hidden="true"><Volume2 :size="26" /></span><span>Audio<small v-if="showDescriptions">Audio encoding and output settings</small></span></legend>

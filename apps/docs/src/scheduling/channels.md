@@ -70,7 +70,7 @@ Active sessions with changed encoding settings are marked stale; restart them fr
 
 ## Video normalization
 
-![Video normalization controls for format, resolution, bitrate, scaling, acceleration, and deinterlacing](/screenshots/channel-editor-video.png)
+![Video normalization controls for format, resolution, output frame rate, bitrate, scaling, acceleration, and deinterlacing](/screenshots/channel-editor-video.png)
 
 These settings are available either by using `Custom` for the channel or with a shared [encoding profile](/playback/encoding-profiles).
 
@@ -78,6 +78,7 @@ Normalization gives the ![](/icons/tv-minimal.svg) Channel a consistent output f
 
 - **Format:** choose H.264, HEVC, or **Copy when compatible**. Confirm that your playback clients support the selected format.
 - **Width** and **Height:** set the output resolution. Larger output can require more processing and bandwidth.
+- **Output frame rate:** leave the field blank for **Auto**, which uses each source’s frame rate. Enter a whole number or fraction from 1 through 240 fps to set a fixed rate for the channel. A rate change requires video encoding, including when using **Copy when compatible**.
 - **Bitrate kbps:** controls the target video bitrate. **Buffer kbps** configures the encoder's rate-control buffer; it is not the client's playback buffer or the size of the transcode folder.
 - **Bit depth:** sets the output color precision. The selected codec, encoder, and clients must support it.
 - **Scaling:** **Scale and pad** preserves proportions and adds borders where needed; **Stretch** fills the frame by changing proportions; **Crop** fills it by removing edges.

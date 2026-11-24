@@ -798,10 +798,12 @@ it.each([false, true])('keeps startup and unchanged-session fallback diagnostics
 	});
 	try {
 		await internals.launchSession(channel);
-		expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({ fallback: { show_error: debug } });
+		const configuration = JSON.parse(end.mock.calls[0]![0]);
+		expect(configuration).toMatchObject({ fallback: { show_error: debug } });
+		expect(configuration).not.toHaveProperty('normalization.video.frame_rate');
 		await engine.handleChannelChange(channel.id);
 		expect(events.publish).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ reason: 'stale' }) }));
-		channel.video.width = 640;
+		channel.video.frameRate = '8';
 		await engine.handleChannelChange(channel.id);
 		expect(events.publish).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ reason: 'stale' }) }));
 	}

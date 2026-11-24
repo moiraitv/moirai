@@ -128,6 +128,7 @@ export function toEtvChannelConfig(
 				bit_depth: channel.video.bitDepth ?? 8,
 				width: channel.video.width,
 				height: channel.video.height,
+				...(channel.video.frameRate === undefined ? {} : { frame_rate: channel.video.frameRate }),
 				scaling_mode: channel.video.scalingMode,
 				bitrate_kbps: channel.video.bitrateKbps,
 				buffer_kbps: channel.video.bufferKbps,

@@ -218,20 +218,20 @@
       }
     },
     "channels.manage": {
-      "digest": "5e1b645cb85c660f92cf4588b927f7d7bef226d6412b7adbd36c369e6d0ea0a4",
-      "reviewedAt": "2026-11-20T18:30:28.515Z",
+      "digest": "d01dc5ffe2d2de56c2d72d842ae7899095f53842589f4723e993d3f982a18e20",
+      "reviewedAt": "2026-11-24T17:25:49.105Z",
       "components": {
         "text": {
-          "digest": "d79af29f04f3d3b24073be1653626d751821f7e601ffbc279dfbcbfe8831994c",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "digest": "6f4c729f1217e0fb03ea7de35d3239b4c27428b2b95e6bfdfac807fbc429ea1f",
+          "reviewedAt": "2026-11-24T17:25:49.105Z"
         },
         "screenshots": {
-          "digest": "5109cd56a3b3bb55e4af4c96d486dc44bcc35feae0c5329cc51dfeb794fef838",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "digest": "2ddad01fd9fafa6ec7fd53fc52294dcbc418609bc96842b31dee4e5f869f0854",
+          "reviewedAt": "2026-11-24T17:25:49.105Z"
         },
         "icons": {
           "digest": "3267327b63bf3fa93928dfa06a3b8c1135a7d6db406ebc82d82608a36c3a2b49",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "reviewedAt": "2026-11-24T17:25:49.105Z"
         }
       }
     },
@@ -362,20 +362,20 @@
       }
     },
     "playback.encoding-profiles": {
-      "digest": "6b50c8d56e4271e4cbb30bd2f3cfb1e782ffd941f90fee37273a0121eb5b7f77",
-      "reviewedAt": "2026-11-20T18:30:28.515Z",
+      "digest": "ba7794b6c8df58842c7123af315a8dede76b7ad3cb4d5518acb183db640200c5",
+      "reviewedAt": "2026-11-24T17:25:49.105Z",
       "components": {
         "text": {
-          "digest": "8a505c23e2b119e994ad91dc0536e4ecd341b58f69aef9100da906a10e04777c",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "digest": "8daf0d22cd52c85c3b67b2c3f49a06fa17f7038a76f19604dd9ae209102bea8c",
+          "reviewedAt": "2026-11-24T17:25:49.105Z"
         },
         "screenshots": {
-          "digest": "c3466612d4266d0640680e303433ff6eb198ba8fd0b2c05508624ffa0ca4307b",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "digest": "aeed62f7385b2a61f7e3a5e3ecf04fdb08fbd5fe1847674b17a833c6ffb0295c",
+          "reviewedAt": "2026-11-24T17:25:49.105Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "reviewedAt": "2026-11-24T17:25:49.105Z"
         }
       }
     },

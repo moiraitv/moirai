@@ -27,6 +27,23 @@ Make the next intentional step obvious. A button combines a verb, leading icon f
 | Compact     | 32px minimum, 12px horizontal / 4px vertical, 12/18px 600                              | Dense desktop row action; never phone-only target                                    |
 | Icon-only   | 42×42px desktop; 20px icon                                                             | Bezel-free for utilities such as refresh; accessible name required                   |
 | Link        | 14/22px, mint, visible underline                                                       | Navigation embedded in prose                                                         |
+| Help link   | 14/22px 600, mint, visible underline, trailing 16px `ArrowUpRight`                     | [Contextual guide links that open in a new tab](#external-help-links)                |
+
+## External help links
+
+Use this pattern for standalone links from an editor, diagnostics panel, or other contextual help
+area to a guide that opens in a new tab. Name the destination and link directly to the relevant
+section when it has an anchor.
+
+Use `--color-accent` for the label and arrow. Underline the label at rest with a `0.18em` offset and
+use a `2px` underline on hover. Place the decorative Lucide `ArrowUpRight` 6px after the label. Let
+the text wrap at narrow widths and keep the arrow at its full size. Use the global keyboard focus ring.
+
+Use a native anchor with `target="_blank"` and `rel="noopener"`. Hide the arrow from assistive
+technology with `aria-hidden="true"` and append “(opens in a new tab)” with the shared `.sr-only`
+class. Keep the link independently focusable when it appears inside a disclosure.
+
+The encoding profile editor uses this pattern for **Device mapping and permissions guide**. [Screenshot](../../../apps/docs/src/public/screenshots/encoding-profile-editor.png) · [Vue markup](../../../apps/web/src/components/EncodingSettingsEditor.vue) · [Sass styles](../../../apps/web/src/styles/_encoding-profiles.scss)
 
 ## Icons for prominent actions
 
@@ -39,7 +56,7 @@ Detailed selection cards are a distinct control family; their icons explain the 
 
 Secondary and subdued actions stay text-only, including Cancel, Close, Reset, supporting Edit,
 media-picking and import controls. Importance comes from the action’s role and emphasis, not simply
-having a recognizable icon. Tabs, pagination and incidental links also remain text-only.
+having a recognizable icon. Tabs, pagination and incidental links in prose use text labels.
 
 | Prominent intent | Icon     |
 | ---------------- | -------- |

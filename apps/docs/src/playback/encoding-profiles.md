@@ -15,9 +15,11 @@ Open **Used by** in the editor title bar of a saved profile to see channels link
 
 ## Create a profile
 
-Choose **New profile**, give it a distinct name, and configure its video and audio settings. A profile includes resolution, codecs, bitrates and buffers, scaling, bit depth, hardware acceleration, deinterlacing, audio channels, sample rate, and loudness normalization. **Automatic** hardware acceleration lets Moirai select a supported backend for each channel. When viewing or editing a profile, the Acceleration field shows a prediction using the server’s default FFmpeg.
+Choose **New profile**, give it a distinct name, and configure its video and audio settings. A profile includes resolution, codecs, output frame rate, bitrates and buffers, scaling, bit depth, hardware acceleration, deinterlacing, audio channels, sample rate, and loudness normalization. **Automatic** hardware acceleration lets Moirai select a supported backend for each channel. When viewing or editing a profile, the Acceleration field shows a prediction using the server’s default FFmpeg.
 
-![Encoding profile editor showing reusable video and audio settings](/screenshots/encoding-profile-editor.png)
+Leave **Output frame rate** blank to use **Auto**, which follows each source’s frame rate. To keep a channel’s output at a fixed rate, enter a whole number such as `8` or a fraction such as `30000/1001`. Rates from 1 through 240 frames per second are supported. Clear the field to return to Auto.
+
+![Encoding profile editor showing video settings and hardware acceleration diagnostics](/screenshots/encoding-profile-editor.png)
 
 Choose **Add** to create a profile or **Save** to commit changes. **Duplicate** starts an independent copy with its own retained draft.
 
@@ -45,7 +47,7 @@ Open the profile and choose **Delete Encoding Profile**, then confirm in the dia
 
 Moirai includes non-deletable, read-only presets of common broadcast configurations for 480p, 576p, 720p, 1080p, 1440p, and 4K. It also includes a `Camera Passthrough` preset intended for use on external feeds like security cameras that do not need transcoding. Choose **View** to inspect one or **Duplicate** to make an editable custom copy. The view also has a **Duplicate** button at the bottom. Video and audio fields keep their labels inside the field borders. The cards show a description, a **Built-in** badge, and a **Default** badge for the selected default. Duplicating a profile also copies its description. The resolution presets use progressive, square-pixel 16:9 video, H.264 with 8-bit color, AAC stereo at 192 kbps, scaling with padding, and automatic hardware acceleration. These resolution presets are starting configurations; duplicate one to tune its bitrate or codec for your content and server.
 
-![Read-only encoding profile with video and audio sections and a Duplicate action](/screenshots/encoding-profile-view.png)
+![Read-only encoding profile with video settings, hardware diagnostics, and a Duplicate action](/screenshots/encoding-profile-view.png)
 
 | Preset | Resolution  | Video bitrate |
 | ------ | ----------- | ------------- |
@@ -58,12 +60,14 @@ Moirai includes non-deletable, read-only presets of common broadcast configurati
 
 **1080p** is the initial default. Choose any preset or custom profile under **Default for new channels** to change it. This selection applies to the new-channel editor and Quick Setup; it never reassigns existing channels. Choose Custom in the channel editor to opt out. A custom profile selected as the default cannot be deleted until you choose another default.
 
-Expand **Hardware acceleration setup and diagnostics** in the video editor to inspect the Automatic encode check and open the [device mapping and permissions guide](/getting-started/docker). Failures can include missing devices, denied permissions, unavailable encoders, and unavailable drivers. The panel opens automatically when Automatic cannot select a backend.
+Expand **Hardware acceleration setup and diagnostics** in the video editor to inspect the Automatic encode check. Failures can include missing devices, denied permissions, unavailable encoders, and unavailable drivers. The panel opens automatically when Automatic cannot select a backend. Refer to the **Device mapping and permissions guide** for [hardware acceleration setup instructions](/getting-started/docker#hardware-acceleration).
 
-In a custom profile, set **Copy when compatible** independently for video and/or audio. The remaining settings apply when encoding is needed. Video uses H.264 for incompatible streams, graphics, or burned-in subtitles. Audio uses AAC for unsupported codecs and skips loudness normalization in Copy mode. Test the output in your IPTV player because compatible input codecs and resolutions may vary between scheduled items.
+In a custom profile, set **Copy when compatible** independently for video and/or audio. The remaining settings apply when encoding is needed. Video uses H.264 for incompatible streams, graphics, burned-in subtitles, or a fixed output frame rate that differs from the source rate. Audio uses AAC for unsupported codecs and skips loudness normalization in Copy mode. Test the output in your IPTV player because compatible input codecs and resolutions may vary between scheduled items.
 
 ### Camera Passthrough
 
 Select **Camera Passthrough** for a dedicated camera channel to keep compatible video at its native resolution. This can shorten cold tunes, though a player still waits for playable video and the channel’s [startup segments](/scheduling/channels#advanced-playback).
+
+Note: cameras can often stream at low frame rates, which can impact the presentation of Graphics shown on the same channel. Improving the presentation in those scenarios needs an **Output frame rate** configured for the channel's video encoding profile.
 
 ![Camera Passthrough profile with video copy and AAC audio](/screenshots/encoding-profile-camera.png)
