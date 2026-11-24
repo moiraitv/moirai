@@ -7,11 +7,11 @@ contextual: true
 
 # Settings
 
-Settings has separate tabs for Playback, Media Servers, AI, and Backups. Find help for each area below:
+Settings has separate tabs for Playback, Media Servers, Data Sources, and Backups. Find help for each area below:
 
 - [Playback settings](/settings/playback): stream capacity, filler, viewing preferences, and playback status.
 - [Media Servers](#media-library-servers): shared Plex, Jellyfin, and Emby connections.
-- [AI settings](/settings/ai): providers, credentials, models, and web research.
+- Use [Data Sources](/settings/data-sources) to configure AI and weather providers, model and research preferences, and weather refresh settings.
 - [Backup settings](/settings/backups): automatic backups and saved configuration archives.
 
 Use the question-mark button beside a card heading in Settings to open help for that section. **Open full guide** opens the corresponding section in this guide.

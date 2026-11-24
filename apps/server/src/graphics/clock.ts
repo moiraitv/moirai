@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { crc32 } from 'node:zlib';
+import { pngChunk } from './apng.js';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { graphicsClockSize, graphicsClockSvg, graphicsTimeFormatter, resolveGraphicsGeometry, type Channel, type GraphicsLayer } from '@moirai/shared';
@@ -42,16 +42,6 @@ const clockRequest = z.object({
 
 /** Signed settings for a single clock region. */
 type ClockRequest = z.infer<typeof clockRequest>;
-
-/** Encode a PNG chunk for the incremental APNG stream. */
-function pngChunk(type: string, payload: Buffer): Buffer {
-	const chunk = Buffer.alloc(12 + payload.length);
-	chunk.writeUInt32BE(payload.length);
-	chunk.write(type, 4, 'ascii');
-	payload.copy(chunk, 8);
-	chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
-	return chunk;
-}
 
 /** Stream the timed badge as APNG without launching a second FFmpeg for each viewer. */
 async function* clockFrames(settings: ClockRequest, offset: number, formatter: Intl.DateTimeFormat, signal: AbortSignal) {
@@ -120,12 +110,12 @@ async function clockRegion(layer: ClockLayer, video: Channel['video'], primary: 
 
 /** Render the exact selected second into the still preview with the same badge placement. */
 export async function prepareClockStill(
-	layer: ClockLayer, 
-	instant: number, 
-	timeZone: string, 
+	layer: ClockLayer,
+	instant: number,
+	timeZone: string,
 	video: Channel['video'],
-	primary: GraphicsPrimary | undefined, 
-	probe: string, 
+	primary: GraphicsPrimary | undefined,
+	probe: string,
 	snapshots: GraphicsSnapshots,
 ): Promise<EtvMediaGraphicsLayer | null> {
 	const region = await clockRegion(layer, video, primary, probe);

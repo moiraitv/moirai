@@ -215,13 +215,13 @@ onMounted(() => void load());
 
 <template>
 	<form class="settings-tab-editor" novalidate @submit.prevent="save">
-		<section class="panel form-grid ai-settings-panel" data-disclosure-layout aria-labelledby="ai-settings-heading">
+		<section class="panel form-grid ai-settings-panel" aria-labelledby="ai-settings-heading">
 			<FormDisclosure v-model:open="advancedOpen" plain class="span-2 form-grid ai-settings-advanced">
 				<template #header="{ expanded, contentId }">
-					<header class="settings-card-heading form-disclosure-trigger ai-settings-header span-2">
+					<header class="settings-card-heading settings-source-header form-disclosure-trigger ai-settings-header span-2">
 						<span class="settings-card-icon"><BrainCircuit :size="24" aria-hidden="true" /></span>
-						<div><div class="settings-card-title"><h2 id="ai-settings-heading"><button type="button" class="settings-disclosure-title" :disabled="!status || loading" :aria-expanded="expanded" :aria-controls="contentId" @click="advancedOpen = !expanded">AI provider</button></h2><PageHelpButton label="AI provider" topic-id="settings.ai#ai-provider" /></div><p>Choose a provider and enter its API key. Provider charges and results vary by model.</p></div>
-						<label v-if="status && !loading" class="settings-enable ai-enable">
+						<div><div class="settings-card-title"><h2 id="ai-settings-heading"><button type="button" class="settings-disclosure-title" :disabled="!status || loading" :aria-expanded="expanded" :aria-controls="contentId" @click="advancedOpen = !expanded">AI Providers</button></h2><PageHelpButton label="AI Providers" topic-id="settings.ai#ai-provider" /></div><p>Choose a provider and enter its API key. Provider charges and results vary by model.</p></div>
+						<label v-if="status && !loading" class="settings-enable settings-source-enable">
 							<input type="checkbox" role="switch" :checked="Boolean(status.activeProvider)" :disabled="saving || (!status.activeProvider && (dirty || !valid))" aria-label="Enable AI" @change="toggleEnabled" />
 							<span class="channel-enabled-track" aria-hidden="true" />
 							<span><strong>{{ status.activeProvider ? 'Enabled' : 'Disabled' }}</strong></span>
@@ -253,13 +253,13 @@ onMounted(() => void load());
 				</div>
 			</FormDisclosure>
 			<template v-if="status">
-				<p v-if="status.connectionWarning" class="notice warning span-2" role="status">{{ status.connectionWarning }}</p>
-				<p v-if="error" class="notice error span-2" role="alert">{{ error }}</p>
-				<div class="form-actions span-2 settings-actions">
-					<button v-if="profile?.hasKey" type="button" class="button secondary" :disabled="saving" @click="forgetKey">Forget key</button>
+				<p v-if="status.connectionWarning" class="notice warning span-2" role="status" data-disclosure-item>{{ status.connectionWarning }}</p>
+				<p v-if="error" class="notice error span-2" role="alert" data-disclosure-item>{{ error }}</p>
+				<div v-if="profile?.hasKey" class="form-actions span-2 settings-actions" data-disclosure-item>
+					<button type="button" class="button secondary" :disabled="saving" @click="forgetKey">Forget key</button>
 				</div>
 			</template>
+			<SettingsSaveFooter class="settings-source-footer span-2" data-disclosure-item label="AI" :dirty="dirty" :valid="valid" :busy="saving" :saving="saving" saving-label="Checking…" :ready="status !== null && !loading" @reset="reset" />
 		</section>
-		<SettingsSaveFooter label="AI" :dirty="dirty" :valid="valid" :busy="saving" :saving="saving" saving-label="Checking…" :ready="status !== null && !loading" @reset="reset" />
 	</form>
 </template>

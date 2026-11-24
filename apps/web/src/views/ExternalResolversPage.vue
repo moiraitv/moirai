@@ -34,8 +34,8 @@ let probe: AbortController | undefined;
 /** Start with the minimal valid JavaScript resolver contract. */
 const starter = 'async function resolve(inputUrl) {\n\treturn { url: inputUrl };\n}';
 const draft = reactive({ name: '', enabled: true, script: starter, publicOrigins: '', lanOrigins: '' });
-const baseline = ref('');
-const dirty = computed(() => open.value && !builtin.value && JSON.stringify(draft) !== baseline.value);
+const baseline = ref<typeof draft>();
+const dirty = computed(() => open.value && !builtin.value && JSON.stringify(draft) !== JSON.stringify(baseline.value));
 const parsed = computed(() => externalResolverCreateSchema.safeParse({
 	...draft,
 	publicOrigins: draft.publicOrigins.split('\n').map(value => value.trim()).filter(Boolean),
@@ -59,7 +59,7 @@ function setForm(record?: ExternalResolver): void {
 	builtin.value = record?.isBuiltin ?? false;
 	Object.assign(draft, { name: record?.name ?? '', enabled: record?.enabled ?? true, script: record?.script ?? starter,
 		publicOrigins: record?.publicOrigins.join('\n') ?? '', lanOrigins: record?.lanOrigins.join('\n') ?? '' });
-	baseline.value = JSON.stringify(draft);
+	baseline.value = { ...draft };
 }
 
 /** Open a named resolver or a new draft and focus the form. */
@@ -150,7 +150,7 @@ function dismiss(): void {
 
 /** Restore the current saved form after the shared two-step reset. */
 function reset(): void {
-	Object.assign(draft, JSON.parse(baseline.value));
+	Object.assign(draft, baseline.value);
 	editorError.value = '';
 }
 
@@ -168,8 +168,9 @@ function close(): Promise<void> {
 /** Confirm permanent deletion and keep reference conflicts visible in the editor. */
 async function remove(): Promise<void> {
 	const selected = id.value;
-	if (!selected || !(await requestConfirmation({ title: 'Delete External Resolver?',
-		message: `Delete ${draft.name} and discard unsaved changes?`, confirmLabel: 'Delete External Resolver', destructive: true }))) {
+	const savedName = baseline.value?.name;
+	if (!selected || !savedName || !(await requestConfirmation({ title: 'Delete External Resolver?',
+		message: `Delete ${savedName} and discard unsaved changes?`, confirmLabel: 'Delete External Resolver', destructive: true }))) {
 		return;
 	}
 	operation.value = 'deleting';

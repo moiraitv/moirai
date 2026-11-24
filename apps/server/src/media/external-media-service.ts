@@ -6,15 +6,17 @@ import type { IncomingMessage } from 'node:http';
 import { promisify } from 'node:util';
 import { DIRECT_EXTERNAL_RESOLVER_ID, MAX_MEDIA_DURATION_MILLISECONDS, type ExternalMediaSourceType, type ExternalResolverCreate } from '@moirai/shared';
 import type { RtspGraphicsLayer } from '../graphics/rtsp-playout.js';
-import { externalMediaWorkerUrl, EXTERNAL_MEDIA_WORKER_PREFIX } from '../playback/external-media-reference.js';
+import { externalFileRevision, externalMediaWorkerUrl, EXTERNAL_MEDIA_WORKER_PREFIX } from '../playback/external-media-reference.js';
 import type { Repository } from '../repository/index.js';
-import { externalMediaAddresses, externalMediaUrl, pinnedExternalLookup } from './external-media-url.js';
+import { externalHttpMediaInput, externalMediaAddresses, externalMediaUrl, pinnedExternalLookup } from './external-media-url.js';
 import { externalPlaylistText, openExternalMedia } from './external-media-http.js';
 import { rewriteExternalHls } from './external-hls.js';
 import { ExternalResolverExecutionError, ExternalResolverRuntime, resolverAllowedOrigin } from './external-resolver-runtime.js';
 import { ResolvedHlsSession, type ResolvedHlsTarget } from './resolved-hls-session.js';
 import { redactPlaybackDiagnostic } from '../playback/diagnostic-process.js';
 import { RtspProbeHints } from './rtsp-probe-hints.js';
+import { IdleExternalProbes } from './idle-external-probes.js';
+import { displayedVideoGeometry, VIDEO_GEOMETRY_PROBE_ENTRIES, type DisplayedVideoGeometry, type VideoGeometryTrack } from './video-geometry.js';
 import { ExternalHlsResources, HLS_RESOURCE_TTL_MS, type ExternalHlsFeed, type ExternalHlsResource } from './external-hls-resources.js';
 
 /** A private address scoped to one duration probe. */
@@ -23,10 +25,23 @@ interface DurationProbe {
 	expires: number;
 }
 
+/** Geometry measured through the signed HTTP transport, with a bounded revisit time. */
+interface HttpGraphicsGeometry {
+	type: 'http-file' | 'hls-live';
+	geometry: DisplayedVideoGeometry | undefined;
+	revisitAt: number;
+}
+
 /** Bound one probe including subprocess startup, network, probing, and output collection. */
 const PROBE_TIMEOUT_MS = 10_000;
 /** Limit concurrent health and duration probes independently of HLS leases. */
 const MAX_PROBES = 2;
+/** Limit retained geometry for saved external Programs. */
+const MAX_HTTP_GRAPHICS_GEOMETRIES = 256;
+/** Refresh known HTTP stream sizes during idle time. */
+const HTTP_GEOMETRY_REFRESH_MS = 10 * 60_000;
+/** Avoid probing an unavailable source continuously during playout reconciliation. */
+const HTTP_GEOMETRY_RETRY_MS = 60_000;
 /** Bound cached scripted resolutions across Programs even when channel schedules change. */
 const MAX_RESOLVED_HLS_PROGRAMS = 256;
 /** Bound scripted rendition paths and editor verification of nested playlists. */
@@ -43,14 +58,17 @@ const runProbe = promisify(execFile);
  */
 export class ExternalMediaService {
 	origin = '';
+	/** One interruptible background admission queue for external source metadata. */
+	readonly idleProbes = new IdleExternalProbes(() => this.probes < MAX_PROBES);
 	/** Persist RTSP topology without adding metadata collection to a tune. */
 	readonly rtspHints: RtspProbeHints;
 	/** Decorations authored on a dynamic item must be returned in the worker callback. */
-	rtspGraphics: (itemId: string, startedAt: number) => RtspGraphicsLayer[] | undefined = () => undefined;
+	rtspGraphics: (itemId: string, startedAt: number, revision?: string, finishedAt?: number) => RtspGraphicsLayer[] | undefined = () => undefined;
 	private readonly resources = new ExternalHlsResources();
 	private readonly resolverRuntime = new ExternalResolverRuntime();
 	private readonly resolved = new Map<string, ResolvedHlsSession>();
 	private readonly durationProbes = new Map<string, DurationProbe>();
+	private readonly httpGraphicsGeometries = new Map<string, HttpGraphicsGeometry>();
 	private probes = 0;
 
 	constructor(
@@ -63,7 +81,7 @@ export class ExternalMediaService {
 			secret,
 			(url, signal) => this.rtspSource(url, signal),
 			(signal, collect) => this.collectRtspHint(signal, collect),
-			() => this.probes < MAX_PROBES,
+			this.idleProbes,
 		);
 	}
 
@@ -71,6 +89,24 @@ export class ExternalMediaService {
 	async source(programId: string, sourceType: ExternalMediaSourceType): Promise<URL | null> {
 		const raw = await this.repository.externalMediaSource(programId, sourceType);
 		return raw ? externalMediaUrl(raw, sourceType) : null;
+	}
+
+	/** Read source dimensions immediately, queueing an optional probe on a miss. */
+	graphicsGeometry(programId: string, type: ExternalMediaSourceType): DisplayedVideoGeometry | undefined {
+		if (type === 'rtsp-live') {
+			return this.rtspHints.graphicsGeometry(programId);
+		}
+		const cached = this.httpGraphicsGeometries.get(programId);
+		if (this.origin && (cached?.type !== type || cached.revisitAt <= Date.now())) {
+			this.idleProbes.enqueue(`http:${programId}`, signal => this.collectHttpGeometry(programId, type, signal), true);
+		}
+		return cached?.type === type ? cached.geometry : undefined;
+	}
+
+	/** Cancel pending reads and discard dimensions when a saved source changes. */
+	invalidateGraphicsGeometry(programId: string): void {
+		this.httpGraphicsGeometries.delete(programId);
+		this.idleProbes.cancel(`http:${programId}`);
 	}
 
 	/** Serve the signed root, using the existing direct path when no custom resolver is assigned. */
@@ -110,6 +146,7 @@ export class ExternalMediaService {
 	invalidateResolverProgram(programId: string): void {
 		this.resolved.get(programId)?.close();
 		this.resolved.delete(programId);
+		this.invalidateGraphicsGeometry(programId);
 	}
 
 	/** Keep issued rendition URLs usable after unrelated edits to the Program. */
@@ -302,8 +339,7 @@ export class ExternalMediaService {
 		this.durationProbes.set(id, { url, expires });
 		this.probes += 1;
 		try {
-			const { format, streams } = await this.probe(uri, ['-protocol_whitelist', 'http,tcp',
-				'-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts'], ['-show_entries', 'format=duration:stream=codec_type'], signal);
+			const { format, streams } = await this.probe(uri, externalHttpMediaInput('http-file'), ['-show_entries', 'format=duration:stream=codec_type'], signal);
 			const durationMs = Math.round(Number(format?.duration) * 1_000);
 			if (!streams?.some(stream => stream.codec_type === 'video') || !Number.isSafeInteger(durationMs)
 				|| durationMs < 1 || durationMs > MAX_MEDIA_DURATION_MILLISECONDS) {
@@ -314,7 +350,7 @@ export class ExternalMediaService {
 		finally {
 			this.durationProbes.delete(id);
 			this.probes -= 1;
-			this.rtspHints.kick();
+			this.idleProbes.kick();
 		}
 	}
 
@@ -344,8 +380,41 @@ export class ExternalMediaService {
 		}
 		finally {
 			this.probes -= 1;
-			this.rtspHints.kick();
+			this.idleProbes.kick();
 		}
+	}
+
+	/** Measure the first video stream over the same private transport the worker uses. */
+	private async collectHttpGeometry(programId: string, type: HttpGraphicsGeometry['type'], signal: AbortSignal): Promise<void> {
+		const budget = AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
+		this.probes += 1;
+		let geometry: DisplayedVideoGeometry | undefined;
+		try {
+			const source = type === 'http-file' ? await this.source(programId, type) : undefined;
+			if (type === 'hls-live' || source) {
+				const revision = source ? externalFileRevision(this.secret, source.href) : undefined;
+				const uri = externalMediaWorkerUrl(this.origin, this.secret, programId, type, 'graphics-probe', Date.now() + PROBE_TIMEOUT_MS, revision);
+				const output = ['-select_streams', 'v:0', '-show_entries', VIDEO_GEOMETRY_PROBE_ENTRIES];
+				const { streams } = await this.probe(uri, externalHttpMediaInput(type), output, budget);
+				geometry = displayedVideoGeometry(streams?.[0]);
+			}
+		}
+		catch {
+			// A failed probe leaves any previous dimensions usable until the saved source changes.
+		}
+		finally {
+			this.probes -= 1;
+		}
+
+		signal.throwIfAborted();
+		const previous = this.httpGraphicsGeometries.get(programId);
+		const entry = { type, geometry: geometry ?? (previous?.type === type ? previous.geometry : undefined),
+			revisitAt: Date.now() + (geometry ? HTTP_GEOMETRY_REFRESH_MS : HTTP_GEOMETRY_RETRY_MS) };
+		this.httpGraphicsGeometries.delete(programId);
+		if (this.httpGraphicsGeometries.size >= MAX_HTTP_GRAPHICS_GEOMETRIES) {
+			this.httpGraphicsGeometries.delete(this.httpGraphicsGeometries.keys().next().value!);
+		}
+		this.httpGraphicsGeometries.set(programId, entry);
 	}
 
 	/** Admit metadata collection to the same bounded pool as health and duration checks. */
@@ -369,7 +438,7 @@ export class ExternalMediaService {
 
 	/** Run ffprobe for an admitted request and discard diagnostics that may contain source URLs. */
 	private async probe(uri: string, input: string[], output: string[], signal: AbortSignal): Promise<{
-		format?: { duration?: string }; streams?: Array<{ codec_type?: string; nb_read_packets?: string }>;
+		format?: { duration?: string }; streams?: Array<VideoGeometryTrack & { codec_type?: string; nb_read_packets?: string }>;
 	}> {
 		try {
 			const env = { ...process.env };

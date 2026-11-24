@@ -2,6 +2,8 @@ import { GUIDE_ARTWORK_GRACE_MS } from '@server/artwork/guide-artwork-store.js';
 import { discoverOnDisk } from '@server/scanner/on-disk.js';
 import { GRAPHICS_UPLOAD_LIMIT } from '@server/graphics/assets.js';
 import * as graphicsAssets from '@server/graphics/assets.js';
+import { graphicsExamples } from '@server/graphics/examples.js';
+import * as weatherArtwork from '@server/graphics/weather-art.js';
 import { orderSelectedMedia, PLAYBACK_IDLE_TIMEOUT } from '@moirai/shared';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
@@ -2343,7 +2345,9 @@ describe('API', () => {
 		});
 		await app.ready();
 		const run = vi.spyOn(graphicsAssets, 'runGraphicsProcess');
+		const raster = vi.spyOn(weatherArtwork, 'rasterWeather');
 		const privateDetail = '/private/media/preview.mp4';
+		const privateToken = 'fixture-preview-capability';
 		const url = '/api/v1/graphics/preview';
 		const render = () => app.inject({ method: 'POST', url, payload: { yaml: 'version: 1\nlayers: []', elapsedMs: 5000 } });
 		try {
@@ -2351,29 +2355,46 @@ describe('API', () => {
 				[{ code: 'ENOENT' }, 'missing_engine', 503],
 				[{ stderr: `unsupported schema version ${privateDetail}` }, 'incompatible_engine', 503],
 				[{ killed: true, signal: 'SIGTERM' }, 'timeout', 503],
-				[{ stderr: privateDetail }, 'unexpected', 422],
+				[{ code: 1, stderr: `Invalid data found when processing input: ${privateDetail}\nhttp://127.0.0.1:9000/weather/${privateToken}` }, 'unexpected', 422],
 			] as const) {
 				run.mockRejectedValueOnce(Object.assign(new Error(privateDetail), details));
 				const result = await render();
 				expect(result.statusCode).toBe(status);
 				expect(result.json()).toMatchObject({ code: `graphics_preview_${reason}`, requestId: expect.any(String) });
 				expect(result.body).not.toContain(privateDetail);
-				expect(log).toHaveBeenCalledWith({ stage: 'next', reason }, 'Graphics preview failed');
+				expect(result.json().message).toContain(result.json().requestId);
+				expect(log).toHaveBeenCalledWith(expect.objectContaining({
+					stage: 'next', reason, elapsedMs: 5000, detail: expect.any(String),
+				}), 'Graphics preview failed');
 				if (reason === 'unexpected') {
-					expect(result.json().message).toContain(result.json().requestId);
+					expect(log).toHaveBeenCalledWith(expect.objectContaining({
+						stage: 'next', reason, exitCode: 1, detail: expect.stringContaining('could not decode its input'),
+					}), 'Graphics preview failed');
 				}
 			}
+
+			raster.mockRejectedValueOnce(new Error(`timeout: 10% complete\nVipsImage: killed for image "${privateDetail}"`));
+			const weather = await app.inject({ method: 'POST', url, payload: { yaml: graphicsExamples[6]!.yaml, elapsedMs: 5000 } });
+			expect(weather.statusCode).toBe(503);
+			expect(weather.json()).toMatchObject({ code: 'graphics_preview_timeout', requestId: expect.any(String) });
+			expect(weather.body).not.toContain(privateDetail);
+			expect(log).toHaveBeenCalledWith(expect.objectContaining({
+				stage: 'layers', reason: 'timeout', layer: { number: 1, kind: 'weather' }, progressPercent: 10,
+				detail: expect.stringContaining('Sharp reached its time limit'),
+			}), 'Graphics preview failed');
 			expect(JSON.stringify(log.mock.calls)).not.toContain(privateDetail);
+			expect(JSON.stringify(log.mock.calls)).not.toContain(privateToken);
 
 			let finish!: () => void;
 			const waiting = new Promise<void>(resolve => {
 				finish = resolve;
 			});
 			const processResult = waiting.then(() => ({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }));
+			run.mockClear();
 			run.mockReturnValueOnce(Object.assign(processResult, { child: new ChildProcess() }));
 			const pending = render();
 			try {
-				await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(5));
+				await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
 				const busy = await render();
 				expect(busy.statusCode).toBe(503);
 				expect(busy.headers['retry-after']).toBe('1');
@@ -2387,6 +2408,7 @@ describe('API', () => {
 			}
 		}
 		finally {
+			raster.mockRestore();
 			run.mockRestore();
 		}
 	});

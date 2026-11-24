@@ -4,9 +4,9 @@ import { authenticateAdministrator } from './authentication';
 test('animates Advanced and surrounding AI controls while preserving its draft and focus', async ({ page }) => {
 	await authenticateAdministrator(page);
 	await page.emulateMedia({ reducedMotion: 'no-preference' });
-	await page.goto('/settings/ai');
+	await page.goto('/settings/data-sources');
 	await expect(page.getByRole('combobox', { name: 'Provider', exact: true })).toBeVisible();
-	const advanced = page.getByRole('button', { name: 'AI provider', exact: true });
+	const advanced = page.getByRole('button', { name: 'AI Providers', exact: true });
 	const content = page.locator('.ai-settings-advanced > .form-disclosure-content');
 	const model = page.getByRole('textbox', { name: 'Custom model ID', exact: true });
 	await expect(model).toBeHidden();
@@ -15,7 +15,9 @@ test('animates Advanced and surrounding AI controls while preserving its draft a
 	expect(await content.evaluate(element => element.getAnimations()
 		.filter(animation => animation.playState === 'running')
 		.map(animation => animation.effect?.getTiming().duration))).toContain(350);
-	expect(await page.locator('.ai-settings-panel > .settings-actions').evaluate(element => element.getAnimations().some(animation => animation.playState === 'running'))).toBe(true);
+	for (const section of [page.locator('.ai-settings-panel > footer'), page.getByRole('region', { name: 'Weather', exact: true })]) {
+		expect(await section.evaluate(element => element.getAnimations().some(animation => animation.playState === 'running'))).toBe(true);
+	}
 	await model.fill('preserved-motion-draft');
 	await advanced.click();
 	await expect(model).toBeHidden();
@@ -33,7 +35,9 @@ test('animates Advanced and surrounding AI controls while preserving its draft a
 		await page.setViewportSize({ width, height: 844 });
 		await model.scrollIntoViewIfNeeded();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-		await expect(page.getByRole('button', { name: 'Save AI Settings', exact: true })).toBeInViewport();
+		const save = page.getByRole('region', { name: 'AI Providers', exact: true }).getByRole('button', { name: 'Save AI Settings', exact: true });
+		await save.scrollIntoViewIfNeeded();
+		await expect(save).toBeInViewport();
 		await expect(model).toHaveValue('preserved-motion-draft');
 		await page.screenshot({ path: `test-results/ai-advanced-${width}.png` });
 	}

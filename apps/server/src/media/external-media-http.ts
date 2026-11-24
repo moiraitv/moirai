@@ -10,8 +10,16 @@ const MAX_PACKED_AUDIO_PREFIX_BYTES = 64 * 1_024;
 /** Report upstream authorization failures without exposing provider content. */
 export class ExternalMediaAuthorizationError extends Error {}
 
+/** Scope operator-supplied weather headers to an admitted connection and exact origin. */
+interface ExternalRequestOptions {
+	forwardStatus: boolean;
+	onRedirect?(): void;
+	headers?: Record<string, string>;
+	requirePrivate?: boolean;
+}
+
 /** Spend one connection budget on DNS, connection attempts, and response headers. */
-async function requestExternalMedia(url: URL, allowPrivate: boolean, signal: AbortSignal, range?: string): Promise<{
+async function requestExternalMedia(url: URL, allowPrivate: boolean, signal: AbortSignal, range?: string, options?: ExternalRequestOptions): Promise<{
 	response: IncomingMessage; peer: string | undefined;
 }> {
 	const timeout = new AbortController();
@@ -20,15 +28,18 @@ async function requestExternalMedia(url: URL, allowPrivate: boolean, signal: Abo
 	try {
 		const addresses = await externalMediaAddresses(url, allowPrivate, connection);
 		connection.throwIfAborted();
+		if (options?.requirePrivate && addresses.some(({ address }) => !isPrivateExternalAddress(address))) {
+			throw new Error('Plain HTTP requires a LAN destination');
+		}
 		const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
 		return await new Promise<{ response: IncomingMessage; peer: string | undefined }>((resolve, reject) => {
 			// Node forwards the address-family selection option to the underlying TCP or TLS socket.
-			const options: RequestOptions & { autoSelectFamily: boolean } = {
+			const requestOptions: RequestOptions & { autoSelectFamily: boolean } = {
 				signal: connection, agent: false, autoSelectFamily: true,
 				lookup: pinnedExternalLookup(addresses),
-				headers: { 'accept-encoding': 'identity', ...(range ? { range } : {}) },
+				headers: { ...options?.headers, 'accept-encoding': 'identity', ...(range ? { range } : {}) },
 			};
-			const request = send(url, options, response => resolve({ response, peer: response.socket.remoteAddress }));
+			const request = send(url, requestOptions, response => resolve({ response, peer: response.socket.remoteAddress }));
 			request.setTimeout(EXTERNAL_MEDIA_NETWORK_TIMEOUT_MS, () => request.destroy(new Error('Source timed out')));
 			request.once('error', reject);
 			request.end();
@@ -45,12 +56,12 @@ export async function openExternalMedia(
 	allowedOrigin: string | null,
 	signal: AbortSignal,
 	range?: string,
-	options?: { forwardStatus: boolean; onRedirect(): void },
+	options?: ExternalRequestOptions,
 ): Promise<{ url: URL; response: IncomingMessage; privateOrigin: string | null }> {
 	let url = initial;
 	let privateOrigin = allowedOrigin;
 	for (let redirects = 0; ; redirects += 1) {
-		const { response, peer } = await requestExternalMedia(url, url.origin === privateOrigin, signal, range);
+		const { response, peer } = await requestExternalMedia(url, url.origin === privateOrigin, signal, range, options);
 		privateOrigin = peer && isPrivateExternalAddress(peer) ? url.origin : null;
 		if ([200, 206, 416].includes(response.statusCode ?? 0)) {
 			return { url, response, privateOrigin };
@@ -74,7 +85,7 @@ export async function openExternalMedia(
 		if (next.origin !== url.origin) {
 			throw new Error('Source redirected to a different origin');
 		}
-		options?.onRedirect();
+		options?.onRedirect?.();
 		url = next;
 	}
 }

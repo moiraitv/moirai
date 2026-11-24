@@ -13,6 +13,17 @@ const MAX_RESPONSE_BYTES = 512 * 1024;
 /** Hard V8 limit of 32 MiB for each WebAssembly linear memory. */
 const WASM_MAX_PAGES = 512;
 
+/** Start a networkless helper with strictly bounded V8 and WebAssembly memory. */
+export function forkResolverWorker() {
+	const compiled = new URL('./external-resolver-worker.js', import.meta.url);
+	const helper = existsSync(compiled) ? compiled : new URL('./external-resolver-worker.ts', import.meta.url);
+	return fork(fileURLToPath(helper), [], {
+		execArgv: [`--wasm-max-mem-pages=${WASM_MAX_PAGES}`, '--max-old-space-size=32'],
+		env: {},
+		stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+	});
+}
+
 /** Browser-safe issue text with no guest data or upstream addresses. */
 export class ExternalResolverExecutionError extends Error {
 	constructor(message: string) {
@@ -77,13 +88,7 @@ export class ExternalResolverRuntime {
 	/** Keep guest code, QuickJS memory, and guest failures out of the HTTP process. */
 	private invoke(resolver: ExternalResolverCreate, input: URL, signal: AbortSignal): Promise<ResolvedExternalUrl> {
 		signal.throwIfAborted();
-		const compiled = new URL('./external-resolver-worker.js', import.meta.url);
-		const helper = existsSync(compiled) ? compiled : new URL('./external-resolver-worker.ts', import.meta.url);
-		const child = fork(fileURLToPath(helper), [], {
-			execArgv: [`--wasm-max-mem-pages=${WASM_MAX_PAGES}`, '--max-old-space-size=32'],
-			env: {},
-			stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-		});
+		const child = forkResolverWorker();
 		let requests = 0;
 		let bytes = 0;
 

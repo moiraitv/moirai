@@ -119,7 +119,7 @@ it('promotes shared background extraction and publishes live playout without com
 		databaseBacked: true, playoutRevision: () => 'same', promotePlayout: vi.fn(),
 		playoutRead: vi.fn(async (request: { kind: string }) => request.kind === 'playout-preparation'
 			? { channel: f.channel, guide: f.guide, programs: [] }
-			: new Map([[filename, JSON.stringify({ items: [] })]])),
+			: { files: new Map([[filename, JSON.stringify({ items: [] })]]), remoteVideoGeometry: new Map() }),
 	};
 	const synchronizer = new PlayoutSynchronizer(
 		f.repository,

@@ -309,6 +309,9 @@ export function registerSchedulingRoutes(
 			throw app.httpErrors.notFound('Program not found');
 		}
 
+		if (sourceUrl !== undefined || input.config !== undefined) {
+			externalMedia.invalidateGraphicsGeometry(program.id);
+		}
 		if ((sourceUrl !== undefined || input.config !== undefined) && program.config.type === 'external-media') {
 			externalMedia.reconcileResolverProgram(program.id);
 			if (program.config.sourceType === 'rtsp-live' && sourceUrl !== undefined) {

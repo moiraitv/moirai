@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
-import { ArrowDown, ArrowUp, Clock3, Copy, Eye, Image, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
+import { ArrowDown, ArrowUp, Clock3, CloudSun, Copy, Eye, Image, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
 import { emptyGraphicsContext, graphicsDraftSchema, graphicsExampleIds, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
 import { isMap, isSeq } from 'yaml';
 import { ApiError, api, request } from '../api';
@@ -14,6 +14,8 @@ import GraphicsPicker from '../components/graphics/GraphicsPicker.vue';
 import GraphicsSample from '../components/graphics/GraphicsSample.vue';
 import GraphicsCanvas from '../components/graphics/GraphicsCanvas.vue';
 import GraphicsLayerAddMenu from '../components/graphics/GraphicsLayerAddMenu.vue';
+import { listWeatherSources } from '../weather-sources';
+import type { WeatherSourceSummary } from '@moirai/shared';
 import GraphicsLayerInspector from '../components/graphics/GraphicsLayerInspector.vue';
 import GraphicsValuesInspector from '../components/graphics/GraphicsValuesInspector.vue';
 import LoadingState from '../components/LoadingState.vue';
@@ -30,6 +32,8 @@ const exampleDescriptions = new Map<string, string>([
 	[graphicsExampleIds[3], 'A looping animation over the picture.'],
 	[graphicsExampleIds[4], 'A live clock in the broadcast time zone.'],
 	[graphicsExampleIds[5], 'Start times and titles for the next two programmes.'],
+	[graphicsExampleIds[6], 'A current conditions bulletin with a large temperature and four key readings.'],
+	[graphicsExampleIds[7], 'A single row of seven days with condition artwork and high and low temperatures.'],
 ]);
 
 const route = useRoute();
@@ -42,6 +46,8 @@ const cards = computed(() => presets.value.map(preset => {
 	return { preset, layers, elapsedMs };
 }));
 const assets = ref<GraphicsAsset[]>([]);
+const weatherSources = ref<WeatherSourceSummary[]>();
+const weatherSourcesError = ref('');
 const channels = ref<Channel[]>([]);
 const loaded = ref(false);
 const loadingError = ref('');
@@ -68,6 +74,9 @@ const canvasContext = computed(() => previewMetadata.value?.context
 	?? (selectedChannel.value ? emptyGraphicsContext(selectedChannel.value) : undefined));
 const elapsed = ref(5000);
 const frame = ref('');
+/** Keep the editable weather canvas consistent with the browser motion preference. */
+const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+const animateWeather = ref(!motionPreference.matches);
 const previewButton = ref<HTMLButtonElement>();
 const previewProgress = ref<'generating' | 'retrying'>();
 const previewError = ref('');
@@ -177,6 +186,17 @@ async function load(): Promise<void> {
 	}
 	catch (cause) {
 		loadingError.value = errorMessage(cause);
+	}
+}
+
+/** Refresh source choices independently so a failure leaves the rest of Graphics usable. */
+async function loadWeatherSources(): Promise<void> {
+	weatherSourcesError.value = '';
+	try {
+		weatherSources.value = await listWeatherSources();
+	}
+	catch (cause) {
+		weatherSourcesError.value = errorMessage(cause);
 	}
 }
 
@@ -408,7 +428,10 @@ function addLayer(kind: GraphicsLayer['kind']): void {
 	yaml.addIn(['layers'], kind === 'text' ? { ...defaults, kind, text: 'Now Playing: {{ now.title }}', style: { size: 48, color: '#FFFFFF' } }
 		: kind === 'shape' ? { ...defaults, kind, width: 30, shape: { primitive: 'roundedRectangle', width: 576, height: 120, fill: '#103C36', stroke: '#FFFFFF', strokeWidth: 0, radius: 16 } }
 			: kind === 'clock' ? { ...defaults, kind, anchor: 'top_right', width: 20, badge: { color: '#FFFFFF', background: '#0B1F35', backgroundOpacity: 90 } }
-				: { ...defaults, kind, assetId: asset!.id, width: 15 });
+				: kind === 'weather' ? { ...defaults, kind, anchor: 'center', horizontalMargin: 0, verticalMargin: 0, width: 40, height: 36,
+					weather: { source: 'mock', location: { latitude: 37.323, longitude: -122.032 }, units: 'imperial',
+						presentation: { mode: 'current' }, fields: ['conditions', 'temperature', 'wind'], unavailable: 'hide' } }
+					: { ...defaults, kind, assetId: asset!.id, width: 15 });
 	updateSource(yaml.toString());
 	selected.value = id;
 }
@@ -499,8 +522,20 @@ async function removeAsset(asset: GraphicsAsset): Promise<void> {
 	}
 }
 
-onMounted(load);
-onBeforeUnmount(clearFrame);
+/** Switch the editable canvas between looping weather artwork and posters. */
+function updateWeatherMotion(event: MediaQueryListEvent): void {
+	animateWeather.value = !event.matches;
+}
+
+onMounted(() => {
+	motionPreference.addEventListener('change', updateWeatherMotion);
+	void load();
+	void loadWeatherSources();
+});
+onBeforeUnmount(() => {
+	motionPreference.removeEventListener('change', updateWeatherMotion);
+	clearFrame();
+});
 onBeforeRouteLeave(confirmClose);
 onBeforeRouteUpdate(to => (to.params.id === route.params.id && to.query.duplicate === route.query.duplicate) || confirmClose());
 watch(() => [route.params.id, route.query.duplicate], openRoute);
@@ -576,6 +611,7 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 							<div class="graphics-monitor">
 								<GraphicsCanvas
 									:layers="layers" :assets="assets" :selected="currentLayer?.id ?? ''" :disabled="protectedPreset" :elapsed-ms="elapsed" :frame="frame" :context="canvasContext"
+									:animate-weather="animateWeather && !frame"
 									@select="selected = $event" @patch="(id, changes) => patchLayer(changes, id)">
 									<div class="graphics-preview-progress" role="status">
 										<span v-if="previewProgress" class="graphics-preview-progress-badge">
@@ -626,10 +662,10 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 									<div ref="layerList" class="graphics-layer-list" role="region" aria-label="Layer list">
 										<p v-if="!layers.length" class="graphics-empty-layers">Use + to add your first layer.</p>
 										<button v-for="(layer, index) in layerStack" :key="layer.id" type="button" class="graphics-layer-row" :aria-pressed="layer.id === currentLayer?.id" @click="selected = layer.id">
-											<span class="graphics-layer-icon" :data-kind="layer.kind"><component :is="layer.kind === 'text' ? Type : layer.kind === 'shape' ? Shapes : layer.kind === 'clock' ? Clock3 : Image" :size="18" aria-hidden="true" /></span>
+											<span class="graphics-layer-icon" :data-kind="layer.kind"><component :is="layer.kind === 'text' ? Type : layer.kind === 'shape' ? Shapes : layer.kind === 'clock' ? Clock3 : layer.kind === 'weather' ? CloudSun : Image" :size="18" aria-hidden="true" /></span>
 											<span class="graphics-layer-copy">
-												<strong>{{ index + 1 }}. {{ layer.name ?? (layer.kind === 'text' ? 'Text' : layer.kind === 'shape' ? 'Shape' : layer.kind === 'clock' ? 'Clock' : assets.find(asset => asset.id === layer.assetId)?.name ?? 'Missing media') }}</strong>
-												<small aria-hidden="true">{{ layer.kind === 'text' ? (layer.text.includes('{{') ? 'Liquid template' : 'Styled text') : layer.kind === 'shape' ? 'Vector shape' : layer.kind === 'clock' ? 'Broadcast time' : 'Managed media' }}</small>
+												<strong>{{ index + 1 }}. {{ layer.name ?? (layer.kind === 'text' ? 'Text' : layer.kind === 'shape' ? 'Shape' : layer.kind === 'clock' ? 'Clock' : layer.kind === 'weather' ? 'Weather' : assets.find(asset => asset.id === layer.assetId)?.name ?? 'Missing media') }}</strong>
+												<small aria-hidden="true">{{ layer.kind === 'text' ? (layer.text.includes('{{') ? 'Liquid template' : 'Styled text') : layer.kind === 'shape' ? 'Vector shape' : layer.kind === 'clock' ? 'Broadcast time' : layer.kind === 'weather' ? (layer.weather.presentation.mode === 'current' ? 'Current conditions' : 'Daily forecast') : 'Managed media' }}</small>
 											</span>
 										</button>
 									</div>
@@ -644,7 +680,7 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 									<button type="button" class="button secondary" :disabled="!currentLayer || currentLayer === layers.at(-1)" @click="rearrange(1)"><ArrowUp :size="16" aria-hidden="true" /> Move higher</button>
 								</div>
 								<div v-if="currentLayer" :key="currentLayer.id" class="graphics-layer-settings-scroll" role="region" aria-label="Layer settings" tabindex="0">
-									<GraphicsLayerInspector :layer="currentLayer" :layers="layerStack" :assets="assets" :disabled="protectedPreset" @patch="patchLayer($event)" @upload-media="upload" />
+									<GraphicsLayerInspector :layer="currentLayer" :layers="layerStack" :assets="assets" :disabled="protectedPreset" :weather-sources="weatherSources" :weather-sources-error="weatherSourcesError" @retry-weather-sources="loadWeatherSources" @patch="patchLayer($event)" @upload-media="upload" />
 								</div>
 							</section>
 							<p v-if="draft.error" class="notice error" role="alert">{{ draft.error }}</p>

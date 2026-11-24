@@ -1,6 +1,6 @@
 import type { PreparedAudio } from './audio-selection.js';
 import type { PreparedSubtitles } from './subtitle-assets.js';
-import { externalFileRevision, externalMediaWorkerUrl } from './external-media-reference.js';
+import { EMPTY_RTSP_GRAPHICS_REVISION, externalFileRevision, externalMediaWorkerUrl } from './external-media-reference.js';
 import { Temporal } from '@js-temporal/polyfill';
 import {
 	toEtvPlayout,
@@ -165,6 +165,9 @@ export function playoutItems(
 			throw new Error('External media needs a signed playback address');
 		}
 		const id = `external:${segment.id}:${date}`;
+		const revision = segment.externalSourceType === 'http-file'
+			? remoteMedia.fileRevisions?.get(segment.programId) ?? externalFileRevision(remoteMedia.secret, null)
+			: segment.externalSourceType === 'rtsp-live' ? EMPTY_RTSP_GRAPHICS_REVISION : undefined;
 		const uri = externalMediaWorkerUrl(
 			remoteMedia.origin,
 			remoteMedia.secret,
@@ -172,9 +175,7 @@ export function playoutItems(
 			segment.externalSourceType,
 			id,
 			finish.epochMilliseconds + MEDIA_STREAM_GRACE_MILLISECONDS,
-			segment.externalSourceType === 'http-file'
-				? remoteMedia.fileRevisions?.get(segment.programId) ?? externalFileRevision(remoteMedia.secret, null)
-				: undefined,
+			revision,
 		);
 		const live = segment.externalSourceType !== 'http-file';
 		const offset = Math.round((segment.sourceStartSeconds * 1_000) + elapsedMilliseconds(segmentStart, start));

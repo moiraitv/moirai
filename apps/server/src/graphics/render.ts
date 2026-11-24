@@ -20,12 +20,17 @@ export function validateGraphicsTemplate(source: string): void {
 	liquid.parse(source);
 }
 
+/** Only text with Liquid syntax can require programme and channel values. */
+export function needsGraphicsContext(layer: GraphicsLayer): boolean {
+	return layer.kind === 'text' && (layer.text.includes('{{') || layer.text.includes('{%'));
+}
+
 export type { GraphicsContext } from '@moirai/shared';
 export { sampleGraphicsContext } from '@moirai/shared';
 export { graphicsContexts } from './context.js';
 
-/** Maximum periodic appearances admitted for one playout item. */
-export const MAX_GRAPHICS_APPEARANCES = 512;
+/** Maximum periodic appearances admitted per layer on the original playout item. */
+export const MAX_GRAPHICS_APPEARANCES = 4096;
 
 /** Convert author timing to the pinned engine's native periodic clock. */
 export function graphicsTiming(timing: GraphicsLayer['timing'], durationMs: number): EtvMediaGraphicsLayer['timing'] {
@@ -40,7 +45,7 @@ export function graphicsTiming(timing: GraphicsLayer['timing'], durationMs: numb
 		};
 	}
 	if (Math.ceil(Math.min(durationMs, timing.cutoff ?? Infinity) / timing.frequency) > MAX_GRAPHICS_APPEARANCES) {
-		throw new Error('Graphics timing exceeds 512 appearances per playout item');
+		throw new Error(`Graphics timing exceeds ${MAX_GRAPHICS_APPEARANCES} appearances per playout item`);
 	}
 	return {
 		timing_type: 'periodic', clock: timing.clock, frequency_ms: timing.frequency, phase_offset_ms: timing.phase,
@@ -69,8 +74,8 @@ function styleTag(style: GraphicsTextStyle, family = 'Sans'): string {
 
 /** Prepare one native media layer using the same contract for preview and playout. */
 export async function prepareGraphicsLayer(root: string, layer: GraphicsLayer, assets: Map<string, GraphicsAsset>, context: GraphicsContext, durationMs: number, snapshots: GraphicsSnapshots, output: Pick<Channel['video'], 'width' | 'height'>, ffprobe = 'ffprobe', ffmpeg: string | null = null): Promise<EtvMediaGraphicsLayer | null> {
-	if (layer.kind === 'clock') {
-		throw new Error('Live clock layers require a canvas source');
+	if (layer.kind === 'clock' || layer.kind === 'weather') {
+		throw new Error('Live clock and weather layers require a canvas source');
 	}
 	const timing = graphicsTiming(layer.timing, durationMs);
 	let source: string;

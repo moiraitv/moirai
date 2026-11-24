@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
-import { backupSettingsSchema, playbackSettingsSchema, CHANNEL_LOGO_MAX_BYTES, GUIDE_ARTWORK_MAX_BYTES, FALLBACK_FILLER_MAX_BYTES } from '@moirai/shared';
+import { canonicalIdentityKey, SAMPLE_WEATHER_NAME, weatherSourceConfigSchema, backupSettingsSchema, playbackSettingsSchema, CHANNEL_LOGO_MAX_BYTES, GUIDE_ARTWORK_MAX_BYTES, FALLBACK_FILLER_MAX_BYTES } from '@moirai/shared';
 import { backupAiPreferences } from '../ai/settings.js';
 import { validateChannelLogo } from '../artwork/channel-logo-store.js';
 import { normalizeGuideArtwork } from '../artwork/guide-artwork-store.js';
@@ -50,6 +50,21 @@ async function importTable(sqlite: Database.Database, table: string, filename: s
 				if (uuidColumns.has(name) && row[name] !== null) {
 					z.uuid().parse(row[name]);
 				}
+			}
+			if (table === 'weather_sources') {
+				let config: unknown;
+				try {
+					config = JSON.parse(String(row.config));
+				}
+				catch {
+					throw new BackupContentError('Invalid weather source configuration');
+				}
+				const result = weatherSourceConfigSchema.safeParse(config);
+				if (!result.success || row.credentials !== null || row.name_key === canonicalIdentityKey(SAMPLE_WEATHER_NAME)
+					|| row.name_key !== canonicalIdentityKey(result.data.name)) {
+					throw new BackupContentError('Invalid weather source configuration');
+				}
+				row.config = JSON.stringify(result.data);
 			}
 			insert.run(...names.map(name => row[name]));
 		}
@@ -119,7 +134,7 @@ export async function prepareDatabase(config: BackupPaths, staging: string, mani
 		sqlite.close();
 	}
 }
-/** Validate managed image contents and sanitize AI preferences again at the import boundary. */
+/** Validate managed image contents and sanitize provider preferences again at the import boundary. */
 async function validateAssets(config: BackupPaths, staging: string, manifest: BackupManifest): Promise<void> {
 	for (const entry of manifest.entries) {
 		const filename = path.join(staging, entry.name);

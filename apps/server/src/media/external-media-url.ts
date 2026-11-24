@@ -67,3 +67,10 @@ export function pinnedExternalLookup(addresses: LookupAddress[]): LookupFunction
 		}
 	};
 }
+
+/** Restrict probing and preview captures to formats supported by the signed HTTP transport. */
+export function externalHttpMediaInput(type: 'hls-live' | 'http-file'): string[] {
+	const formats = type === 'hls-live' ? 'hls,mov,mpegts,aac,mp3,ac3,eac3,webvtt'
+		: 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts';
+	return ['-protocol_whitelist', 'http,tcp', '-format_whitelist', formats];
+}

@@ -1448,15 +1448,16 @@
 }
 
 @media (max-width: 600px) {
-	.ai-settings-panel .settings-card-heading {
+	.settings-card-heading.settings-source-header {
 		display: grid;
 		grid-template-columns: 24px minmax(0, 1fr);
 		align-items: start;
 	}
 
-	.ai-enable {
+	.settings-source-enable {
 		grid-column: 2;
-		margin-left: 0;
+		justify-self: end;
+		margin-inline-start: 0;
 	}
 }
 

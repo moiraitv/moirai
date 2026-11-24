@@ -4,23 +4,27 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { graphicsShapeSvg, resolveGraphicsGeometry, type Channel, type GraphicsAsset, type GraphicsGeometry, type GraphicsLayer, type GraphicsRect, type GraphicsSize } from '@moirai/shared';
 import type { EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
+import { displayedVideoGeometry, VIDEO_GEOMETRY_PROBE_ENTRIES, type DisplayedVideoGeometry } from '../media/video-geometry.js';
 import { graphicsAssetPath, graphicsDecoder, publishGraphicsFile, runGraphicsProcess } from './assets.js';
 import { graphicsDimensions } from './dimensions.js';
 import { writeGraphicsMedia } from './media.js';
 import { graphicsTiming, prepareGraphicsLayer, type GraphicsContext } from './render.js';
 import type { GraphicsSnapshots } from './snapshots.js';
 
-/** Source track information used for padded-output placement. */
-export interface GraphicsPrimary {
+/** A local source track whose dimensions can be probed if placement needs them. */
+interface LocalGraphicsPrimary {
 	path: string;
 	streamIndex?: number | null;
 }
 
+/** Source track or already measured geometry used for native and padded output. */
+export type GraphicsPrimary = LocalGraphicsPrimary | { geometry: DisplayedVideoGeometry };
+
 /** Reuse source-track geometry between background preparation and a live tune. */
-const primaryTracks = new Map<string, Promise<GraphicsSize & { aspect: number }>>();
+const primaryTracks = new Map<string, Promise<DisplayedVideoGeometry>>();
 
 /** Read displayed geometry for the chosen stream, invalidating it when the file changes. */
-async function primaryGeometry(primary: GraphicsPrimary, ffprobe: string): Promise<GraphicsSize & { aspect: number }> {
+async function primaryGeometry(primary: LocalGraphicsPrimary, ffprobe: string): Promise<DisplayedVideoGeometry> {
 	const file = await stat(primary.path);
 	const key = JSON.stringify([primary.path, primary.streamIndex, ffprobe, file.ino, file.size, file.mtimeMs, file.ctimeMs]);
 	const cached = primaryTracks.get(key);
@@ -32,20 +36,13 @@ async function primaryGeometry(primary: GraphicsPrimary, ffprobe: string): Promi
 	}
 	const reading = runGraphicsProcess(ffprobe, [
 		'-v', 'error', '-protocol_whitelist', 'file', '-select_streams', primary.streamIndex == null ? 'v:0' : String(primary.streamIndex),
-		'-show_entries', 'stream=width,height,sample_aspect_ratio,display_aspect_ratio:stream_side_data=rotation', '-of', 'json', primary.path,
+		'-show_entries', VIDEO_GEOMETRY_PROBE_ENTRIES, '-of', 'json', primary.path,
 	], { timeout: 2000, maxBuffer: 8192 }).then(({ stdout }) => {
-		const stream = JSON.parse(stdout).streams?.[0];
-		if (!stream?.width || !stream.height) {
+		const geometry = displayedVideoGeometry(JSON.parse(stdout).streams?.[0]);
+		if (!geometry) {
 			throw new Error('The primary video dimensions are unavailable');
 		}
-		const [numerator, denominator] = String(stream.sample_aspect_ratio ?? '').split(':').map(Number);
-		const [displayWidth, displayHeight] = String(stream.display_aspect_ratio ?? '').split(':').map(Number);
-		const aspect = numerator && denominator ? stream.width * numerator / (stream.height * denominator)
-			: displayWidth && displayHeight ? displayWidth / displayHeight : stream.width / stream.height;
-		const rotation = stream.side_data_list?.find((entry: { rotation?: number }) => entry.rotation !== undefined)?.rotation ?? 0;
-		return Math.abs(rotation) % 180 === 90
-			? { width: Number(stream.height), height: Number(stream.width), aspect: 1 / aspect }
-			: { width: Number(stream.width), height: Number(stream.height), aspect };
+		return geometry;
 	}).catch(error => {
 		primaryTracks.delete(key);
 		throw error;
@@ -67,8 +64,8 @@ export async function outputGeometry(video: Channel['video'], primary: GraphicsP
 	let height = video.height;
 	let aspect: number | undefined;
 	const nativeSize = !width || !height;
-	if (primary && (!width || !height || (sourceAligned && video.scalingMode === 'scale_and_pad'))) {
-		const track = await primaryGeometry(primary, ffprobe);
+	if (primary && (nativeSize || (sourceAligned && video.scalingMode === 'scale_and_pad'))) {
+		const track = 'geometry' in primary ? primary.geometry : await primaryGeometry(primary, ffprobe);
 		aspect = track.aspect;
 		if (nativeSize) {
 			width = track.width;
@@ -118,7 +115,7 @@ export function transformedGraphics(root: string, layers: readonly GraphicsLayer
 
 	/** Prepare an unscaled source and retain its intrinsic dimensions for dependent layers. */
 	async function load(layer: GraphicsLayer) {
-		if (layer.kind === 'clock') {
+		if (layer.kind === 'clock' || layer.kind === 'weather') {
 			return null;
 		}
 		if (layer.kind === 'shape') {

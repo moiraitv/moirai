@@ -61,20 +61,22 @@ export const router = createRouter({
 		{ path: '/playback/encoding-profiles/:id', component: EncodingProfilesPage },
 		{ path: '/schedules/programs', component: ProgramsPage },
 		{ path: '/schedules/programs/:id', component: ProgramsPage },
-		{
-			path: '/settings',
-			redirect: to => {
-				const query = { ...to.query };
-				const section = typeof query.tab === 'string' && ['playback', 'media-servers', 'ai', 'backups'].includes(query.tab) ? query.tab : 'playback';
-				delete query.tab;
-				return { path: `/settings/${section}`, query, hash: to.hash };
-			},
-		},
-		{ path: '/settings/:section(playback|media-servers|ai|backups)', component: SettingsPage },
+		{ path: '/settings', name: 'settings-entry', component: NotFoundPage },
+		{ path: '/settings/:section(playback|media-servers|data-sources|backups)', component: SettingsPage },
 		{ path: '/account', component: AccountPage },
 		{ path: '/logs', component: LogsPage },
 		{ path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundPage },
 	],
+});
+
+/** Canonicalize Settings links except the retired AI tab, which shows the 404 page in place. */
+router.beforeEach(to => {
+	if (to.name !== 'settings-entry' || to.query.tab === 'ai') {
+		return;
+	}
+	const { tab, ...query } = to.query;
+	const section = typeof tab === 'string' && ['playback', 'media-servers', 'data-sources', 'backups'].includes(tab) ? tab : 'playback';
+	return { path: `/settings/${section}`, query, hash: to.hash };
 });
 
 /** Preserve older channel editor bookmarks while replacing their query-based identity. */

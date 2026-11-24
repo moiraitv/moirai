@@ -1,8 +1,17 @@
 import { getQuickJS, shouldInterruptAfterDeadline, type QuickJSDeferredPromise } from 'quickjs-emscripten';
 
+/** A weather parser receives a single body and location context with no HTTP bridge. */
+interface WeatherMessage {
+	type: 'weather';
+	text: string;
+	context: string;
+	script: string;
+	timeoutMs: number;
+}
+
 /** Resolver initialization and HTTP responses from the trusted parent process. */
 type Message = { type: 'start'; input: string; script: string; timeoutMs: number }
-	| { type: 'http'; id: number; response: { status: number; text: string } | null };
+	| { type: 'http'; id: number; response: { status: number; text: string } | null } | WeatherMessage;
 
 /** Isolate a single invocation. Only plain values can cross the HTTP bridge. */
 async function run(message: Extract<Message, { type: 'start' }>): Promise<void> {
@@ -110,8 +119,56 @@ async function run(message: Extract<Message, { type: 'start' }>): Promise<void> 
 	process.send?.({ type: 'result', output });
 }
 
+/** Run both weather products independently and cap each serialized result inside the VM. */
+async function runWeather(message: WeatherMessage): Promise<void> {
+	const runtime = (await getQuickJS()).newRuntime();
+	runtime.setMemoryLimit(24 * 1024 * 1024);
+	runtime.setMaxStackSize(256 * 1024);
+	const vm = runtime.newContext();
+	const run = vm.unwrapResult(vm.evalCode(`(() => {
+		const stringify = JSON.stringify;
+		const parse = JSON.parse;
+		return (parser, text, context) => {
+			if (typeof parser !== 'function') {
+				return '';
+			}
+			const result = stringify(parser(text, parse(context)));
+			return typeof result === 'string' && result.length <= 16384 ? result : '';
+		};
+	})()`));
+	const text = vm.newString(message.text);
+	const context = vm.newString(message.context);
+	const output: Array<string | null> = [];
+	for (const name of ['parseCurrent', 'parseDaily']) {
+		runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + message.timeoutMs));
+		const program = vm.evalCode(`(() => { "use strict";
+${message.script}
+;return typeof ${name} === 'function' ? ${name} : undefined; })()`);
+		if (program.error) {
+			program.error.dispose();
+			output.push(null);
+			continue;
+		}
+		const result = vm.callFunction(run, vm.undefined, program.value, text, context);
+		program.value.dispose();
+		if (result.error) {
+			result.error.dispose();
+			output.push(null);
+		}
+		else {
+			output.push(vm.getString(result.value) || null);
+			result.value.dispose();
+		}
+	}
+
+	process.send?.({ type: 'result', output });
+}
+
 process.once('message', (message: Message) => {
 	if (message.type === 'start') {
 		void run(message).catch(() => process.send?.({ type: 'failed' }));
+	}
+	else if (message.type === 'weather') {
+		void runWeather(message).catch(() => process.send?.({ type: 'failed' }));
 	}
 });

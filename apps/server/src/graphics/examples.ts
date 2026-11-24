@@ -75,6 +75,63 @@ strip.shape.gradient = { angle: 90, start: { color: navy, opacity: 100 }, end: {
 const stripTab = panel('1042', 280, 112, mint, { name: 'Up Next Tab', anchor: 'center_left', width: 14.6, attachment: attached(strip, 'center_left', 0, 0) });
 stripTab.shape.skewX = -14;
 
+/** Share the resort coordinates and readings format between the weather presets. */
+const resortWeather = {
+	source: 'mock', layout: 'broadcast', location: { latitude: 39.1911, longitude: -106.8175 },
+	units: 'imperial', unavailable: 'hide',
+} as const;
+
+/** Dark translucent backing for the weather presets. */
+const weatherNavy = '#0B1B2A';
+
+/** Convert weather preset measurements from the 1920 × 1080 sample frame to percentages. */
+function weatherPlacement(horizontal: number, top: number, width: number) {
+	return { anchor: 'top_left', horizontalMargin: horizontal / 1920 * 100, verticalMargin: top / 1080 * 100,
+		width: width / 1920 * 100, withinSource: false } as const;
+}
+
+/** Compose a slanted location badge with independently editable paint, accent, and text. */
+function weatherBadge(ids: [string, string, string], heading: string, geometry: {
+	width: number; height: number; top: number; right: number; textWidth: number;
+}, headingColor: string): GraphicsLayer[] {
+	const { width, height, top, right, textWidth } = geometry;
+	const background = panel(ids[0], width, height, weatherNavy, {
+		...weatherPlacement(right, top, width), name: 'Location Badge', anchor: 'top_right', opacity: 91,
+	});
+	background.shape.skewX = -17;
+	const stripe = panel(ids[1], 20, height, mint, {
+		name: 'Location Badge Accent', anchor: 'center_left', width: 20 / 1920 * 100, attachment: attached(background, 'center_left', 0, 0),
+	});
+	stripe.shape.skewX = background.shape.skewX;
+	return [background, stripe, caption(ids[2], `[label]${heading}[/label]\nMountain Resort`, 44, {
+		name: 'Location Badge Text', anchor: 'center_left', attachment: attached(background, 'center_left', 12, 0),
+		width: textWidth / 1920 * 100, styles: { label: { size: 37, color: headingColor, bold: true } },
+	})];
+}
+
+/** Author the weather layer's inset inside a separately editable rounded backing. */
+function weatherBox(id: string, x: number, y: number, width: number, height: number, inset: { x: number; y: number }) {
+	const bezel = panel(id, width, height, weatherNavy, {
+		...weatherPlacement(x, y, width), height: height / 1080 * 100, name: 'Weather Bezel', opacity: 82,
+	});
+	bezel.shape = { ...bezel.shape, primitive: 'roundedRectangle', radius: 26, stroke: '#798EA0', strokeWidth: 2 };
+	const placement = {
+		...weatherPlacement(x + inset.x, y + inset.y, width - 2 * inset.x), height: (height - 2 * inset.y) / 1080 * 100,
+	};
+	return { bezel, placement };
+}
+
+/** Recreate the former renderer inset at the current-conditions sample's original scale. */
+const currentWeatherBox = weatherBox('1063', 192, 314, 1536, 504, { x: 30, y: 22 });
+/** Align the forecast bezel and eyebrow to the same right edge in the reference frame. */
+const forecastSideMargin = 322;
+/** Keep the fitted forecast row with roughly equal spacing around its visible content. */
+const forecastWeatherBox = weatherBox('1073', forecastSideMargin, 294, 1920 - 2 * forecastSideMargin, 492, { x: 51, y: 60 });
+
+/** Keep the lower caption centered on its mint banner. */
+const conditionsBanner = panel('1067', 622, 72, mint, { ...weatherPlacement(192, 870, 622), name: 'Conditions Banner' });
+conditionsBanner.shape.skewX = -18;
+
 /** Protected presets available on every installation. */
 export const graphicsExamples = [
 	example(0, 'Corner Watermark', { ...corner, kind: 'media', name: 'Watermark', width: 12, assetId: exampleGraphicsAssets[0]!.id }),
@@ -117,5 +174,33 @@ export const graphicsExamples = [
 		caption('1044', '{% if upcoming[0] %}{{ upcoming[0].startTime }}   {{ upcoming[0].title | truncate: 20 }}{% if upcoming[1] %}   [divider]│[/divider]   {{ upcoming[1].startTime }}   {{ upcoming[1].title | truncate: 20 }}{% endif %}{% else %}Schedule to be announced{% endif %}', 36, {
 			name: 'Programme Times and Titles', anchor: 'center_left', attachment: attached(stripTab, 'center_right', 13, 0), styles: { divider: { size: 36, color: mint } },
 		}),
+	),
+	example(
+		6,
+		'Current Conditions',
+		currentWeatherBox.bezel,
+		...weatherBadge(['1064', '1065', '1066'], 'NOW', { width: 498, height: 132, top: 138, right: 192, textWidth: 350 }, mint),
+		conditionsBanner,
+		caption('1068', 'CURRENT CONDITIONS', 46, {
+			name: 'Conditions Banner Text', anchor: 'center', width: 530 / 1920 * 100, attachment: attached(conditionsBanner, 'center', 0, 0),
+			style: { size: 46, color: weatherNavy, bold: true },
+		}),
+		{
+			...corner, ...currentWeatherBox.placement, id: '2cd52ff4-16dc-4349-9000-166b643d1061', kind: 'weather',
+			name: 'Current Conditions', opacity: 100,
+			weather: { ...resortWeather, presentation: { mode: 'current' },
+				fields: ['conditions', 'temperature', 'feelsLike', 'wind', 'humidity', 'pressure', 'visibility'] },
+		},
+	),
+	example(
+		7,
+		'Seven-Day Forecast',
+		forecastWeatherBox.bezel,
+		...weatherBadge(['1074', '1075', '1076'], '7 DAY FORECAST', { width: 570, height: 112, top: 146, right: forecastSideMargin, textWidth: 322 }, '#FFFFFF'),
+		{
+			...corner, ...forecastWeatherBox.placement, id: '2cd52ff4-16dc-4349-9000-166b643d1062', kind: 'weather',
+			name: 'Seven-Day Forecast', opacity: 100,
+			weather: { ...resortWeather, presentation: { mode: 'forecast', start: 0, end: 6 }, fields: ['temperature'] },
+		},
 	),
 ];

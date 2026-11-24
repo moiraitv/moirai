@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Clock3, Image, Plus, Shapes, Type } from '@lucide/vue';
+import { Clock3, CloudSun, Image, Plus, Shapes, Type } from '@lucide/vue';
 import type { GraphicsLayer } from '@moirai/shared';
 import { ref, useId } from 'vue';
 
@@ -15,6 +15,7 @@ const types = [
 	{ kind: 'text', label: 'Add text', icon: Type },
 	{ kind: 'shape', label: 'Add shape', icon: Shapes },
 	{ kind: 'clock', label: 'Add clock', icon: Clock3 },
+	{ kind: 'weather', label: 'Add weather', icon: CloudSun },
 ] as const;
 
 /** Open the menu beside its trigger and above any editor scroll area. */

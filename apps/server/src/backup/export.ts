@@ -37,6 +37,9 @@ async function exportTables(config: BackupPaths, staging: string): Promise<Pick<
 					if (table === 'media_servers') {
 						row.access_token = '';
 					}
+					if (table === 'weather_sources') {
+						row.credentials = null;
+					}
 					const record = `${JSON.stringify(row)}\n`;
 					if (Buffer.byteLength(record) > 64 * 1024 ** 2) {
 						throw new Error('Backup record exceeds 64 MiB');
@@ -117,10 +120,10 @@ async function stagedFiles(root: string, prefix = ''): Promise<string[]> {
 }
 /** Capture a portable configuration, release mutation protection, then compress and publish it. */
 export async function createArchive(
-	config: BackupPaths, 
-	directory: string, 
-	staging: string, 
-	kind: BackupInfo['kind'], 
+	config: BackupPaths,
+	directory: string,
+	staging: string,
+	kind: BackupInfo['kind'],
 	applicationVersion: string,
 	captured: () => void = () => {},
 ): Promise<BackupInfo> {

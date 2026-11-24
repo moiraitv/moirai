@@ -757,3 +757,7 @@ export * from './graphics.js';
 export * from './graphics-geometry.js';
 
 export * from './external-media-url.js';
+
+export * from './weather.js';
+export * from './weather-sources.js';
+export * from './weather-graphic.js';

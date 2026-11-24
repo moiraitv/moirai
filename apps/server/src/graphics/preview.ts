@@ -1,5 +1,8 @@
+import { createWeatherSampleRenderer, prepareWeatherStill } from './weather.js';
+import { captureExternalGraphicsFrame, type GraphicsExternalPreview } from './preview-external.js';
 import { resolveGraphicsPreviewPosition, type GraphicsPreviewPosition } from './preview-context.js';
-import { GraphicsClockSizeError, openGraphicsClock, prepareClockStill, type GraphicsClock } from './clock.js';
+import { openGraphicsClock, prepareClockStill, type GraphicsClock } from './clock.js';
+import { GraphicsPreviewFailure, previewFailure, type PreviewLayerDiagnostic, type PreviewStage } from './preview-diagnostics.js';
 import { constants } from 'node:fs';
 import { access, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -7,22 +10,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Temporal } from '@js-temporal/polyfill';
 import { channelCreateSchema, graphicsSampleStart, hasGraphicsTransform, type Channel, type GraphicsDocument, type GraphicsLayer } from '@moirai/shared';
-import { toEtvChannelConfig, toEtvPlayout, type EtvGraphicsLayer, type EtvLocalPlayoutItem, validateEtvDocument } from '@moirai/ersatztv-contract';
+import { toEtvChannelConfig, toEtvPlayout, type EtvLocalPlayoutItem, validateEtvDocument } from '@moirai/ersatztv-contract';
 import type { AppConfig } from '../config.js';
 import type { Repository } from '../repository/index.js';
-import { GraphicsError } from '../repository/graphics.js';
-import { storageFailureMessage } from '../operations/storage-errors.js';
 import { selectVideo } from '../playback/audio-selection.js';
 import { playoutItems } from '../playback/playout-output.js';
 import { graphicsFolder, runGraphicsProcess } from './assets.js';
 import { GraphicsSnapshots } from './snapshots.js';
-import { prepareGraphicsLayer, sampleGraphicsContext } from './render.js';
+import { needsGraphicsContext, prepareGraphicsLayer, sampleGraphicsContext } from './render.js';
 import { GraphicsAttachmentBoundsUnavailable, outputGeometry, transformedGraphics } from './transforms.js';
 
 /** Allow a single disposable engine so preview work cannot saturate playback. */
 let previewActive = false;
 /** At most one gallery render may be active while an explicit request waits. */
 let sampleActive: Promise<Buffer> | undefined;
+/** Final gallery clip dimensions and the raster size for scalable weather samples. */
+const sampleClipSize = { width: 640, height: 360 };
 
 /** The isolated renderer already has an active or reserved request. */
 export class GraphicsPreviewBusyError extends Error {
@@ -31,48 +34,6 @@ export class GraphicsPreviewBusyError extends Error {
 	constructor() {
 		super('The preview renderer is busy. Try again in a moment.');
 	}
-}
-
-/** Stage of isolated frame generation for safe diagnostic logging. */
-type PreviewStage = 'assets' | 'source' | 'layers' | 'configuration' | 'next' | 'output' | 'frame';
-
-/** A safe preview failure with a stage and reason independent of raw command output. */
-export class GraphicsPreviewFailure extends Error {
-	constructor(readonly stage: PreviewStage, readonly reason: string, message: string, readonly statusCode: 422 | 503 = 422) {
-		super(message);
-	}
-}
-
-/** Classify preview failures without retaining raw tool output or paths. */
-function previewFailure(stage: PreviewStage, error: unknown): GraphicsPreviewFailure {
-	if (error instanceof GraphicsPreviewFailure) {
-		return error;
-	}
-	if (error instanceof GraphicsClockSizeError) {
-		return new GraphicsPreviewFailure(stage, 'clock_size', error.message);
-	}
-
-	const failure = (error ?? {}) as { code?: string; syscall?: string; killed?: boolean; signal?: string; stderr?: unknown };
-	if (stage === 'next' && typeof failure.stderr === 'string' && failure.stderr.includes('unsupported schema version')) {
-		return new GraphicsPreviewFailure(stage, 'incompatible_engine', 'The installed Next engine is incompatible. Install the Next version pinned by Moirai and retry.', 503);
-	}
-	if (failure.code === 'ENOENT' && stage === 'next') {
-		return new GraphicsPreviewFailure(stage, 'missing_engine', 'The Next executable could not be found. Check the server’s Next executable setting and retry.', 503);
-	}
-	if (failure.code === 'ENOENT' && (stage === 'configuration' || failure.syscall?.startsWith('spawn '))) {
-		return new GraphicsPreviewFailure(stage, 'missing_tool', 'A preview tool could not be found. Check the server’s FFmpeg and FFprobe settings and retry.', 503);
-	}
-	if (failure.killed && failure.signal === 'SIGTERM') {
-		return new GraphicsPreviewFailure(stage, 'timeout', 'Preview generation timed out. Try again or choose a different preview position.', 503);
-	}
-	if ((stage === 'assets' && error instanceof GraphicsError) || (stage === 'layers' && failure.code === 'ENOENT')) {
-		return new GraphicsPreviewFailure(stage, 'asset_unavailable', 'A graphics asset is missing or incompatible. Replace the affected media or font and retry.');
-	}
-	const storage = storageFailureMessage(error);
-	if (storage) {
-		return new GraphicsPreviewFailure(stage, 'storage_unavailable', storage, 503);
-	}
-	return new GraphicsPreviewFailure(stage, 'unexpected', 'The preview could not be generated. Try again or check the server logs.');
 }
 
 /** Resolve explicit paths and PATH wrappers before passing them to Next's file config. */
@@ -124,14 +85,14 @@ export function graphicsPreviewOpacity(layer: GraphicsLayer, startMs: number, el
 export class GraphicsPreviewMediaUnavailable extends Error {}
 
 /** Render a short isolated Next playout at the requested point in its timeline. */
-export async function renderGraphicsPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers = false, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition): Promise<Buffer> {
+export async function renderGraphicsPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers = false, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }): Promise<Buffer> {
 	if (previewActive) {
 		throw new GraphicsPreviewBusyError();
 	}
 	previewActive = true;
 	try {
 		await sampleActive?.catch(() => undefined);
-		return await renderPreview(config, repository, document, channel, elapsedMs, showWallClockLayers, false, onWarning, position);
+		return await renderPreview(config, repository, document, channel, elapsedMs, showWallClockLayers, false, onWarning, position, external);
 	}
 	finally {
 		previewActive = false;
@@ -170,10 +131,12 @@ export async function renderGraphicsSampleClip(config: AppConfig, repository: Re
 }
 
 /** Run an admitted preview in an isolated Next process. */
-async function renderPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers: boolean, clip: boolean, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition): Promise<Buffer> {
+async function renderPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers: boolean, clip: boolean, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }): Promise<Buffer> {
 	let folder: string | undefined;
 	let clock: GraphicsClock | undefined;
+	let renderWeatherSample: Awaited<ReturnType<typeof createWeatherSampleRenderer>> | undefined;
 	let stage: PreviewStage = 'assets';
+	let activeLayer: PreviewLayerDiagnostic | undefined;
 	try {
 		const assets = repository.graphics.validateAssets(document);
 		stage = 'source';
@@ -182,9 +145,10 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		let startMs = hasClock ? graphicsSampleStart : Date.parse('2026-01-01T14:00:00Z');
 		let virtualStart = startMs + elapsedMs;
 		const renderDuration = clip ? 6_000 : 4_000;
+		const ffmpeg = channel?.ffmpegPath ?? 'ffmpeg';
 		let media: EtvLocalPlayoutItem[] = [];
 		if (channel) {
-			const needsLabels = document.layers.some(layer => layer.kind === 'text');
+			const needsLabels = document.layers.some(needsGraphicsContext);
 			const selected = position ?? await resolveGraphicsPreviewPosition(
 				repository,
 				channel,
@@ -200,35 +164,57 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 			if (needsLabels && selected.preview.availability === 'unavailable' && segment?.role === 'primary') {
 				onWarning?.('Graphics guide labels are unavailable at this position.');
 			}
-			if (!segment || segment.role !== 'primary' || !segment.playbackPath) {
+			if (!segment || segment.role !== 'primary') {
 				throw new GraphicsPreviewMediaUnavailable('No committed programme video at this position. Choose another elapsed time or channel.');
 			}
 
 			const frameStart = Temporal.Instant.fromEpochMilliseconds(virtualStart);
 			const frameFinish = frameStart.add({ milliseconds: renderDuration });
-			const paths = segment.playbackParts?.length ? segment.playbackParts.map(part => part.playbackPath) : [segment.playbackPath];
-			const metadata = segment.mediaItemId ? await repository.audioMetadata([segment.mediaItemId]).catch(() => new Map()) : new Map();
-			const tracks = new Map([[segment.id, paths.map(file => selectVideo(metadata.get(file)))]]);
-			media = playoutItems(segment, frameStart, frameFinish, 'preview', undefined, undefined, tracks).filter(item => item.type === 'local');
-			if (!media.length) {
-				throw new GraphicsPreviewMediaUnavailable('No committed programme video at this position. Choose another elapsed time or channel.');
-			}
 			const day = frameStart.toZonedDateTimeISO(config.timeZone).toPlainDate();
 			const dayStart = day.toZonedDateTime(config.timeZone).toInstant();
-			const dayEnd = day.add({ days: 1 }).toZonedDateTime(config.timeZone).toInstant();
-			const physicalItem = playoutItems(segment, dayStart, dayEnd, day.toString())
-				.find(item => Date.parse(item.start) <= virtualStart && virtualStart < Date.parse(item.finish));
-			startMs = Date.parse(physicalItem?.start ?? segment.start);
+			if (segment.externalSourceType) {
+				if (!external?.service.origin || !segment.programId) {
+					throw new GraphicsPreviewMediaUnavailable('The selected external feed is unavailable for preview.');
+				}
+				// Capture a local frame so layout uses the video's source dimensions without a second feed connection.
+				folder = await mkdtemp(path.join(os.tmpdir(), 'moirai-graphics-'));
+				const framePath = path.join(folder, 'external.png');
+				const segmentStart = Date.parse(segment.start);
+				const offset = Math.round(segment.sourceStartSeconds * 1000) + virtualStart - segmentStart;
+				await captureExternalGraphicsFrame(external.service, segment.programId, segment.externalSourceType, offset, ffmpeg, framePath, external.signal);
+				media = [{ type: 'local', id: 'external-preview', start: frameStart.toString(), finish: frameFinish.toString(),
+					path: framePath, inPointMs: null, outPointMs: null }];
+				startMs = Math.max(segmentStart, dayStart.epochMilliseconds);
+			}
+			else {
+				if (!segment.playbackPath) {
+					throw new GraphicsPreviewMediaUnavailable('No committed programme video at this position. Choose another elapsed time or channel.');
+				}
+				const paths = segment.playbackParts?.length ? segment.playbackParts.map(part => part.playbackPath) : [segment.playbackPath];
+				const metadata = segment.mediaItemId ? await repository.audioMetadata([segment.mediaItemId]).catch(() => new Map()) : new Map();
+				const tracks = new Map([[segment.id, paths.map(file => selectVideo(metadata.get(file)))]]);
+				media = playoutItems(segment, frameStart, frameFinish, 'preview', undefined, undefined, tracks).filter(item => item.type === 'local');
+				if (!media.length) {
+					throw new GraphicsPreviewMediaUnavailable('No committed programme video at this position. Choose another elapsed time or channel.');
+				}
+				const dayEnd = day.add({ days: 1 }).toZonedDateTime(config.timeZone).toInstant();
+				const physicalItem = playoutItems(segment, dayStart, dayEnd, day.toString())
+					.find(item => Date.parse(item.start) <= virtualStart && virtualStart < Date.parse(item.finish));
+				startMs = Date.parse(physicalItem?.start ?? segment.start);
+			}
 		}
 
 		const finishMs = virtualStart + renderDuration;
-		folder = await mkdtemp(path.join(os.tmpdir(), 'moirai-graphics-'));
+		folder ??= await mkdtemp(path.join(os.tmpdir(), 'moirai-graphics-'));
 		const snapshots = await GraphicsSnapshots.open(path.join(folder, 'graphics'));
 		const normalization = channelCreateSchema.parse({ number: '1', name: context.channel.name });
-		const video = channel?.video ?? normalization.video;
-		const ffmpeg = channel?.ffmpegPath ?? 'ffmpeg';
+		// Scale the weather and its decorations together to bound sample raster work.
+		const scaledWeatherSample = document.layers.some(layer => layer.kind === 'weather')
+			&& document.layers.every(layer => layer.kind === 'weather' ? layer.weather.layout !== undefined && layer.weather.layout !== 'adaptive'
+				: (layer.kind === 'shape' || layer.kind === 'text') && layer.width !== undefined);
+		const video = channel?.video ?? (scaledWeatherSample ? { ...normalization.video, ...sampleClipSize } : normalization.video);
 		const ffprobe = channel?.ffprobePath ?? config.ffprobePath;
-		const graphics: EtvGraphicsLayer[] = [];
+		const graphics: NonNullable<EtvLocalPlayoutItem['graphics']> = [];
 		const firstMedia = media[0];
 		if (firstMedia) {
 			await access(firstMedia.path, constants.R_OK).catch((error: NodeJS.ErrnoException) => {
@@ -253,7 +239,8 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 			ffmpeg,
 			ffprobe,
 		);
-		for (const layer of document.layers) {
+		for (const [index, layer] of document.layers.entries()) {
+			activeLayer = { number: document.layers.length - index, kind: layer.kind };
 			if (layer.kind === 'clock') {
 				const zone = channel ? config.timeZone : 'UTC';
 				let clockGraphic;
@@ -273,6 +260,20 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				? layer.opacity
 				: graphicsPreviewOpacity(layer, startMs, virtualStart - startMs);
 			if (!(clip ? layer.opacity : opacity)) {
+				continue;
+			}
+			if (layer.kind === 'weather') {
+				let sample;
+				if (clip) {
+					renderWeatherSample ??= await createWeatherSampleRenderer(config.timeZone);
+					sample = await renderWeatherSample(layer, virtualStart, finishMs, video, primary, ffprobe, path.join(folder, `weather-${index}.apng`));
+				}
+				else {
+					sample = await prepareWeatherStill(layer, virtualStart, opacity, video, primary, ffprobe, snapshots, config.timeZone);
+				}
+				if (sample) {
+					graphics.push(sample);
+				}
 				continue;
 			}
 			const sampled = clip ? layer : { ...layer, opacity, timing: { mode: 'always' } as const };
@@ -344,7 +345,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 			await writeFile(list, segments.map(file => `file '${file}'\n`).join(''));
 			await runGraphicsProcess(ffmpeg, [
 				'-v', 'error', '-f', 'concat', '-safe', '1', '-i', list, '-t', String(renderDuration / 1000),
-				'-vf', 'scale=640:360,fps=15', '-an', '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast',
+				'-vf', `scale=${sampleClipSize.width}:${sampleClipSize.height},fps=15`, '-an', '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast',
 				'-crf', '24', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', destination,
 			], { timeout: 6000, maxBuffer: 128 * 1024 });
 			return await readFile(destination);
@@ -359,10 +360,10 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		return stdout;
 	}
 	catch (error) {
-		if (clip || error instanceof GraphicsPreviewMediaUnavailable) {
+		if (error instanceof GraphicsPreviewMediaUnavailable) {
 			throw error;
 		}
-		throw previewFailure(stage, error);
+		throw previewFailure(stage, error, stage === 'layers' ? activeLayer : undefined);
 	}
 	finally {
 		await clock?.close();

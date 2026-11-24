@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import type { AudioPreferences, Channel, ScheduleGuide, SchedulingProgram, TimelineSegment } from '@moirai/shared';
+import { parseRemotePlaybackReference, type AudioPreferences, type Channel, type ScheduleGuide, type SchedulingProgram, type TimelineSegment } from '@moirai/shared';
 import type { Repository } from '../repository/index.js';
+import { displayedVideoGeometry, type DisplayedVideoGeometry } from '../media/video-geometry.js';
 import { primaryVideoStream } from '../media/video-stream.js';
 import { subtitleLanguageKey } from './subtitle-selection.js';
 
@@ -24,17 +25,23 @@ export type PreparedAudio = Map<string, Array<number | null>>;
 export interface PreparedMediaStreams {
 	audio: PreparedAudio;
 	video: PreparedAudio;
+	remoteVideoGeometry: RemoteVideoGeometry;
 }
+
+/** Selected video geometry for remote library files, in physical part order for each segment. */
+export type RemoteVideoGeometry = Map<string, Array<DisplayedVideoGeometry | null>>;
 
 /** Validate the cached facts needed to override the worker's video selection. */
 const videoStreamSchema = z.object({
 	type: z.literal('video'),
 	index: z.number().int().nonnegative(),
 	isAttachedPicture: z.boolean().optional(),
+	width: z.number().nullish().catch(undefined),
+	height: z.number().nullish().catch(undefined),
 });
 
-/** Select the same real video used by the probe without trusting cached metadata shapes. */
-export function selectVideo(metadata: unknown): number | null {
+/** Select the same indexed real video for stream mapping and overlay placement. */
+function selectVideoTrack(metadata: unknown): z.infer<typeof videoStreamSchema> | null {
 	const parsed = z.object({ streams: z.array(z.unknown()) }).safeParse(metadata);
 	if (!parsed.success) {
 		return null;
@@ -43,7 +50,12 @@ export function selectVideo(metadata: unknown): number | null {
 		const video = videoStreamSchema.safeParse(stream);
 		return video.success ? [video.data] : [];
 	});
-	return primaryVideoStream(streams)?.index ?? null;
+	return primaryVideoStream(streams);
+}
+
+/** Return the worker's selected stream index without requiring complete dimensions. */
+export function selectVideo(metadata: unknown): number | null {
+	return selectVideoTrack(metadata)?.index ?? null;
 }
 
 /** Resolve global defaults through channel and captured outer-to-inner program overrides. */
@@ -98,7 +110,7 @@ export function selectAudio(metadata: unknown, preferences: AudioPreferences): n
 
 /** Select indexed streams in bounded batches, preserving worker defaults if preparation fails. */
 export async function prepareMediaStreams(repository: Repository, channel: Channel, guide: ScheduleGuide, programs: SchedulingProgram[], defaults: AudioPreferences = {}): Promise<PreparedMediaStreams> {
-	const result: PreparedMediaStreams = { audio: new Map(), video: new Map() };
+	const result: PreparedMediaStreams = { audio: new Map(), video: new Map(), remoteVideoGeometry: new Map() };
 	const preferences = new Map(programs.map((program) => [program.id, program.config.audioPreferences ?? {}]));
 	const selected = guide.channels.flatMap((entry) => entry.preview.segments)
 		.filter((segment) => segment.channelId === channel.id && segment.mediaItemId)
@@ -108,7 +120,7 @@ export async function prepareMediaStreams(repository: Repository, channel: Chann
 	}
 	try {
 		const metadata = await repository.audioMetadata(selected.map(({ segment }) => segment.mediaItemId!));
-		const videoByPath = new Map<string, number | null>();
+		const videoByPath = new Map<string, { index: number | null; geometry: DisplayedVideoGeometry | undefined }>();
 		const audioByPath = new Map<string, number | null>();
 		for (const { segment, preference } of selected) {
 			const paths = segment.playbackParts?.length ? segment.playbackParts.map((part) => part.playbackPath) : [segment.playbackPath];
@@ -122,15 +134,27 @@ export async function prepareMediaStreams(repository: Repository, channel: Chann
 				}
 				return audioByPath.get(key)!;
 			}));
-			result.video.set(segment.id, paths.map(file => {
+			let remoteGeometry: Array<DisplayedVideoGeometry | null> | undefined;
+			result.video.set(segment.id, paths.map((file, index) => {
 				if (!file) {
 					return null;
 				}
 				if (!videoByPath.has(file)) {
-					videoByPath.set(file, selectVideo(metadata.get(file)));
+					const track = selectVideoTrack(metadata.get(file));
+					const geometry = track?.width && track.height && parseRemotePlaybackReference(file)
+						? displayedVideoGeometry({ width: track.width, height: track.height }) : undefined;
+					videoByPath.set(file, { index: track?.index ?? null, geometry });
 				}
-				return videoByPath.get(file)!;
+				const { index: streamIndex, geometry } = videoByPath.get(file)!;
+				if (geometry) {
+					remoteGeometry ??= new Array<DisplayedVideoGeometry | null>(paths.length).fill(null);
+					remoteGeometry[index] = geometry;
+				}
+				return streamIndex;
 			}));
+			if (remoteGeometry) {
+				result.remoteVideoGeometry.set(segment.id, remoteGeometry);
+			}
 		}
 	}
 	catch {

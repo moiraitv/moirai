@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { channelSchema } from '@moirai/shared/api-contracts';
 import { playbackSettingsSchema, type ScheduleGuide, type SchedulingProgram, type TimelineSegment } from '@moirai/shared';
 import * as guides from '@server/guide/schedule-guide.js';
-import { PlayoutPreparationReader, type PlayoutPreparation } from '@server/playback/playout-preparation.js';
+import { PlayoutPreparationReader, type PlayoutPreparation, type PreparedPlayoutDocuments } from '@server/playback/playout-preparation.js';
 import type { Repository } from '@server/repository/index.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -52,14 +52,14 @@ it('publishes global audio defaults from a cached snapshot and reloads them afte
 	const reader = new PlayoutPreparationReader(repository);
 	const request = { kind: 'playout-documents' as const, channelId: channel.id, startDate: '2026-01-01', days: 1, timeZone: 'UTC',
 		fallback: { path: '/fallback.mp4', durationMilliseconds: 60_000, hasAudio: true } };
-	const first = await reader.read(request) as Map<string, string>;
-	expect(JSON.parse([...first.values()][0]!).items.find((item: { source: { path: string } }) => item.source.path === '/movie.mkv').tracks.audio.stream_index).toBe(2);
+	const first = await reader.read(request) as PreparedPlayoutDocuments;
+	expect(JSON.parse([...first.files.values()][0]!).items.find((item: { source: { path: string } }) => item.source.path === '/movie.mkv').tracks.audio.stream_index).toBe(2);
 	settings = playbackSettingsSchema.parse({ audioPreferences: { language: 'en' } });
 	expect(await reader.read(request)).toEqual(first);
 	expect(readSettings).toHaveBeenCalledOnce();
 	reader.invalidate();
-	const refreshed = await reader.read(request) as Map<string, string>;
-	expect(JSON.parse([...refreshed.values()][0]!).items.find((item: { source: { path: string } }) => item.source.path === '/movie.mkv').tracks.audio.stream_index).toBe(1);
+	const refreshed = await reader.read(request) as PreparedPlayoutDocuments;
+	expect(JSON.parse([...refreshed.files.values()][0]!).items.find((item: { source: { path: string } }) => item.source.path === '/movie.mkv').tracks.audio.stream_index).toBe(1);
 	expect(readSettings).toHaveBeenCalledTimes(2);
 });
 

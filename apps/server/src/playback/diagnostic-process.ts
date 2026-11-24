@@ -20,7 +20,7 @@ export function redactPlaybackDiagnostic(message: string, truncated = false): st
 		}
 
 		return address
-			.replace(/^(http:\/\/127\.0\.0\.1:\d+\/clock\/)[\w.-]+/u, '$1[redacted]')
+			.replace(/^(http:\/\/127\.0\.0\.1:\d+\/(?:clock|weather)\/)[\w.-]+/u, '$1[redacted]')
 			.replace(/^((?:http:\/\/127\.0\.0\.1:\d+)?\/api\/v1\/internal\/external-media\/resource\/)[\w.-]+/u, '$1[redacted]');
 	});
 }

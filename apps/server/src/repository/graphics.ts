@@ -3,9 +3,9 @@ import { validateGraphicsTemplate } from '../graphics/render.js';
 import { isGraphicsEligible } from '../graphics/segments.js';
 import { randomUUID } from 'node:crypto';
 import { asc, eq, sql } from 'drizzle-orm';
-import { graphicsAssignmentSchema, type GraphicsAssignment, type GraphicsAsset, type GraphicsDocument, type GraphicsPreset, type TimelineSegment } from '@moirai/shared';
+import { graphicsAssignmentSchema, MOCK_WEATHER_SOURCE, type GraphicsAssignment, type GraphicsAsset, type GraphicsDocument, type GraphicsPreset, type TimelineSegment } from '@moirai/shared';
 import type { MoiraiDatabase } from '../db/index.js';
-import { channels, graphicsAssets, graphicsPresets } from '../db/schema.js';
+import { channels, graphicsAssets, graphicsPresets, weatherSources } from '../db/schema.js';
 import { parseGraphics } from '../graphics/document.js';
 import { exampleGraphicsAssets, graphicsExamples } from '../graphics/examples.js';
 
@@ -203,10 +203,23 @@ export class GraphicsRepository {
 		if (conflict && conflict.id !== presetId) {
 			throw new GraphicsError(409, 'A graphics preset with this name already exists');
 		}
-		this.db.insert(graphicsPresets).values({ id: presetId, ...draft, nameKey }).onConflictDoUpdate({
-			target: graphicsPresets.id, set: { ...draft, nameKey },
-		}).run();
+		this.db.transaction(tx => {
+			this.validateWeatherSources(document, tx);
+			tx.insert(graphicsPresets).values({ id: presetId, ...draft, nameKey }).onConflictDoUpdate({
+				target: graphicsPresets.id, set: { ...draft, nameKey },
+			}).run();
+		});
 		return { id: presetId, ...draft, protected: false };
+	}
+
+	/** Ensure all authored weather layers reference existing sources. */
+	validateWeatherSources(document: GraphicsDocument, database: Pick<MoiraiDatabase, 'select'> = this.db): void {
+		const ids = new Set(document.layers.flatMap(layer => layer.kind === 'weather' && layer.weather.source !== MOCK_WEATHER_SOURCE
+			? [layer.weather.source] : []));
+		if (ids.size && database.select({ id: weatherSources.id }).from(weatherSources)
+			.where(sql`${weatherSources.id} IN (SELECT value FROM json_each(${JSON.stringify([...ids])}))`).all().length !== ids.size) {
+			throw new GraphicsError(400, 'A weather layer references a missing weather source.');
+		}
 	}
 
 	/** Batch overrides for a committed window, or read all assignments for administration. */

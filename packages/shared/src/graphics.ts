@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { weatherPresentationSchema } from './weather.js';
 import { programTemplateContextSchema } from './program-metadata.js';
 
 /** How a scheduling scope modifies its inherited graphics stack. */
@@ -23,6 +24,8 @@ export const graphicsExampleIds = [
 	'2cd52ff4-16dc-4349-9000-166b643d1004',
 	'2cd52ff4-16dc-4349-9000-166b643d1005',
 	'2cd52ff4-16dc-4349-9000-166b643d1006',
+	'2cd52ff4-16dc-4349-9000-166b643d1007',
+	'2cd52ff4-16dc-4349-9000-166b643d1008',
 ] as const;
 
 /** The visual editor's percentage domain. */
@@ -145,8 +148,10 @@ export const MAX_GRAPHICS_TEXT_LENGTH = 4096;
 export const graphicsDocumentSchema = z.object({
 	version: z.literal(1),
 	layers: z.array(z.discriminatedUnion('kind', [
+		z.object({ ...common, kind: z.literal('weather'), width: percent.min(1), height: percent.min(1),
+			weather: weatherPresentationSchema }).strict(),
 		z.object({ ...common, kind: z.literal('media'), assetId: z.uuid() }).strict(),
-		z.object({ ...common, kind: z.literal('shape'), shape }).strict(),
+		z.object({ ...common, kind: z.literal('shape'), height: percent.min(1).optional(), shape }).strict(),
 		z.object({
 			...common, kind: z.literal('clock'), width: percent.min(4).max(25),
 			badge: z.object({
@@ -169,8 +174,8 @@ export const graphicsDocumentSchema = z.object({
 
 		const chain = new Set([layer.id]);
 		for (let link = layer.attachment; link; link = byId.get(link.layerId)?.attachment) {
-			if (chain.has(link.layerId) || !byId.has(link.layerId) || byId.get(link.layerId)?.kind === 'clock') {
-				context.addIssue({ code: 'custom', path: ['layers', index, 'attachment', 'layerId'], message: 'Attach to an existing non-clock layer without creating a cycle' });
+			if (chain.has(link.layerId) || !byId.has(link.layerId) || ['clock', 'weather'].includes(byId.get(link.layerId)?.kind ?? '')) {
+				context.addIssue({ code: 'custom', path: ['layers', index, 'attachment', 'layerId'], message: 'Attach to an existing media, text, or shape layer without creating a cycle' });
 				break;
 			}
 			chain.add(link.layerId);
@@ -178,6 +183,10 @@ export const graphicsDocumentSchema = z.object({
 
 		if (layer.kind === 'clock' && (layer.timing.mode !== 'always' || layer.rotation !== undefined || layer.attachment)) {
 			context.addIssue({ code: 'custom', path: ['layers', index], message: 'Clock layers are always on and use frame or source placement without rotation' });
+		}
+
+		if (layer.kind === 'weather' && (layer.rotation !== undefined || layer.attachment)) {
+			context.addIssue({ code: 'custom', path: ['layers', index], message: 'Weather layers use frame or source placement without rotation' });
 		}
 
 		const timing = layer.timing;
@@ -322,8 +331,8 @@ function graphicsGradientSvg(gradient: GraphicsShapeGradient, width: number, hei
 	return `<defs><linearGradient id="fill-gradient" gradientUnits="userSpaceOnUse" x1="${width / 2 - x * halfSpan}" y1="${height / 2 - y * halfSpan}" x2="${width / 2 + x * halfSpan}" y2="${height / 2 + y * halfSpan}">${stops}</linearGradient></defs>`;
 }
 
-/** Convert validated geometry into an SVG primitive shared by preview and rasterization. */
-export function graphicsShapeSvg(geometry: z.infer<typeof shape>): string {
+/** Draw a shape at its authored size or stretch it to the resolved viewport. */
+export function graphicsShapeSvg(geometry: z.infer<typeof shape>, viewport?: { width: number; height: number }): string {
 	const { width, height, fill, gradient, stroke, strokeWidth, radius, primitive } = geometry;
 	const inset = Math.min(primitive === 'line' ? Math.max(1, strokeWidth) : strokeWidth, width, height) / 2;
 	const definition = gradient && primitive !== 'line' ? graphicsGradientSvg(gradient, width, height) : '';
@@ -339,7 +348,7 @@ export function graphicsShapeSvg(geometry: z.infer<typeof shape>): string {
 		const rounding = primitive === 'roundedRectangle' ? radius : 0;
 		element = `<rect x="${inset}" y="${inset}" width="${width - 2 * inset}" height="${height - 2 * inset}" rx="${rounding}" ${paint}/>`;
 	}
-	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${definition}${element}</svg>`;
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="${viewport?.width ?? width}" height="${viewport?.height ?? height}" viewBox="0 0 ${width} ${height}"${viewport ? ' preserveAspectRatio="none"' : ''}>${definition}${element}</svg>`;
 }
 
 /** Preset draft accepted by create and update operations. */

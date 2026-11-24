@@ -21,7 +21,7 @@ export interface GraphicsGeometry {
 
 /** Whether the layer requires Moirai to resolve its placement before playout. */
 export function hasGraphicsTransform(layer: GraphicsLayer): boolean {
-	return Boolean(layer.attachment || layer.rotation || (layer.kind === 'shape' && (layer.shape.skewX || layer.shape.skewY)));
+	return Boolean(layer.attachment || layer.rotation || (layer.kind === 'shape' && (layer.height !== undefined || layer.shape.skewX || layer.shape.skewY)));
 }
 
 /** Locate one of the nine anchor points on a box. */
@@ -45,16 +45,18 @@ export function resolveGraphicsGeometry(layers: readonly GraphicsLayer[], sizes:
 		}
 		visited.add(layer.id);
 		const source = sizes.get(layer.id);
-		if (!source?.width || !source.height) {
+		if (layer.kind !== 'weather' && (!source?.width || !source.height)) {
 			return undefined;
 		}
 
-		const width = layer.width === undefined ? source.width : Math.round(Math.fround(Math.fround(Math.fround(layer.width) / 100) * Math.fround(frame.width)));
-		const height = layer.width === undefined ? source.height : Math.round(Math.fround(width * Math.fround(source.height / source.width)));
+		const width = layer.width === undefined ? source!.width : Math.round(Math.fround(Math.fround(Math.fround(layer.width) / 100) * Math.fround(frame.width)));
+		const frameHeight = layer.kind === 'weather' || layer.kind === 'shape' ? layer.height : undefined;
+		const height = frameHeight !== undefined ? Math.round(frameHeight * frame.height / 100)
+			: layer.width === undefined ? source!.height : Math.round(Math.fround(width * Math.fround(source!.height / source!.width)));
 		if (width < 1 || height < 1) {
 			return undefined;
 		}
-		const size = layer.width === undefined ? { width, height } : { width: width + width % 2, height: height + height % 2 };
+		const size = layer.width === undefined && frameHeight === undefined ? { width, height } : { width: width + width % 2, height: height + height % 2 };
 		const angle = (layer.rotation ?? 0) * Math.PI / 180;
 		const skewX = Math.tan((layer.kind === 'shape' ? layer.shape.skewX ?? 0 : 0) * Math.PI / 180);
 		const skewY = Math.tan((layer.kind === 'shape' ? layer.shape.skewY ?? 0 : 0) * Math.PI / 180);

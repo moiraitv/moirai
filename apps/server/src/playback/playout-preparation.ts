@@ -4,7 +4,7 @@ import type { AudioPreferences, Channel, ScheduleGuide, SchedulingProgram } from
 import type { Repository } from '../repository/index.js';
 import { readCommittedChannelScheduleGuide } from '../guide/schedule-guide.js';
 import { resolveSubtitlePreferences } from './subtitle-selection.js';
-import { prepareMediaStreams } from './audio-selection.js';
+import { prepareMediaStreams, type RemoteVideoGeometry } from './audio-selection.js';
 import { buildEtvPlayoutFiles, type PlayoutFallback, type RemoteMediaPublishOptions } from './playout-output.js';
 import type { PreparedSubtitles, SubtitleProgram } from './subtitle-assets.js';
 import { externalFileRevision } from './external-media-reference.js';
@@ -51,6 +51,12 @@ export interface PlayoutPreparation {
 	graphics?: PlayoutGraphics;
 }
 
+/** Keep indexed source geometry out of the published ErsatzTV documents. */
+export interface PreparedPlayoutDocuments {
+	files: Map<string, string>;
+	remoteVideoGeometry: RemoteVideoGeometry;
+}
+
 /** Keep one coherent playout snapshot per executing worker, discarded on authoritative invalidation. */
 export class PlayoutPreparationReader {
 	private snapshot: { key: string; channel: Channel; guide: ScheduleGuide; programs: SchedulingProgram[]; audioPreferences: AudioPreferences } | null = null;
@@ -63,7 +69,7 @@ export class PlayoutPreparationReader {
 	}
 
 	/** Prepare optional assets or complete documents without transferring and reparsing the full guide. */
-	async read(request: PlayoutReadRequest): Promise<PlayoutPreparation | Map<string, string>> {
+	async read(request: PlayoutReadRequest): Promise<PlayoutPreparation | PreparedPlayoutDocuments> {
 		const key = JSON.stringify([request.channelId, request.timeZone, request.startDate, request.days]);
 		if (!this.snapshot || this.snapshot.key !== key) {
 			const [channel, guide, programs, settings] = await timeAsyncPhase('read', () => Promise.all([
@@ -90,7 +96,7 @@ export class PlayoutPreparationReader {
 				prepareMediaStreams(this.repository, channel, guide, programs, audioPreferences),
 				prepareExternalFileRevisions(this.repository, guide, request.remoteMedia),
 			]));
-			return timePhase('compute', () => buildEtvPlayoutFiles(
+			const files = timePhase('compute', () => buildEtvPlayoutFiles(
 				[channel], 
 				guide, 
 				new Map([[channel.id, request.fallback!]]),
@@ -99,6 +105,7 @@ export class PlayoutPreparationReader {
 				streams.video,
 				remoteMedia,
 			));
+			return { files, remoteVideoGeometry: streams.remoteVideoGeometry };
 		}
 
 		// Retain only spans requiring physical subtitle or credit assets on the main thread.

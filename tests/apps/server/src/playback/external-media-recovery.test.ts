@@ -8,7 +8,7 @@ import type { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.
 import type { HardwareAccelerationResolver } from '@server/playback/hardware-acceleration.js';
 import type { ExternalMediaService } from '@server/media/external-media-service.js';
 import type { Repository } from '@server/repository/index.js';
-import { ExternalMediaRecovery } from '@server/playback/external-media-recovery.js';
+import { ExternalMediaRecovery, externalFailedItem, type ExternalItemFailure } from '@server/playback/external-media-recovery.js';
 import type { MaterializedSegmentRecord } from '@server/repository/contracts.js';
 
 // Use the timeline's fake clock for both retry and cancellable viewer waits.
@@ -47,6 +47,56 @@ function airing(id: string, start: number, finish: number): MaterializedSegmentR
 	};
 }
 
+it.each([
+	'(2026-03-01 12:00:00.0 +00:00:00 .. 2026-03-01 12:01:00.0 +00:00:00) failed, replacing with fallback: lost source',
+	'source ended at 2026-03-01 12:00:30.0 +00:00:00, replacing with fallback until 2026-03-01 12:01:00.0 +00:00:00',
+])('reads the end of an already-published chunk from the pinned fallback notice (%s)', detail => {
+	const id = `external:${nextId}:2026-03-01:chunk:${anchor}`;
+	expect(externalFailedItem(JSON.stringify({ message: `item ${id} ${detail}` }))).toEqual({
+		segmentId: nextId, chunk: { id, start: anchor, finish: anchor + 60_000 },
+	});
+});
+
+it('expires recovery for the failed chunk and independently tries a failure in the next chunk', async () => {
+	vi.useFakeTimers();
+	vi.setSystemTime(anchor);
+	const boundary = anchor + 4_000;
+	const start = boundary - 60_000;
+	const finish = boundary + 60_000;
+	const record = airing(nextId, start, finish);
+	let complete: (healthy: boolean) => void = () => {};
+	const pendingProbe = new Promise<boolean>(resolve => {
+		complete = resolve;
+	});
+	const healthy = vi.fn(async () => true).mockReturnValueOnce(pendingProbe);
+	const restart = vi.fn(async () => {});
+	const recovery = new ExternalMediaRecovery({
+		listCurrentPlaybackSegments: async () => [record],
+		getMaterializedTimelineSegment: async () => record,
+	}, { healthy });
+	const clients = new PlaybackClientTracker();
+	clients.observe(viewer);
+	try {
+		recovery.watch(channel, { segmentId: nextId, chunk: { id: 'first', start, finish: boundary } }, clients, () => true, restart);
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(healthy).toHaveBeenCalledOnce();
+
+		recovery.watch(channel, { segmentId: nextId, chunk: { id: 'next', start: boundary, finish } }, clients, () => true, restart);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(healthy).toHaveBeenCalledTimes(2);
+		expect(restart).toHaveBeenCalledOnce();
+
+		complete(true);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(restart).toHaveBeenCalledOnce();
+	}
+	finally {
+		complete(false);
+		recovery.close();
+		vi.useRealTimers();
+	}
+});
+
 it('holds a failure reported ahead of its slot even while the preceding feed is retrying', async () => {
 	vi.useFakeTimers();
 	vi.setSystemTime(anchor);
@@ -63,9 +113,9 @@ it('holds a failure reported ahead of its slot even while the preceding feed is 
 	const clients = new PlaybackClientTracker();
 	clients.observe(viewer);
 	try {
-		recovery.watch(channel, previousId, clients, () => true, restart);
-		recovery.watch(channel, nextId, clients, () => true, restart);
-		recovery.watch(channel, nextId, clients, () => true, restart);
+		recovery.watch(channel, { segmentId: previousId }, clients, () => true, restart);
+		recovery.watch(channel, { segmentId: nextId }, clients, () => true, restart);
+		recovery.watch(channel, { segmentId: nextId }, clients, () => true, restart);
 		await vi.advanceTimersByTimeAsync(lead - 1);
 		expect(healthy.mock.calls.map(([id]) => id)).toContain(previousId);
 		expect(healthy.mock.calls.map(([id]) => id)).not.toContain(nextId);
@@ -94,7 +144,7 @@ it.each(['canceled', 'replaced'] as const)('skips a pending recovery when the ai
 	const clients = new PlaybackClientTracker();
 	clients.observe(viewer);
 	try {
-		recovery.watch(channel, nextId, clients, () => true, restart);
+		recovery.watch(channel, { segmentId: nextId }, clients, () => true, restart);
 		await vi.advanceTimersByTimeAsync(0);
 		if (action === 'canceled') {
 			recovery.cancel(channel);
@@ -122,7 +172,7 @@ it('retains a live fallback without probing until a viewer arrives during the ai
 	const recovery = new ExternalMediaRecovery({ listCurrentPlaybackSegments: current, getMaterializedTimelineSegment: async () => record }, { healthy, rtspHints: { discard } });
 	const clients = new PlaybackClientTracker();
 	try {
-		recovery.watch(channel, nextId, clients, () => true, restart);
+		recovery.watch(channel, { segmentId: nextId }, clients, () => true, restart);
 		await vi.advanceTimersByTimeAsync(20_000);
 		expect(current).not.toHaveBeenCalled();
 		expect(healthy).not.toHaveBeenCalled();
@@ -175,7 +225,7 @@ it('cancels an in-flight recovery when its worker expires and waits for a new tu
 	const session = { child, clients, channel: channelRecord, idleTimeoutSeconds, state: 'ready', rejectReady: vi.fn() };
 	const runtime = engine as unknown as {
 		running: boolean; engineError: string | null; sessions: Map<string, typeof session>; observeExit(session: unknown): void;
-		externalRecovery: ExternalMediaRecovery; watchExternalRecovery(session: unknown, segmentId: string): void;
+		externalRecovery: ExternalMediaRecovery; watchExternalRecovery(session: unknown, failure: ExternalItemFailure): void;
 		launchSession(channel: unknown, timeout: number, client: unknown, clients?: PlaybackClientTracker): Promise<void>;
 	};
 	const launch = vi.spyOn(runtime, 'launchSession').mockResolvedValue();
@@ -185,7 +235,7 @@ it('cancels an in-flight recovery when its worker expires and waits for a new tu
 		runtime.engineError = null;
 		runtime.sessions.set(channel, session);
 		runtime.observeExit(session);
-		runtime.watchExternalRecovery(session, nextId);
+		runtime.watchExternalRecovery(session, { segmentId: nextId });
 		await vi.advanceTimersByTimeAsync(idleTimeoutSeconds * 1000);
 		expect(healthy).toHaveBeenCalledOnce();
 		const signal = healthy.mock.calls[0]![2];

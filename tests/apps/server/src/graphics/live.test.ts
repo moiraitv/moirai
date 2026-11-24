@@ -15,6 +15,7 @@ import { graphicsExamples } from '@server/graphics/examples.js';
 import { graphicsFolder, runGraphicsProcess, storeGraphicsAsset } from '@server/graphics/assets.js';
 import { openGraphicsClock, type GraphicsClock } from '@server/graphics/clock.js';
 import { renderGraphicsPreview } from '@server/graphics/preview.js';
+import { openGraphicsWeather, type GraphicsWeather } from '@server/graphics/weather.js';
 import { parseGraphics } from '@server/graphics/document.js';
 import { readCommittedChannelScheduleGuide } from '@server/guide/schedule-guide.js';
 import { HardwareAccelerationResolver } from '@server/playback/hardware-acceleration.js';
@@ -25,14 +26,15 @@ import { PlaybackEngine } from '@server/playback/playback-engine.js';
 const engine = process.env.MOIRAI_TEST_GRAPHICS_ENGINE;
 
 it.skipIf(!engine || !existsSync(engine)).each([
-	{ extension: 'apng', rotation: 0, sourceHeight: 180, clockMode: 'live' },
-	{ extension: 'apng', rotation: 25, sourceHeight: 180, clockMode: 'none' },
-	{ extension: 'mp4', rotation: 25, sourceHeight: 120, clockMode: 'unavailable' },
-])('decodes live HLS with a $extension overlay rotated $rotation degrees over a $sourceHeight pixel source with clock $clockMode', async ({ extension, rotation, sourceHeight, clockMode }) => {
+	{ extension: 'apng', rotation: 0, sourceHeight: 180, clockMode: 'live', withWeather: false },
+	{ extension: 'apng', rotation: 25, sourceHeight: 180, clockMode: 'none', withWeather: true },
+	{ extension: 'mp4', rotation: 25, sourceHeight: 120, clockMode: 'unavailable', withWeather: false },
+])('decodes live HLS with a $extension overlay rotated $rotation degrees with clock $clockMode and weather $withWeather', async ({ extension, rotation, sourceHeight, clockMode, withWeather }) => {
 	const root = await mkdtemp(path.join(os.tmpdir(), 'moirai-graphics-live-'));
 	const database = createDatabase(':memory:', 'drizzle');
 	let playback: PlaybackEngine | undefined;
 	let clock: GraphicsClock | undefined;
+	let weather: GraphicsWeather | undefined;
 	try {
 		const config = loadConfig({ dataDir: root, playbackEnginePath: engine!, timeZone: 'UTC', guideDays: 2 });
 		const repository = new Repository(database.db);
@@ -56,6 +58,10 @@ it.skipIf(!engine || !existsSync(engine)).each([
 		};
 		const layers = [{ ...layer, assetId: asset.id, rotation },
 			...(clockMode === 'none' ? [textLayer] : parseGraphics(graphicsExamples[4]!.yaml).layers)];
+		if (withWeather) {
+			const sample = parseGraphics(graphicsExamples[6]!.yaml).layers.find(candidate => candidate.kind === 'weather')!;
+			layers.push({ ...sample, anchor: 'center', horizontalMargin: 0, verticalMargin: 0, width: 65, height: 50 });
+		}
 		const preset = repository.graphics.save({ name: 'Animated watermark', yaml: `version: 1\nlayers: ${JSON.stringify(layers)}` });
 		const program = await repository.createProgram(programCreateSchema.parse({ name: 'Fixture Program', metadata: { showcase_actor: 'A & <B>' }, config: {
 			type: 'content', source: { type: 'library-query', libraryId: randomUUID(), filter: {} },
@@ -98,6 +104,10 @@ it.skipIf(!engine || !existsSync(engine)).each([
 		if (clockMode === 'live') {
 			clock = await openGraphicsClock(config.timeZone);
 			sync.graphicsClock = clock;
+		}
+		if (withWeather) {
+			weather = await openGraphicsWeather(undefined, config.timeZone);
+			sync.graphicsWeather = weather;
 		}
 		playback = new PlaybackEngine(repository, sync, events, logger, new HardwareAccelerationResolver(logger), engine!, config.playbackStreamDir, 'http://127.0.0.1', 15_000, 2000);
 		await playback.start();
@@ -151,6 +161,15 @@ it.skipIf(!engine || !existsSync(engine)).each([
 			expect(Math.max(...firstClock)).toBeGreaterThan(180);
 			expect(laterClock.equals(firstClock)).toBe(false);
 		}
+		if (withWeather) {
+			const pixels = 180 * 84;
+			const { stdout: weatherFrames } = await runGraphicsProcess(ffmpeg, [
+				'-v', 'error', '-i', file, '-vf', 'fps=8,crop=180:84:70:48,format=gray', '-f', 'rawvideo', '-',
+			], { encoding: 'buffer', timeout: 10_000 });
+			const opening = weatherFrames.subarray(0, pixels);
+			expect(opening.some(value => value > opening[0]! + 30)).toBe(true);
+			expect(weatherFrames.subarray(pixels).some((value, index) => Math.abs(value - opening[index % pixels]!) > 20)).toBe(true);
+		}
 
 		const folder = sync.channelFolder(channel.id);
 		const files = (await readdir(folder)).filter(filename => filename.endsWith('.json'));
@@ -163,6 +182,7 @@ it.skipIf(!engine || !existsSync(engine)).each([
 	finally {
 		await playback?.close();
 		await clock?.close();
+		await weather?.close();
 		database.close();
 		await rm(root, { recursive: true, force: true });
 	}

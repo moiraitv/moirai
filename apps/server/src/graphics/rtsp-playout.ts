@@ -1,3 +1,4 @@
+import type { GraphicsWeather } from './weather.js';
 import type { EtvGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import type { GraphicsSize } from '@moirai/shared';
 import type { GraphicsClock } from './clock.js';
@@ -5,6 +6,8 @@ import type { GraphicsClock } from './clock.js';
 /** Native overlays and their original clock anchor, retained for a published RTSP airing. */
 export interface PublishedRtspGraphics {
 	start: number;
+	/** End of the physical worker item supplying these graphics. */
+	finish?: number;
 	layers: EtvGraphicsLayer[];
 	sizes?: ReadonlyMap<string, GraphicsSize>;
 }
@@ -99,10 +102,33 @@ export function resumeRtspGraphics(
 	published: PublishedRtspGraphics,
 	resumedAt: number,
 	clock?: Pick<GraphicsClock, 'resume'>,
+	weather?: Pick<GraphicsWeather, 'resume'>,
+	finish?: number,
 ): RtspGraphicsLayer[] {
-	const elapsed = resumedAt - published.start;
-	return elapsed <= 0 ? published.layers : published.layers.flatMap(layer => {
-		const resumed = layer.kind === 'canvas' ? clock?.resume(layer, elapsed) : resumeMediaLayer(layer, published.start, elapsed, published.sizes);
+	const elapsed = Math.max(0, resumedAt - published.start);
+	const windowFinish = Math.min(finish ?? Infinity, published.finish ?? Infinity);
+	return published.layers.flatMap(layer => {
+		const resumed = resumePlayoutGraphic(layer, published.start, elapsed, clock, weather, published.sizes, windowFinish);
 		return resumed ? [resumed] : [];
 	});
+}
+
+/** Continue a layer on its original clock, returning null for weather known to be invisible. */
+export function resumePlayoutGraphic(
+	layer: EtvGraphicsLayer,
+	start: number,
+	elapsed: number,
+	clock?: Pick<GraphicsClock, 'resume'>,
+	weather?: Pick<GraphicsWeather, 'resume'>,
+	sizes?: ReadonlyMap<string, GraphicsSize>,
+	finish?: number,
+): RtspGraphicsLayer | null | undefined {
+	if (layer.kind === 'canvas') {
+		const weatherLayer = weather?.resume(layer, elapsed, finish);
+		if (weatherLayer !== undefined) {
+			return weatherLayer;
+		}
+		return elapsed === 0 ? layer : clock?.resume(layer, elapsed);
+	}
+	return elapsed === 0 ? layer : resumeMediaLayer(layer, start, elapsed, sizes);
 }

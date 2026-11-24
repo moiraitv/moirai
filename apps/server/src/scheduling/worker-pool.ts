@@ -1,4 +1,4 @@
-import { PlayoutPreparationReader, type PlayoutReadRequest, type PlayoutPreparation } from '../playback/playout-preparation.js';
+import { PlayoutPreparationReader, type PlayoutReadRequest, type PlayoutPreparation, type PreparedPlayoutDocuments } from '../playback/playout-preparation.js';
 import { buildEtvPlayoutFiles } from '../playback/playout-output.js';
 import type { JobTimings } from './job-timing.js';
 import type { ResponsivenessMonitor } from '../operations/responsiveness.js';
@@ -302,7 +302,7 @@ export class SchedulingWorkerPool {
 	}
 
 	/** Prepare compact asset requests off-thread; live tunes use priority and reserved admission. */
-	async playoutRead(request: PlayoutReadRequest, live = false): Promise<PlayoutPreparation | Map<string, string>> {
+	async playoutRead(request: PlayoutReadRequest, live = false): Promise<PlayoutPreparation | PreparedPlayoutDocuments> {
 		if (!this.databaseBacked) {
 			return new PlayoutPreparationReader(this.previewContext!.repository).read({ ...request, live });
 		}

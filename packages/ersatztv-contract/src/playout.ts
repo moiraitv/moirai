@@ -15,7 +15,7 @@ export interface EtvSubtitleSelection {
 }
 
 /** Serialize subtitle source offsets independently of the physical video part. */
-function subtitleTrack(item: EtvTimedMediaItem): Record<string, unknown> {
+function subtitleTrack(item: Pick<EtvTimedMediaItem, 'subtitle' | 'inPointMs' | 'outPointMs'>): Record<string, unknown> {
 	const selection = item.subtitle!;
 	return {
 		...(selection.streamIndex === undefined ? {} : { stream_index: selection.streamIndex }),
@@ -61,10 +61,15 @@ export interface EtvCanvasGraphicsLayer {
 		timeout_us: number;
 		probe_hint: {
 			format_name: 'apng';
-			video: Array<{ codec: 'apng'; width: number; height: number; pix_fmt: 'rgba'; stream_index: 0; frame_rate: '1/1' }>;
+			video: Array<{ codec: 'apng'; width: number; height: number; pix_fmt: 'rgba'; stream_index: 0; frame_rate: '1/1' | '8/1' }>;
 		};
 	};
 }
+
+/** A prepared alpha canvas read from a local file in output pixel coordinates. */
+export type EtvLocalCanvasGraphicsLayer = Omit<EtvCanvasGraphicsLayer, 'source'> & {
+	source: { source_type: 'local'; path: string };
+};
 
 /** Ordered graphics composited by the pinned engine. */
 export type EtvGraphicsLayer = EtvMediaGraphicsLayer | EtvCanvasGraphicsLayer;
@@ -84,9 +89,10 @@ interface EtvTimedMediaItem {
 }
 
 /** A concrete local media item in a generated ErsatzTV playout window. */
-export interface EtvLocalPlayoutItem extends EtvTimedMediaItem {
+export interface EtvLocalPlayoutItem extends Omit<EtvTimedMediaItem, 'graphics'> {
 	type: 'local';
 	path: string;
+	graphics?: (EtvGraphicsLayer | EtvLocalCanvasGraphicsLayer)[];
 }
 
 /** A remote file fetched by the channel worker from a loopback URL that carries no credential. */

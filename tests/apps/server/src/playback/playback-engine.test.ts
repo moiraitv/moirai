@@ -18,6 +18,7 @@ import { supportsDiagnosticLaunchers } from '@server/playback/diagnostic-launche
 import { ETV_HLS_SEGMENT_MS } from '@moirai/ersatztv-contract';
 import type { ExternalMediaRecovery } from '@server/playback/external-media-recovery.js';
 import type { ExternalMediaService } from '@server/media/external-media-service.js';
+import { IdleExternalProbes } from '@server/media/idle-external-probes.js';
 import { PlaybackClientTracker } from '@server/playback/session-observability.js';
 import { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
 import type { Repository } from '@server/repository/index.js';
@@ -232,7 +233,7 @@ function workerFixture(root: string, external: boolean, detailedFallback = false
 		engineError: string | null;
 		sessions: Map<string, Session>;
 		externalRecovery: ExternalMediaRecovery;
-		watchExternalRecovery(session: Session, id: string): void;
+		watchExternalRecovery(session: Session, failure: { segmentId: string }): void;
 		effectiveChannel(): Promise<unknown>;
 		spawnEngine(args: string[], detached: boolean, env: NodeJS.ProcessEnv): Promise<unknown>;
 		logChildOutput(): void;
@@ -293,12 +294,12 @@ it('arms recovery for a restarted worker that fails again before another viewer 
 		await engine.ensureSession(channel, { address: '127.0.0.1', userAgent: null });
 		const original = internals.sessions.get(channel.id)!;
 		const demand = original.clients.active();
-		internals.watchExternalRecovery(original, 'airing');
+		internals.watchExternalRecovery(original, { segmentId: 'airing' });
 		await watch.mock.calls[0]![4](new AbortController().signal);
 		const restarted = internals.sessions.get(channel.id)!;
 		expect(restarted).not.toBe(original);
 		expect(restarted.clients.active()).toEqual(demand);
-		internals.watchExternalRecovery(restarted, 'airing');
+		internals.watchExternalRecovery(restarted, { segmentId: 'airing' });
 		expect(watch.mock.calls[1]![2].active()).toEqual(demand);
 		expect(watch.mock.calls[1]![3]()).toBe(true);
 	}
@@ -366,6 +367,63 @@ it('redacts signed clock URLs split across worker writes', () => {
 });
 
 describe('playback engine fallback changes', () => {
+	it('runs HTTP geometry collection during steady playback and interrupts it for a new tune', async () => {
+		const probes = new IdleExternalProbes();
+		const engine = new PlaybackEngine(
+			{} as Repository,
+			{} as PlayoutSynchronizer,
+			{ publish: vi.fn() },
+			{} as FastifyBaseLogger,
+			{} as HardwareAccelerationResolver,
+			'/engine',
+			'/streams',
+			'http://localhost',
+			1_000,
+			1_000,
+			undefined,
+			false,
+			{ idleProbes: probes } as ExternalMediaService,
+		);
+		const runtime = engine as unknown as {
+			running: boolean;
+			sessions: Map<string, unknown>;
+			startSession(channel: Channel): Promise<void>;
+		};
+		runtime.running = true;
+		runtime.sessions.set(randomUUID(), { state: 'ready' });
+		let finishTune!: () => void;
+		const ready = new Promise<void>(resolve => {
+			finishTune = resolve;
+		});
+		vi.spyOn(runtime, 'startSession').mockReturnValue(ready);
+		const topology = vi.fn(async () => {});
+		const geometry = vi.fn(async (signal: AbortSignal) => {
+			if (geometry.mock.calls.length === 1) {
+				await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+			}
+		});
+		try {
+			probes.enqueue('rtsp:ordinary', topology);
+			probes.enqueue('http:graphics', geometry, true);
+			await vi.waitFor(() => expect(geometry).toHaveBeenCalledOnce());
+			expect(topology).not.toHaveBeenCalled();
+
+			const tune = engine.ensureSession({ id: randomUUID() } as Channel);
+			expect(geometry.mock.calls[0]?.[0].aborted).toBe(true);
+			await new Promise<void>(resolve => setImmediate(resolve));
+			expect(geometry).toHaveBeenCalledOnce();
+
+			finishTune();
+			await tune;
+			await vi.waitFor(() => expect(geometry).toHaveBeenCalledTimes(2));
+			expect(topology).not.toHaveBeenCalled();
+		}
+		finally {
+			finishTune();
+			await probes.close();
+		}
+	});
+
 	it('requests live preparation once for concurrent tunes to the same channel', async () => {
 		const channel = { id: randomUUID() } as Channel;
 		const syncChannel = vi.fn(async () => '/playout');

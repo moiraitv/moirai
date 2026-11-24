@@ -1,6 +1,7 @@
 import { ZodError, type core } from 'zod';
 import { MediaServerPersistenceError } from './media-servers.js';
 import { CreditTemplateError } from './credit-templates.js';
+import { WeatherSourceError } from './weather-sources.js';
 import { ExternalResolverError } from './external-resolvers.js';
 import { EncodingProfileError } from './encoding-profiles.js';
 import { FillerPresetError } from './filler-presets.js';
@@ -31,6 +32,7 @@ export function writeError(payload: WriteError): Error {
 		CreditTemplateError: CreditTemplateError.prototype,
 		EncodingProfileError: EncodingProfileError.prototype,
 		ExternalResolverError: ExternalResolverError.prototype,
+		WeatherSourceError: WeatherSourceError.prototype,
 		FillerPresetError: FillerPresetError.prototype,
 		GuideTemplateError: GuideTemplateError.prototype,
 		ResourceIdentityConflictError: ResourceIdentityConflictError.prototype,

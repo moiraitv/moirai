@@ -2201,7 +2201,9 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 	await page.goto('/graphics');
 	const example = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Now Playing & Up Next', exact: true }) });
 	await expect(example.locator('.graphics-canvas')).toContainText('Mountain Rescue');
+	await page.setViewportSize({ width: 1440, height: 1280 });
 	await capture(page, 'graphics-presets.png');
+	await page.setViewportSize({ width: 1440, height: 900 });
 	await example.getByRole('button', { name: 'Duplicate' }).click();
 	const editor = page.getByRole('dialog');
 	await editor.getByRole('slider', { name: /Elapsed time/ }).evaluate((slider: HTMLInputElement) => {
@@ -2210,6 +2212,35 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 	});
 	await expect(editor.getByRole('slider', { name: 'Elapsed time (6.0 s)' })).toBeVisible();
 	await capture(page, 'graphics-editor.png');
+});
+
+test('captures weather graphics and Data Sources', { tag: '@docs-screenshot' }, async ({ page }) => {
+	await authenticateAdministrator(page);
+	await page.route('**/api/v1/data-sources/weather', route => route.fulfill({ json: [
+		{ id: 'a51aa656-610e-4920-98ff-22b9edd504aa', name: 'Mountain Resort', type: 'weatherkit', status: 'available' },
+		{ id: 'd04092cd-7708-4c68-a03c-f4e7957d62b5', name: 'Regional Forecast', type: 'noaa', status: 'available' },
+		{ id: '812ee613-80b5-459e-9519-6ead51fd868f', name: 'Summit Station', type: 'custom', status: 'needs-credentials' },
+	] }));
+	await page.goto('/settings/data-sources');
+	await expect(page.getByRole('button', { name: 'Edit Mountain Resort' })).toBeVisible();
+	const viewport = page.viewportSize()!;
+	await page.setViewportSize({ ...viewport, height: 1180 });
+	await capture(page, 'data-sources-weatherkit.png');
+	await page.goto('/graphics');
+	const forecast = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Seven-Day Forecast', exact: true }) });
+	await forecast.getByRole('button', { name: 'Duplicate' }).click();
+	const editor = page.getByRole('dialog');
+	await expect(editor.getByLabel('Layout style')).toHaveValue('broadcast');
+	await expect(editor.getByLabel('Data source').locator('option:checked')).toHaveText('Sample Weather');
+	await expect(editor.locator('.graphics-layer-text')).toContainText('Mountain Resort');
+	await editor.locator('.graphics-layer-settings-scroll').evaluate(element => {
+		element.scrollTop = 0;
+	});
+	const attribution = editor.getByRole('group', { name: 'Attribution', exact: true });
+	await attribution.scrollIntoViewIfNeeded();
+	await expect(attribution.getByRole('checkbox', { name: 'Show attribution logo' })).toBeInViewport();
+	await expect(attribution.getByRole('checkbox', { name: 'Show attribution link' })).toBeInViewport();
+	await capture(page, 'graphics-weather.png');
 });
 
 test('captures and saves advanced channel startup settings', { tag: '@docs-screenshot' }, async ({ page }) => {

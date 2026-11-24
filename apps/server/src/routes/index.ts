@@ -1,3 +1,5 @@
+import { registerDataSourceRoutes } from './data-sources.js';
+import type { WeatherRegistry } from '../weather/registry.js';
 import { registerGraphicsRoutes } from './graphics.js';
 import { registerBackupRoutes } from './backups.js';
 import type { BackupService } from '../backup/service.js';
@@ -53,6 +55,7 @@ export interface HttpRouteDependencies {
 	restartAfterRestore?: () => Promise<void>;
 	config: AppConfig;
 	aiSettings: AiSettingsService;
+	weatherRegistry: WeatherRegistry;
 	playout: PlayoutSynchronizer;
 	authentication: AuthenticationService;
 	repository: Repository;
@@ -89,6 +92,7 @@ export function registerHttpRoutes(
 	registerEncodingProfileRoutes(app, dependencies);
 	registerFillerPresetRoutes(app, dependencies);
 	registerGraphicsRoutes(app, dependencies);
+	registerDataSourceRoutes(app, dependencies.weatherRegistry);
 	registerMidRollPresetRoutes(app, dependencies);
 	registerLibraryRoutes(app, dependencies);
 	registerMediaServerRoutes(app, dependencies);

@@ -57,9 +57,16 @@ async function fixture() {
 	await mkdir(config.artworkCacheDir, { recursive: true });
 	await writeFile(path.join(config.artworkCacheDir, 'thumbnail-secret'), 'regenerated');
 	await writeFile(path.join(config.dataDir, 'ai-settings.json'), JSON.stringify({ version: 1, activeProvider: 'openai', profiles: { openai: { apiKey: 'SECRET_AI_KEY', verification: 'verified', modelOverride: null, webSearch: false } } }));
+	const weather = await repository.weatherSources.save({
+		type: 'weatherkit', name: 'Primary Weather', teamId: 'ABCDE12345', keyId: 'FGHIJ67890', serviceId: 'org.moirai.weather', refreshMinutes: 17,
+	}, { privateKey: 'SECRET_WEATHER_KEY' });
+	const customWeather = await repository.weatherSources.save({
+		type: 'custom', name: 'Local Weather', refreshMinutes: 10, endpoint: 'https://weather.example/readings', allowLan: false,
+		script: 'function parseCurrent() { return { readings: { temperature: 12 } }; }', requiresHeaders: true,
+	}, { headers: { Authorization: 'SECRET_WEATHER_HEADER' } });
 	database.sqlite.prepare('INSERT INTO authentication_initialization (id,method,initialized_at) VALUES (1,?,?)').run('local', '2026-01-01');
 	database.sqlite.prepare("INSERT INTO authentication_identities (id,provider,display_name,username,username_key,password_hash) VALUES ('admin','local','Admin','admin','admin','SECRET_PASSWORD_HASH')").run();
-	return { root, config, database, repository, library, mediaId, channel, logo, image };
+	return { root, config, database, repository, library, mediaId, channel, logo, image, weather, customWeather };
 }
 async function exportFixture(value: Awaited<ReturnType<typeof fixture>>, kind: 'manual' | 'automatic' | 'upgrade' | 'pre-restore' = 'manual') {
 	const store = new BackupStore(value.config.backupDir);
@@ -309,6 +316,10 @@ it('round-trips stable catalog identities, managed images, and settings without 
 		await value.repository.setBackupSettings({ enabled: true, intervalDays: 2, retention: 4 });
 		await value.repository.setPlaybackSettings({ ...await value.repository.getPlaybackSettings(),
 			audioPreferences: { language: 'fr', title: 'Original' } });
+		const commercialMeteo = await value.repository.weatherSources.save({ type: 'open-meteo', name: 'Commercial Meteo',
+			refreshMinutes: 60, access: 'commercial' }, { apiKey: 'SECRET_WEATHER_METEO' });
+		const openWeather = await value.repository.weatherSources.save({ type: 'openweathermap', name: 'OpenWeather',
+			refreshMinutes: 60 }, { apiKey: 'SECRET_WEATHER_OPENWEATHER' });
 		const backup = await exportFixture(value);
 		const manifest = await readManifest(path.join(value.config.backupDir, backupFilename(backup)));
 		expect(manifest.tables).toEqual(expect.arrayContaining(['libraries', 'media_items', 'settings']));
@@ -319,12 +330,21 @@ it('round-trips stable catalog identities, managed images, and settings without 
 		const ai = JSON.parse(await readFile(path.join(staging, 'ai-settings.json'), 'utf8'));
 		expect(ai.profiles.openai.apiKey).toBe('');
 		expect(ai.profiles.openai.verification).toBe('unverified');
+		const weatherRows = await readFile(path.join(staging, 'tables', 'weather_sources.ndjson'), 'utf8');
+		expect(weatherRows).not.toContain('SECRET_WEATHER_');
 		expect(await readFile(path.join(staging, 'channel-logos', `${value.logo}.png`))).toEqual(value.image);
 		await prepareDatabase(value.config, staging, imported);
 		const restored = new Database(path.join(staging, 'restored.sqlite'));
 		try {
 			expect(restored.prepare('SELECT last_scan_id,consecutive_observations FROM media_removal_tombstones').get()).toEqual({ last_scan_id: null, consecutive_observations: 2 });
 			expect(restored.prepare('SELECT accepted FROM media_tail_assessments').get()).toEqual({ accepted: 1 });
+			const weather = restored.prepare('SELECT id, config, credentials FROM weather_sources ORDER BY name_key').all() as Array<{ id: string; config: string; credentials: null }>;
+			expect(weather.map(row => ({ ...row, config: JSON.parse(row.config) }))).toMatchObject([
+				{ id: commercialMeteo.id, config: commercialMeteo.config, credentials: null },
+				{ id: value.customWeather.id, config: { requiresHeaders: true, endpoint: value.customWeather.config.type === 'custom' && value.customWeather.config.endpoint }, credentials: null },
+				{ id: openWeather.id, config: openWeather.config, credentials: null },
+				{ id: value.weather.id, config: { refreshMinutes: 17, teamId: 'ABCDE12345' }, credentials: null },
+			]);
 			expect(JSON.parse((restored.prepare("SELECT value FROM settings WHERE key='playback'").get() as { value: string }).value).audioPreferences)
 				.toEqual({ language: 'fr', title: 'Original' });
 			expect(restored.prepare('SELECT id FROM libraries').get()).toEqual({ id: value.library.id });

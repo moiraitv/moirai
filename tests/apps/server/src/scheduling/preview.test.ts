@@ -401,8 +401,8 @@ it('prepares and builds playout on the reserved worker before a background commi
 		const preparation = await workers.playoutRead({ ...request, kind: 'playout-preparation' }, true);
 		expect(preparation).toMatchObject({ channel: { id: channel.id } });
 		const documents = await workers.playoutRead({ ...request, kind: 'playout-documents', fallback: { path: '/fixture/fallback.mp4', durationMilliseconds: 60_000, hasAudio: false } }, true);
-		expect(documents).toBeInstanceOf(Map);
-		expect((documents as Map<string, string>).size).toBeGreaterThan(0);
+		expect(documents).toHaveProperty('files');
+		expect('files' in documents && documents.files.size).toBeGreaterThan(0);
 	}
 	finally {
 		release();

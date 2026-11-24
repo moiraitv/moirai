@@ -15,13 +15,14 @@ function rtspProgram(programId: string) {
 export class RtspProbeHintRepository {
 	constructor(private readonly db: MoiraiDatabase) {}
 
-	/** Read the private address and any still-eligible hint in one callback lookup. */
-	source(programId: string, now: number) {
+	/** Read a saved source and its hint, applying a freshness cutoff for worker use. */
+	source(programId: string, now?: number) {
+		const eligible = now === undefined ? undefined : gt(rtspProbeHints.expiresAt, now);
 		return this.db.select({
 			url: schedulingPrograms.externalMediaUrl,
 			cached: { fingerprint: rtspProbeHints.fingerprint, expiresAt: rtspProbeHints.expiresAt, hint: rtspProbeHints.hint },
 		}).from(schedulingPrograms)
-			.leftJoin(rtspProbeHints, and(eq(rtspProbeHints.programId, schedulingPrograms.id), gt(rtspProbeHints.expiresAt, now)))
+			.leftJoin(rtspProbeHints, and(eq(rtspProbeHints.programId, schedulingPrograms.id), eligible))
 			.where(rtspProgram(programId)).get();
 	}
 

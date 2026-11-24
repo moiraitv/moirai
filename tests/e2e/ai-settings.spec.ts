@@ -13,15 +13,15 @@ test('offers web research for each provider and Custom Messages format', async (
 		await route.fulfill({ json: { activeProvider: null, profiles, connectionWarning: null } });
 	});
 	await page.goto('/settings');
-	await page.getByRole('tab', { name: /^AI/ }).click();
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
 	for (const provider of ['openai', 'anthropic', 'xai', 'openrouter']) {
-		await page.getByRole('combobox', { name: 'Provider' }).selectOption(provider);
-		await page.getByRole('button', { name: 'AI provider', exact: true }).click();
+		await page.getByRole('combobox', { name: 'Provider', exact: true }).selectOption(provider);
+		await page.getByRole('button', { name: 'AI Providers', exact: true }).click();
 		await expect(page.getByLabel('Use web research when generating')).toBeVisible();
-		await page.getByRole('button', { name: 'AI provider', exact: true }).click();
+		await page.getByRole('button', { name: 'AI Providers', exact: true }).click();
 	}
-	await page.getByRole('combobox', { name: 'Provider' }).selectOption('custom');
-	await page.getByRole('button', { name: 'AI provider', exact: true }).click();
+	await page.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('custom');
+	await page.getByRole('button', { name: 'AI Providers', exact: true }).click();
 	await page.getByLabel('API format').selectOption('anthropic-messages');
 	await expect(page.getByLabel('Use web research when generating')).toBeVisible();
 	await page.getByLabel('Use web research when generating').check();
@@ -47,11 +47,11 @@ test('loads AI Settings, keeps Save errors and warnings visible, and protects an
 		await route.fulfill({ json: { activeProvider: null, profiles, connectionWarning: null } });
 	});
 	await page.goto('/settings');
-	await page.getByRole('tab', { name: /^AI/ }).click();
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
 	await expect(page.getByText('Settings unavailable')).toBeVisible();
 	loadFails = false;
 	await page.getByRole('button', { name: 'Retry AI Settings' }).click();
-	await expect(page.getByRole('heading', { name: 'AI provider' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'AI Providers' })).toBeVisible();
 	await expect(page.getByText('AI is off. Saving a provider enables it.')).toBeVisible();
 	await page.getByLabel('API Key').fill('test-key');
 	await page.getByRole('button', { name: 'Save AI Settings' }).click();
@@ -59,7 +59,7 @@ test('loads AI Settings, keeps Save errors and warnings visible, and protects an
 	await expect(page.getByText('A key is saved for this provider.')).toBeVisible();
 	await expect(page.getByLabel('API Key')).toHaveAttribute('placeholder', '••••••');
 	await page.getByLabel('API Key').fill('replacement-key');
-	await page.getByRole('combobox', { name: 'Provider' }).selectOption('xai');
+	await page.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('xai');
 	await expect(page.getByRole('alertdialog', { name: 'Discard Provider Changes?' })).toBeVisible();
 	await page.getByRole('alertdialog', { name: 'Discard Provider Changes?' }).getByRole('button', { name: 'Keep Editing' }).click();
 	await expect(page.getByLabel('API Key')).toHaveValue('replacement-key');
@@ -82,9 +82,9 @@ test('clears the draft after saving normalized Custom settings', async ({ page }
 		await route.fulfill({ json: current });
 	});
 	await page.goto('/settings');
-	await page.getByRole('tab', { name: /^AI/ }).click();
-	await page.getByRole('combobox', { name: 'Provider' }).selectOption('custom');
-	await page.getByRole('button', { name: 'AI provider', exact: true }).click();
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
+	await page.getByRole('combobox', { name: 'Provider', exact: true }).selectOption('custom');
+	await page.getByRole('button', { name: 'AI Providers', exact: true }).click();
 	await page.getByLabel('Custom model ID').fill('  local-model  ');
 	await page.getByLabel('Endpoint base URL').fill('https://example.test/v1/');
 	await page.getByRole('button', { name: 'Save AI Settings' }).click();
@@ -107,7 +107,7 @@ test('confirms before permanently forgetting a provider key', async ({ page }) =
 		await route.fulfill({ json: { activeProvider: null, profiles, connectionWarning: null } });
 	});
 	await page.goto('/settings');
-	await page.getByRole('tab', { name: /^AI/ }).click();
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
 	await expect(page.getByLabel('API Key')).toHaveAttribute('placeholder', 'sk-12...abcd');
 	await page.getByRole('button', { name: 'Forget key' }).click();
 	const confirmation = page.getByRole('alertdialog', { name: 'Forget Provider Key?' });
@@ -132,7 +132,7 @@ test('resets an invalid AI draft while off and re-enables a saved provider witho
 		await route.fulfill({ json: { activeProvider, profiles: savedProfiles, connectionWarning: null } });
 	});
 	await page.goto('/settings');
-	await page.getByRole('tab', { name: /^AI/ }).click();
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
 	const save = page.getByRole('button', { name: 'Save AI Settings', exact: true });
 	const reset = page.getByRole('button', { name: 'Reset AI settings draft', exact: true });
 	await expect(save).toBeDisabled();
@@ -171,7 +171,7 @@ test('keeps the AI switch independent from Advanced and preserves saved state on
 		}
 		await route.fulfill({ json: { activeProvider, profiles: profiles.map(profile => ({ ...profile, hasKey: profile.provider === 'openai' })), connectionWarning: null } });
 	});
-	await page.goto('/settings/ai');
+	await page.goto('/settings/data-sources');
 	const enabled = page.getByRole('switch', { name: 'Enable AI', exact: true });
 	const handle = page.getByRole('button', { name: 'Toggle advanced AI settings', exact: true });
 	const header = page.locator('.ai-settings-header');
@@ -200,7 +200,7 @@ test('keeps the AI switch independent from Advanced and preserves saved state on
 		await page.setViewportSize({ width, height: 844 });
 		await enabled.scrollIntoViewIfNeeded();
 		if (width < 600) {
-			const heading = await page.getByRole('heading', { name: 'AI provider', exact: true }).boundingBox();
+			const heading = await page.getByRole('heading', { name: 'AI Providers', exact: true }).boundingBox();
 			const toggle = await enabled.locator('..').boundingBox();
 			expect(toggle!.height).toBeGreaterThanOrEqual(44);
 			expect(toggle!.y).toBeGreaterThan(heading!.y + heading!.height);

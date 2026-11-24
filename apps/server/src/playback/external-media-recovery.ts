@@ -2,16 +2,30 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { ExternalMediaService } from '../media/external-media-service.js';
 import type { Repository } from '../repository/index.js';
 import { externalPlayoutSegmentId } from './external-media-reference.js';
-import type { PlaybackClientObservation, PlaybackClientTracker } from './session-observability.js';
+import { workerPlayoutTimestamp, type PlaybackClientObservation, type PlaybackClientTracker } from './session-observability.js';
 
 /** Check a failed live source promptly, then back off while the same airing is on. */
 const FIRST_RETRY_MS = 3_000;
 /** Bound the retry interval so a recovered source can still be seen in a short slot. */
 const MAX_RETRY_MS = 30_000;
 
-/** A failure notice retained until its airing ends or the playback session stops. */
+/** The physical chunk selected by the worker, which can end before its airing does. */
+interface FailedPlayoutChunk {
+	id: string;
+	start: number;
+	finish: number;
+}
+
+/** A worker fallback notice identifies the committed airing and any failed physical chunk. */
+export interface ExternalItemFailure {
+	segmentId: string;
+	chunk?: FailedPlayoutChunk;
+}
+
+/** A failure notice retained until its playback interval ends or the session stops. */
 interface RecoveryAttempt {
 	segmentId: string | undefined;
+	chunk: FailedPlayoutChunk | undefined;
 	controller: AbortController;
 	waitingForViewer?: AbortController;
 }
@@ -28,15 +42,30 @@ type RecoveryMedia = Pick<ExternalMediaService, 'healthy'> & {
 };
 
 /** Recognize the pinned worker's fallback notice without consuming diagnostic details. */
-export function externalFailedItem(line: string): string | undefined {
+export function externalFailedItem(line: string): ExternalItemFailure | undefined {
 	if (!line.startsWith('{') || !line.includes('item external:')) {
 		return undefined;
 	}
 	try {
 		const event = JSON.parse(line);
 		if (typeof event.message === 'string' && /replacing with fallback/u.test(event.message)) {
-			const itemId = /^item (\S+) /u.exec(event.message)?.[1];
-			return itemId ? externalPlayoutSegmentId(itemId) : undefined;
+			const id = /^item (\S+) /u.exec(event.message)?.[1];
+			const segmentId = id && externalPlayoutSegmentId(id);
+			if (!id || !segmentId) {
+				return undefined;
+			}
+			const chunk = /:chunk:(-?\d+)(?::(-?\d+))?$/u.exec(id);
+			if (!chunk) {
+				return { segmentId };
+			}
+
+			// Older published chunk IDs carry only the start. The worker also logs the end
+			// on both ordinary fallback and premature EOF, including after a mid-chunk tune.
+			const start = Number(chunk[1]);
+			const loggedFinish = / \(.*? \.\. ([^)]+)\) (?:is invalid|failed),|replacing with fallback until (.+)$/u.exec(event.message);
+			const finish = chunk[2] === undefined ? workerPlayoutTimestamp(loggedFinish?.[1] ?? loggedFinish?.[2] ?? '') : Number(chunk[2]);
+			return Number.isSafeInteger(start) && finish !== undefined && Number.isSafeInteger(finish) && finish > start
+				? { segmentId, chunk: { id, start, finish } } : undefined;
 		}
 	}
 	catch {
@@ -57,16 +86,18 @@ export class ExternalMediaRecovery {
 		private readonly media: RecoveryMedia,
 	) {}
 
-	/** Keep one recovery attempt per failed airing, including notices from an idle worker. */
-	watch(channelId: string, segmentId: string | undefined, clients: PlaybackClientTracker, ownsSession: () => boolean, restart: (signal: AbortSignal) => Promise<void>): void {
+	/** Track each failed worker item independently, including notices from an idle worker. */
+	watch(channelId: string, failure: ExternalItemFailure | undefined, clients: PlaybackClientTracker, ownsSession: () => boolean, restart: (signal: AbortSignal) => Promise<void>): void {
+		const segmentId = failure?.segmentId;
+		const chunk = failure?.chunk;
 		const active = () => ownsSession() && clients.active().length > 0;
 		const channel = this.pending.get(channelId) ?? { clients, attempts: new Set<RecoveryAttempt>() };
 		const { attempts } = channel;
-		if ((!segmentId && !active()) || [...attempts].some(attempt => attempt.segmentId === segmentId)) {
+		if ((!segmentId && !active()) || [...attempts].some(attempt => attempt.segmentId === segmentId && attempt.chunk?.id === chunk?.id)) {
 			return;
 		}
 
-		const attempt = { segmentId, controller: new AbortController() };
+		const attempt = { segmentId, chunk, controller: new AbortController() };
 		attempts.add(attempt);
 		this.pending.set(channelId, channel);
 		void this.recover(channelId, attempt, attempts, active, restart)
@@ -114,14 +145,18 @@ export class ExternalMediaRecovery {
 		restart: (signal: AbortSignal) => Promise<void>,
 	): Promise<void> {
 		// A fallback notice identifies the exact airing while a generic worker exit reports no item.
-		const { segmentId, controller: { signal } } = attempt;
+		const { segmentId, chunk, controller: { signal } } = attempt;
 		const current = async () => (await this.repository.listCurrentPlaybackSegments(new Date().toISOString(), [channelId]))[0]?.segment;
 		const first = segmentId ? (await this.repository.getMaterializedTimelineSegment(channelId, segmentId))?.segment
 			: await current();
 		const type = first?.externalSourceType;
-		if (!first?.programId || !type || type === 'http-file' || signal.aborted
-			|| Date.parse(first.finish) <= Date.now()
-			|| [...attempts].some(other => other !== attempt && other.segmentId === first.id)) {
+		if (!first?.programId || !type || type === 'http-file' || signal.aborted) {
+			return;
+		}
+		const start = Math.max(Date.parse(first.start), chunk?.start ?? -Infinity);
+		const finish = Math.min(Date.parse(first.finish), chunk?.finish ?? Infinity);
+		if (start >= finish || finish <= Date.now()
+			|| [...attempts].some(other => other !== attempt && other.segmentId === first.id && other.chunk?.id === chunk?.id)) {
 			return;
 		}
 		attempt.segmentId = first.id;
@@ -135,11 +170,11 @@ export class ExternalMediaRecovery {
 		}
 
 		// Leave the preceding Program on air and recheck the committed schedule at the boundary.
-		const startsIn = Date.parse(first.start) - Date.now();
+		const startsIn = start - Date.now();
 		await delay(startsIn > 0 ? startsIn : FIRST_RETRY_MS, undefined, { ref: false, signal });
 		for (let wait = startsIn > 0 ? FIRST_RETRY_MS : FIRST_RETRY_MS * 2; ; wait = Math.min(wait * 2, MAX_RETRY_MS)) {
 			// Park an idle worker's failure until demand returns, the airing expires, or the worker stops.
-			const remaining = Date.parse(first.finish) - Date.now();
+			const remaining = finish - Date.now();
 			if (!signal.aborted && remaining > 0 && !active()) {
 				const demand = new AbortController();
 				attempt.waitingForViewer = demand;
@@ -147,11 +182,11 @@ export class ExternalMediaRecovery {
 					.catch(() => undefined);
 				delete attempt.waitingForViewer;
 			}
-			if (signal.aborted || Date.parse(first.finish) <= Date.now() || !active() || (await current())?.id !== first.id) {
+			if (signal.aborted || finish <= Date.now() || !active() || (await current())?.id !== first.id || finish <= Date.now()) {
 				return;
 			}
 			if (await this.media.healthy(first.programId, type, signal)) {
-				if ((await current())?.id !== first.id || signal.aborted) {
+				if ((await current())?.id !== first.id || signal.aborted || finish <= Date.now()) {
 					return;
 				}
 				if (active()) {

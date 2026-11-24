@@ -838,6 +838,13 @@ export const externalResolvers = sqliteTable('external_resolvers', {
 	config: text('config', { mode: 'json' }).$type<import('@moirai/shared').ExternalResolverCreate>().notNull(),
 }, (table) => [check('external_resolvers_valid_config', sql`json_valid(${table.config})`)]);
 
+/** Named weather definitions with separately redacted private credentials. */
+export const weatherSources = sqliteTable('weather_sources', {
+	id: text('id').primaryKey(), nameKey: text('name_key').notNull().unique(),
+	config: text('config', { mode: 'json' }).$type<import('@moirai/shared').WeatherSourceConfig>().notNull(),
+	credentials: text('credentials', { mode: 'json' }).$type<import('@moirai/shared').WeatherSourceCredentials>(),
+});
+
 /** Reusable audio and video settings assigned to Channels. */
 export const encodingProfiles = sqliteTable('encoding_profiles', {
 	id: text('id').primaryKey(),

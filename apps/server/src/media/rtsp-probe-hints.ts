@@ -2,39 +2,25 @@ import { createHmac } from 'node:crypto';
 import type { RtspProbeHintRepository } from '../repository/rtsp-probe-hints.js';
 import { externalMediaUrl } from './external-media-url.js';
 import { parseRtspProbeHint, rtspProbeHintSchema } from './rtsp-probe-hint.js';
+import { IdleExternalProbes } from './idle-external-probes.js';
+import { displayedVideoGeometry, type DisplayedVideoGeometry } from './video-geometry.js';
 
 /** Keep a successful observation available across restarts for up to one day. */
 const HINT_TTL_MS = 24 * 60 * 60 * 1_000;
-/** Bound deferred work independently of the number of saved Programs. */
-const MAX_PENDING_HINTS = 64;
-
 /** Invoke the metadata reader within one admitted external probe. */
 type CollectHint = (signal: AbortSignal, probe: (uri: string) => Promise<unknown>) => Promise<void>;
 
-/** Hold one interruptible background probe until its subprocess and admission slot are released. */
-interface Collection {
-	programId: string;
-	controller: AbortController;
-	done?: Promise<void>;
-}
-
 /**
- * Serve persisted RTSP metadata without waiting for collection. Run at most one background
- * collection when playback is idle, cancelling promptly when live playback needs the host.
+ * Serve persisted RTSP metadata without waiting for collection. Validate the selected peer
+ * before providing a native worker hint, and collect missing hints through the shared idle queue.
  */
 export class RtspProbeHints {
-	canCollect = () => false;
-	private readonly queued = new Set<string>();
-	private scheduled: NodeJS.Immediate | undefined;
-	private active: Collection | undefined;
-	private closed = false;
-
 	constructor(
 		private readonly repository: RtspProbeHintRepository,
 		private readonly secret: string,
 		private readonly resolvePeer: (url: URL, signal: AbortSignal) => Promise<string>,
 		private readonly withProbe: (signal: AbortSignal, collect: CollectHint) => Promise<void>,
-		private readonly probeAvailable: () => boolean = () => true,
+		readonly idleProbes = new IdleExternalProbes(),
 	) {}
 
 	/** Use only metadata observed at the current, validated source and selected peer. */
@@ -55,6 +41,16 @@ export class RtspProbeHints {
 		return { uri, hint };
 	}
 
+	/** Keep the last measured dimensions for placement while an expired hint awaits refresh. */
+	graphicsGeometry(programId: string): DisplayedVideoGeometry | undefined {
+		const row = this.repository.source(programId);
+		const geometry = displayedVideoGeometry(rtspProbeHintSchema.safeParse(row?.cached?.hint).data?.video[0]);
+		if (row?.url && (!geometry || (row.cached?.expiresAt ?? 0) <= Date.now())) {
+			this.enqueue(programId);
+		}
+		return geometry;
+	}
+
 	/** Refresh an authored source or cancel work for the previous URL. */
 	sourceChanged(programId: string): void {
 		this.cancelProgram(programId);
@@ -63,10 +59,7 @@ export class RtspProbeHints {
 
 	/** Cancel queued or running collection after a Program is replaced or removed. */
 	cancelProgram(programId: string): void {
-		this.queued.delete(programId);
-		if (this.active?.programId === programId) {
-			this.active.controller.abort();
-		}
+		this.idleProbes.cancel(`rtsp:${programId}`);
 	}
 
 	/** Clear a possibly stale hint before existing live recovery starts another worker. */
@@ -75,67 +68,10 @@ export class RtspProbeHints {
 		await this.repository.discard(programId);
 	}
 
-	/** Pause an optional probe so an incoming tune can use the host without waiting. */
-	yieldToTune(): void {
-		const active = this.active;
-		if (active && !active.controller.signal.aborted) {
-			active.controller.abort();
-			this.enqueue(active.programId);
-		}
-	}
-
-	/** Resume queued collection after the last worker and pending start have finished. */
-	kick(): void {
-		if (this.scheduled || this.active || this.queued.size === 0 || !this.canRun()) {
-			return;
-		}
-		this.scheduled = setImmediate(() => {
-			this.scheduled = undefined;
-			if (!this.canRun()) {
-				return;
-			}
-			const programId = this.queued.values().next().value;
-			if (programId === undefined) {
-				return;
-			}
-			this.queued.delete(programId);
-			const active: Collection = { programId, controller: new AbortController() };
-			this.active = active;
-			active.done = this.withProbe(active.controller.signal, (signal, probe) => this.collect(programId, signal, probe))
-				.catch(() => undefined).finally(() => {
-					this.active = undefined;
-					this.kick();
-				});
-		}).unref();
-	}
-
-	/** Abort background I/O and drain it before application resources close. */
-	async close(): Promise<void> {
-		this.closed = true;
-		if (this.scheduled) {
-			clearImmediate(this.scheduled);
-		}
-		this.queued.clear();
-		this.active?.controller.abort();
-		await this.active?.done;
-	}
-
-	/** Check both the playback gate and shared external probe admission. */
-	private canRun(): boolean {
-		return !this.closed && this.canCollect() && this.probeAvailable();
-	}
-
-	/** Coalesce misses by Program and discard the oldest entry at capacity. */
+	/** Schedule topology collection without waiting for upstream media. */
 	private enqueue(programId: string): void {
-		if (this.closed || this.queued.has(programId)
-			|| (this.active?.programId === programId && !this.active.controller.signal.aborted)) {
-			return;
-		}
-		if (this.queued.size >= MAX_PENDING_HINTS) {
-			this.queued.delete(this.queued.values().next().value!);
-		}
-		this.queued.add(programId);
-		this.kick();
+		this.idleProbes.enqueue(`rtsp:${programId}`, signal =>
+			this.withProbe(signal, (budget, probe) => this.collect(programId, budget, probe)));
 	}
 
 	/** Keep raw addresses in the probe call, using only a keyed identity in SQLite. */

@@ -6,8 +6,10 @@ test('retains independent settings drafts across keyboard tab switches and prote
 	await page.goto('/settings');
 	const playback = page.getByRole('tab', { name: /^Playback/ });
 	const mediaServers = page.getByRole('tab', { name: /^Media Servers/ });
-	const ai = page.getByRole('tab', { name: /^AI/ });
+	const dataSources = page.getByRole('tab', { name: /^Data Sources/ });
 	const backups = page.getByRole('tab', { name: /^Backups/ });
+	const dataSourcesPanel = page.getByRole('tabpanel', { name: /^Data Sources/ });
+	const apiKey = dataSourcesPanel.getByLabel('API Key', { exact: false });
 	const capacity = page.getByRole('spinbutton', { name: /^Maximum active channel sessions/ });
 	const saved = await capacity.inputValue();
 	await capacity.fill(saved === '6' ? '7' : '6');
@@ -17,12 +19,13 @@ test('retains independent settings drafts across keyboard tab switches and prote
 	await expect(mediaServers).toBeFocused();
 	await expect(mediaServers).toHaveAttribute('aria-selected', 'true');
 	await page.keyboard.press('ArrowRight');
-	await expect(ai).toBeFocused();
-	await expect(ai).toHaveAttribute('aria-selected', 'true');
-	await page.getByLabel('API Key', { exact: false }).fill('draft-key-for-tab-test');
-	await expect(ai).toHaveAccessibleName(/Unsaved changes/);
-	await ai.focus();
-	await page.keyboard.press('End');
+	await expect(dataSources).toBeFocused();
+	await expect(dataSources).toHaveAttribute('aria-selected', 'true');
+	await expect(dataSourcesPanel.getByRole('heading', { level: 2 })).toHaveText(['AI Providers', 'Weather Sources']);
+	await apiKey.fill('draft-key-for-tab-test');
+	await expect(dataSources).toHaveAccessibleName(/Unsaved changes/);
+	await dataSources.focus();
+	await page.keyboard.press('ArrowRight');
 	await expect(backups).toBeFocused();
 	await page.getByRole('button', { name: 'Automatic Backup', exact: true }).click();
 	const interval = page.getByLabel('Backup interval (days)');
@@ -35,17 +38,17 @@ test('retains independent settings drafts across keyboard tab switches and prote
 	await expect(capacity).toHaveValue(saved === '6' ? '7' : '6');
 	await page.getByRole('button', { name: 'Save Playback Settings', exact: true }).click();
 	await expect(playback).not.toHaveAccessibleName(/Unsaved changes/);
-	await expect(ai).toHaveAccessibleName(/Unsaved changes/);
+	await expect(dataSources).toHaveAccessibleName(/Unsaved changes/);
 	await expect(backups).toHaveAccessibleName(/Unsaved changes/);
 	await page.getByRole('link', { name: 'Quick Setup', exact: true }).click();
-	await expect(page.getByRole('alertdialog', { name: 'Discard Unsaved Changes?' })).toBeVisible();
+	await expect(page.getByRole('alertdialog', { name: 'Discard Unsaved Changes?' })).toContainText('Data Sources, Backups');
 	await page.getByRole('button', { name: 'Keep Editing', exact: true }).click();
-	await ai.click();
-	await expect(page.getByLabel('API Key', { exact: false })).toHaveValue('draft-key-for-tab-test');
+	await dataSources.click();
+	await expect(apiKey).toHaveValue('draft-key-for-tab-test');
 	await page.getByRole('button', { name: 'Reset AI settings draft', exact: true }).click();
 	await page.getByRole('button', { name: 'Confirm Reset AI settings draft', exact: true }).click();
-	await expect(page.getByLabel('API Key', { exact: false })).toHaveValue('');
-	await expect(ai).not.toHaveAccessibleName(/Unsaved changes/);
+	await expect(apiKey).toHaveValue('');
+	await expect(dataSources).not.toHaveAccessibleName(/Unsaved changes/);
 	await expect(backups).toHaveAccessibleName(/Unsaved changes/);
 	await backups.click();
 	await expect(interval).toHaveValue(savedInterval === '3' ? '4' : '3');
@@ -69,14 +72,14 @@ test('exposes hidden-tab failures and distinguishes pending playback data from s
 	await expect(warning).not.toContainText('80%');
 	await expect(page.getByText('Loading audio selection defaults…', { exact: true })).toBeVisible();
 	await expect(page.getByRole('textbox', { name: /^Preferred language code/ })).toHaveCount(0);
-	const ai = page.getByRole('tab', { name: /^AI/ });
+	const dataSources = page.getByRole('tab', { name: /^Data Sources/ });
 	const backups = page.getByRole('tab', { name: /^Backups/ });
-	await expect(ai).toHaveAccessibleName(/Needs attention/);
+	await expect(dataSources).toHaveAccessibleName(/Needs attention/);
 	await expect(backups).toHaveAccessibleName(/Needs attention/);
 	release();
 	await expect(warning).toContainText('Below');
-	await ai.click();
-	await expect(page.getByRole('tabpanel', { name: /^AI/ }).getByRole('alert')).toContainText('AI temporarily unavailable');
+	await dataSources.click();
+	await expect(page.getByRole('region', { name: 'AI Providers' }).getByRole('alert')).toContainText('AI temporarily unavailable');
 	await backups.click();
 	await expect(page.getByRole('tabpanel', { name: /^Backups/ }).getByRole('alert')).toContainText('Backup volume unavailable');
 	await expect(page.getByText('No saved backups yet.')).toBeHidden();
@@ -88,9 +91,9 @@ test('keeps collapsed playback drafts, keeps disclosure focus and fits narrow vi
 	await page.goto('/settings');
 	const warning = page.getByRole('button', { name: /^Break budget warnings/ });
 	await expect(warning).toHaveAttribute('aria-expanded', 'false');
-	await expect(page.getByRole('slider')).toBeHidden();
+	const slider = page.getByRole('slider', { name: 'Warn when filler supplies less than (%)' });
+	await expect(slider).toBeHidden();
 	await warning.click();
-	const slider = page.getByRole('slider');
 	await slider.fill('45');
 	await warning.click();
 	await expect(slider).toBeHidden();
@@ -99,7 +102,7 @@ test('keeps collapsed playback drafts, keeps disclosure focus and fits narrow vi
 	await warning.click();
 	await expect(slider).toHaveValue('45');
 	await slider.focus();
-	await page.getByRole('tab', { name: /^AI/ }).click();
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
 	await page.getByRole('tab', { name: /^Playback/ }).click();
 	await expect(slider).toHaveValue('45');
 	await page.getByRole('button', { name: /^Global fallback filler/ }).click();
@@ -152,9 +155,9 @@ test('links Settings tabs and preserves drafts through tab history navigation', 
 	await page.goto('/settings?tab=media-servers&example=kept#details');
 	await expect(page).toHaveURL(/\/settings\/media-servers\?example=kept#details$/);
 	await expect(page.getByRole('tab', { name: /^Media Servers/ })).toHaveAttribute('aria-selected', 'true');
-	await page.getByRole('tab', { name: /^AI/ }).click();
-	await expect(page).toHaveURL(/\/settings\/ai\?example=kept#details$/);
-	await expect(page.getByRole('tab', { name: /^AI/ })).toHaveAttribute('aria-selected', 'true');
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
+	await expect(page).toHaveURL(/\/settings\/data-sources\?example=kept#details$/);
+	await expect(page.getByRole('tab', { name: /^Data Sources/ })).toHaveAttribute('aria-selected', 'true');
 	await page.getByRole('tab', { name: /^Backups/ }).click();
 	await expect(page).toHaveURL(/\/settings\/backups\?example=kept#details$/);
 	expect(new URL(page.url()).searchParams.get('example')).toBe('kept');
@@ -168,19 +171,19 @@ test('links Settings tabs and preserves drafts through tab history navigation', 
 	const saved = await capacity.inputValue();
 	const changed = saved === '6' ? '7' : '6';
 	await capacity.fill(changed);
-	await page.getByRole('tab', { name: /^AI/ }).click();
-	await expect(page).toHaveURL(/\/settings\/ai\?example=kept$/);
+	await page.getByRole('tab', { name: /^Data Sources/ }).click();
+	await expect(page).toHaveURL(/\/settings\/data-sources\?example=kept$/);
 	await page.goBack();
 	await expect(page.getByRole('tab', { name: /^Playback/ })).toHaveAttribute('aria-selected', 'true');
 	await expect(capacity).toHaveValue(changed);
 	await page.goForward();
-	await expect(page.getByRole('tab', { name: /^AI/ })).toHaveAttribute('aria-selected', 'true');
+	await expect(page.getByRole('tab', { name: /^Data Sources/ })).toHaveAttribute('aria-selected', 'true');
 	await expect(page.getByRole('alertdialog')).toHaveCount(0);
 });
 
 test('opens Settings section permalinks and supports native new-tab links', async ({ page, context }) => {
 	await authenticateAdministrator(page);
-	for (const [section, label] of [['playback', 'Playback'], ['media-servers', 'Media Servers'], ['ai', 'AI'], ['backups', 'Backups']]) {
+	for (const [section, label] of [['playback', 'Playback'], ['media-servers', 'Media Servers'], ['data-sources', 'Data Sources'], ['backups', 'Backups']]) {
 		await page.goto(`/settings/${section}`);
 		const tab = page.getByRole('tab', { name: new RegExp(`^${label}`) });
 		await expect(tab).toHaveAttribute('aria-selected', 'true');
@@ -190,14 +193,25 @@ test('opens Settings section permalinks and supports native new-tab links', asyn
 		await expect(tab).toHaveAttribute('aria-selected', 'true');
 	}
 
-	const ai = page.getByRole('tab', { name: /^AI/ });
+	const dataSources = page.getByRole('tab', { name: /^Data Sources/ });
 	const opened = context.waitForEvent('page');
-	await ai.click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+	await dataSources.click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
 	const other = await opened;
-	await expect(other).toHaveURL(/\/settings\/ai$/);
-	await expect(other.getByRole('tab', { name: /^AI/ })).toHaveAttribute('aria-selected', 'true');
+	await expect(other).toHaveURL(/\/settings\/data-sources$/);
+	await expect(other.getByRole('tab', { name: /^Data Sources/ })).toHaveAttribute('aria-selected', 'true');
 	await expect(page).toHaveURL(/\/settings\/backups$/);
 	await other.close();
+});
+
+test('shows the 404 page at either retired AI Settings URL', async ({ page }) => {
+	await authenticateAdministrator(page);
+	for (const url of ['/settings/ai', '/settings?tab=ai&example=kept#details']) {
+		await page.goto(url);
+		await expect(page.getByRole('heading', { name: 'Page Not Found' })).toBeVisible();
+		await expect(page).toHaveURL(url);
+		await page.getByRole('link', { name: 'Settings', exact: true }).click();
+		await expect(page).toHaveURL('/settings/playback');
+	}
 });
 
 test('links XMLTV source tabs without reopening or clearing the editor draft', async ({ page }) => {

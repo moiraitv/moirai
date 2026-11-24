@@ -114,11 +114,11 @@ In **Settings**, use **Media Servers** to add or edit shared Plex, Jellyfin, and
 
 AI content selection is provided as a means of initially generating content lists using just a general idea rather than making explicit choices. It's disabled by default because it needs a configured AI provider, API key, and established budget to use.
 
-In **Settings**, open **AI provider**, choose one of the common providers or Custom, enter the provider’s API key if applicable, and save. Moirai checks the connection once to verify functioning setting values.
+In **Settings → Data Sources**, choose a provider in **AI Providers**, enter its API key if applicable, and save. Moirai checks the connection once to verify functioning setting values.
 
 Each provider keeps its own key and preferences. Switching providers changes new generations immediately; a generation already running keeps the settings it started with. Turn off the **Enable AI** switch to hide it from new Programs while retaining saved keys, or use **Forget key** to erase one provider’s key. Keys are stored in an owner-readable-only file under `MOIRAI_DATA_DIR` and are never shown again in Settings.
 
-Moirai currently recommends `gpt-6.1-sol` for OpenAI, `claude-sonnet-5-5` for Anthropic, `grok-4.7` for xAI, and `deepseek/deepseek-v4-pro-0813` for OpenRouter, which will all change over time as new models are released. Leave the custom model field empty to follow the current recommendation. Expand the **AI provider** advanced settings to enter a custom model ID to keep using an older model instead.
+Moirai currently recommends `gpt-6.1-sol` for OpenAI, `claude-sonnet-5-5` for Anthropic, `grok-4.7` for xAI, and `deepseek/deepseek-v4-pro-0813` for OpenRouter, which will all change over time as new models are released. Leave the custom model field empty to follow the current recommendation. Expand the **AI Providers** advanced settings to enter a custom model ID to keep using an older model instead.
 
 **Advanced** offers web research for OpenAI, Anthropic, xAI, OpenRouter, and Custom, off by default. Basic matching uses library details and the model’s existing knowledge while web research lets the model check promising titles when those details do not show whether they fit (e.g., whether an episode is set on Halloween). This often finds more good matches but can take longer and cost more. The selected model and account must support the search tool for that endpoint.
 

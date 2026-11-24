@@ -4,11 +4,12 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import type { LookupAllOptions } from 'node:dns';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { parse as parsePlaylist } from 'hls-parser';
+import sharp from 'sharp';
 import { Temporal } from '@js-temporal/polyfill';
 import { toEtvChannelConfig, toEtvPlayout } from '@moirai/ersatztv-contract';
 import { expect, it, vi } from 'vitest';
@@ -17,13 +18,14 @@ import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { buildApp, type AppServices } from '@server/app.js';
 import { loadConfig } from '@server/config.js';
 import { createDatabase } from '@server/db/index.js';
+import { graphicsExamples } from '@server/graphics/examples.js';
 import { ExternalMediaService } from '@server/media/external-media-service.js';
 import * as externalUrls from '@server/media/external-media-url.js';
 import { MediaStreamServer } from '@server/media-servers/stream-server.js';
 import { createDiagnosticLaunchers, supportsDiagnosticLaunchers } from '@server/playback/diagnostic-launchers.js';
 import { externalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
 import { compactPlayoutTimestamp } from '@server/playback/playout-output.js';
-import type { Repository } from '@server/repository/index.js';
+import { Repository } from '@server/repository/index.js';
 
 vi.mock('node:dns/promises', async importOriginal => {
 	const dns = await importOriginal<typeof import('node:dns/promises')>();
@@ -61,6 +63,136 @@ async function addressOf(server: ReturnType<typeof createServer>, address = host
 	}
 	return info.port;
 }
+
+it.skipIf(!ffmpeg || !host)('collects geometry for a media-only HLS playlist through the signed transport when idle', { timeout: 25_000 }, async () => {
+	const database = createDatabase(':memory:', path.resolve('drizzle'));
+	const repository = new Repository(database.db);
+	const media = new ExternalMediaService(repository, 'graphics-fixture', path.join(path.dirname(ffmpeg!), 'ffprobe'));
+	const streams = new MediaStreamServer(repository, media.secret, media);
+	let upstream: ReturnType<typeof createServer> | undefined;
+	try {
+		const { stdout: segment } = await run(ffmpeg!, [
+			'-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=320x180:r=10', '-t', '6', '-c:v', 'mpeg2video', '-f', 'mpegts', '-',
+		], { encoding: 'buffer', timeout: 5_000 });
+		const manifest = vi.fn();
+		upstream = createServer((request, response) => {
+			if (request.url === '/index.m3u8') {
+				manifest();
+				response.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\npart.ts\n');
+			}
+			else if (request.url === '/part.ts') {
+				response.end(segment);
+			}
+			else {
+				response.writeHead(404).end();
+			}
+		});
+		const port = await addressOf(upstream);
+		const source = `http://${host}:${port}/index.m3u8`;
+		const program = await repository.createProgram({ name: 'Graphics feed', config: { type: 'external-media', sourceType: 'hls-live' } }, source);
+		media.origin = await streams.start();
+		const geometry = () => media.graphicsGeometry(program.id, 'hls-live');
+		expect(geometry()).toBeUndefined();
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(manifest).not.toHaveBeenCalled();
+
+		media.idleProbes.canCollect = () => true;
+		media.idleProbes.kick();
+		await vi.waitFor(() => expect(geometry()).toEqual({ width: 320, height: 180, aspect: 16 / 9 }), { timeout: 12_000 });
+		const requests = manifest.mock.calls.length;
+		expect(requests).toBeGreaterThan(0);
+		expect(geometry()).toBeDefined();
+		await new Promise<void>(resolve => setImmediate(resolve));
+		expect(manifest).toHaveBeenCalledTimes(requests);
+
+		media.idleProbes.canCollect = () => false;
+		media.invalidateGraphicsGeometry(program.id);
+		expect(geometry()).toBeUndefined();
+	}
+	finally {
+		await media.idleProbes.close();
+		await streams.close();
+		if (upstream) {
+			upstream.closeAllConnections();
+			await new Promise<void>(resolve => upstream!.close(() => resolve()));
+		}
+		database.close();
+	}
+});
+
+it.skipIf(!ffmpeg || !engine)('changes the output rate before compositing an animated canvas over a 4 fps HLS feed', { timeout: 65_000 }, async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-output-frame-rate-'));
+	const files = new Map<string, Buffer>();
+	const upstream = createServer((request, response) => {
+		const pathname = new URL(request.url!, 'http://127.0.0.1').pathname;
+		const file = files.get(pathname);
+		if (!file) {
+			response.writeHead(404).end();
+			return;
+		}
+		response.end(file);
+	});
+	try {
+		const ffprobe = path.join(path.dirname(ffmpeg!), 'ffprobe');
+		const manifest = 'camera.m3u8';
+		const canvas = 'overlay.apng';
+		const playout = path.join(root, 'playout');
+		await Promise.all([
+			run(ffmpeg!, ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=160x90:r=4', '-t', '12',
+				'-c:v', 'libx264', '-g', '16', '-sc_threshold', '0', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', path.join(root, manifest)]),
+			run(ffmpeg!, ['-v', 'error', '-f', 'lavfi', '-i',
+				"nullsrc=s=32x32:r=8,geq=lum='32+192*mod(N,2)':cb=128:cr=128,format=rgba",
+				'-t', '8', '-plays', '1', '-f', 'apng', path.join(root, canvas)]),
+			mkdir(playout),
+		]);
+		for (const name of await readdir(root)) {
+			if (name !== 'playout') {
+				files.set('/' + name, await readFile(path.join(root, name)));
+			}
+		}
+		const origin = 'http://127.0.0.1:' + await addressOf(upstream, '127.0.0.1');
+		const start = Temporal.Instant.from('2026-01-15T12:00:00Z');
+		const finish = start.add({ seconds: 8 });
+		await writeFile(path.join(playout, `${start.epochMilliseconds}_${finish.epochMilliseconds}.json`), JSON.stringify(toEtvPlayout([{
+			type: 'http', live: true, id: 'camera', uri: `${origin}/${manifest}`, start: start.toString(), finish: finish.toString(),
+			inPointMs: null, outPointMs: null, silentAudio: true,
+			graphics: [{
+				kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x: 0, y: 0 } },
+				source: { source_type: 'http', uri: `${origin}/${canvas}`, reconnect: false, timeout_us: 5_000_000,
+					probe_hint: { format_name: 'apng', video: [{ codec: 'apng', width: 32, height: 32, pix_fmt: 'rgba', stream_index: 0, frame_rate: '8/1' }] } },
+			}],
+		}])));
+
+		for (const [frameRate, expected] of [[undefined, 4], ['8', 8]] as const) {
+			const channel = channelCreateSchema.parse({ number: '1', name: 'Camera', ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+				video: { format: null, width: 160, height: 90, accel: null, frameRate }, audio: { normalizeLoudness: false } });
+			const config = toEtvChannelConfig({ ...channel, video: { ...channel.video, accel: null },
+				id: crypto.randomUUID(), createdAt: start.toString(), updatedAt: start.toString() }, playout);
+			(config.playout as { virtual_start: string }).virtual_start = start.toString();
+			const configFile = path.join(root, 'channel.json');
+			const output = path.join(root, String(expected));
+			await writeFile(configFile, JSON.stringify(config));
+			await run(engine!, ['run', configFile, '--output-folder', output, '--number', '1', '--troubleshoot'], { timeout: 25_000 });
+
+			const segment = (await readdir(output)).filter(name => /^live\d+\.ts$/u.test(name)).sort()[0]!;
+			const probe = await run(ffprobe, ['-v', 'error', '-select_streams', 'v:0',
+				'-show_entries', 'stream=avg_frame_rate', '-of', 'json', path.join(output, segment)]);
+			expect(JSON.parse(probe.stdout).streams[0]?.avg_frame_rate).toBe(`${expected}/1`);
+
+			const { stdout } = await run(ffmpeg!, ['-v', 'error', '-i', path.join(output, segment),
+				'-vf', 'crop=2:2:8:8,format=gray', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], { encoding: 'buffer' });
+			expect(stdout.length).toBeGreaterThanOrEqual(expected * 3 * 4);
+			const poses = Array.from({ length: expected * 2 }, (_, index) => stdout[(index + expected) * 4]! > 128);
+			const transitions = poses.filter((pose, index) => index > 0 && pose !== poses[index - 1]);
+			expect(transitions).toHaveLength(frameRate ? poses.length - 1 : 0);
+		}
+	}
+	finally {
+		upstream.closeAllConnections();
+		await new Promise<void>(resolve => upstream.close(() => resolve()));
+		await rm(root, { recursive: true, force: true });
+	}
+});
 
 async function reserveRtpPort(address: string): Promise<number> {
 	const bind = async (socket: Socket, port: number) => {
@@ -630,6 +762,20 @@ process.execve(binary, [binary, ...args], process.env);
 				expect(master.statusCode).toBe(200);
 				await readFirstFrame();
 				expect(await readFile(workerProbeLog, 'utf8')).toBe(originalProbes);
+			}
+			if (sourceType === 'rtsp-live') {
+				const origin = new URL(config.publicUrl).origin;
+				const headers = { origin, host: new URL(origin).host };
+				const setup = await app.inject({ method: 'POST', url: '/api/v1/auth/setup', headers,
+					payload: { username: 'Administrator', password: 'external graphics preview fixture' } });
+				expect(setup.statusCode, setup.body).toBe(201);
+				const preview = await app.inject({ method: 'POST', url: '/api/v1/graphics/preview',
+					headers: { ...headers, cookie: String(setup.headers['set-cookie']).split(';', 1)[0]!, 'x-moirai-csrf': setup.json().csrfToken },
+					payload: { channelId: channel.id, elapsedMs: 1000, yaml: graphicsExamples[6]!.yaml } });
+				expect(preview.statusCode).toBe(200);
+				const pixel = await sharp(preview.rawPayload).extract({ left: 50, top: 50, width: 1, height: 1 }).raw().toBuffer();
+				expect(pixel[0]).toBeGreaterThan(200);
+				expect(pixel[1]).toBeLessThan(30);
 			}
 			if (sourceType !== 'http-file') {
 				await stopSource();

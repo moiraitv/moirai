@@ -1,13 +1,13 @@
 ---
 id: playback.graphics
 title: Channel graphics
-description: Build reusable overlays from media, shapes, text, and live clocks.
+description: Build reusable overlays from media, shapes, text, live clocks, and weather.
 contextual: true
 ---
 
 # Channel graphics
 
-Graphics presets add watermarks, animated logos, now-playing information, or clocks over video. Build a preset from one or more layers, arrange them in the visual editor, and reuse it wherever you need the same design. Channels provide a base assignment; schedules, Templates, Programs, slots, and Filler presets can add, replace, or disable inherited graphics.
+Graphics presets add watermarks, animated logos, now-playing information, clocks, or weather forecasts over video. Build a preset from one or more layers, arrange them in the visual editor, and reuse it wherever you need the same design. Channels provide a base assignment; schedules, Templates, Programs, slots, and Filler presets can add, replace, or disable inherited graphics.
 
 Open **Graphics** in the sidebar. The built-in collection includes protected examples with looping sample-channel previews. Preview an example to inspect its layers, or duplicate it to make an editable copy. Examples work with bundled media and sample schedule data before you have configured a channel.
 
@@ -15,7 +15,7 @@ Open **Graphics** in the sidebar. The built-in collection includes protected exa
 
 ## Layers
 
-A layer is one element of the design: an image or video, a shape, a block of text, or a live clock. Combine layers to build the complete graphic, such as text above a translucent shape with a logo beside it.
+A layer is one element of the design: an image or video, a shape, a block of text, a live clock, or a weather display. Combine layers to build the complete graphic, such as text above a translucent shape with a logo beside it.
 
 The **Layers** list shows the frontmost layer at the top, and you select a row to see its settings and handles in the preview. It's helpful to give layers short names such as “Title,” “Background,” and “Logo” to make the design easier to edit.
 
@@ -30,7 +30,8 @@ The **Layout** group controls placement and appearance. YAML field names are inc
 | Layer name | `name` | Optional editor label, up to 80 characters. It does not appear in the video. |
 | Anchor | `anchor` | The point on the layer used to align it with the frame, source picture, or another layer. Choose one of the nine positions below. |
 | Horizontal and vertical margins | `horizontalMargin`, `verticalMargin` | Inset from the chosen frame or source anchor, from 0–100%. For example, `4` leaves a 4% margin. Attached layers use offsets instead. |
-| Width | `width` | Scale proportionally to 1–100% of the output width. Leave blank to use the original size. Clock layers require 4–25%. |
+| Width | `width` | Set the size to 1–100% of the output width. Leave blank to use the original width where available. Clock layers require 4–25%. |
+| Height | `height` | Set the shape or weather box height to 1–100% of the output height. Leave a shape's height blank to keep its proportions. |
 | Opacity | `opacity` | Overall transparency, from 0% invisible to 100% opaque. Fades and any transparency in the artwork also affect the result. |
 | Align | `withinSource` | Enable **Align within source picture** to place the layer inside the active picture when the output has padding, such as letterbox bars. Use `true` in YAML. |
 | Rotation | `rotation` | Clockwise rotation around the object’s center, from −180° to 180°. Omitted means 0°. Available for media, shapes, and text. |
@@ -41,7 +42,7 @@ The nine anchors are `top_left`, `top_center`, `top_right`, `center_left`, `cent
 
 ### Move, resize, and rotate
 
-Drag a layer in the editable preview to move it. Media, text, and clocks can be resized proportionally via corner handles. Shapes also have side handles for independent width and height changes. Resizing keeps the layer’s placement anchor fixed.
+Drag a layer in the editable preview to move it. Media, text, and clocks can be resized proportionally via corner handles. Shapes and weather also have side handles for independent width and height changes. Resizing keeps the layer’s placement anchor fixed.
 
 For media, shapes, and text, drag the circular handle to rotate around the object’s center. Press **Escape** during a gesture to restore the previous position or size. With a handle focused, use the arrow keys to adjust it, or hold **Shift** for a larger step. The numeric layout controls offer the same adjustments without dragging.
 
@@ -65,11 +66,11 @@ The text is vertically centered on the shape’s bounds, with a gutter equal to 
 | `offsetX` | Horizontal offset, −100 to 100% of the target width. Positive moves right. | `offsetX: 4` |
 | `offsetY` | Vertical offset, −100 to 100% of the target height. Positive moves down. | `offsetY: 0` |
 
-Attachments use the target’s rectangular bounds after scaling, skew, and rotation, including parts outside the picture. A target retains its bounds while faded out. Layers can form attachment chains in any draw order, but cannot refer to themselves, missing layers, or create a cycle. Clocks cannot be attachment targets. Reassign dependent layers before removing a target. If a target has no measurable content, such as empty text, its attached layers are omitted for that item and a warning explains why.
+Attachments use the target’s rectangular bounds after scaling, skew, and rotation, including parts outside the picture. A target retains its bounds while faded out. Layers can form attachment chains in any draw order, but cannot refer to themselves, missing layers, or create a cycle. Media, shapes, and text can be attachment targets. Reassign dependent layers before removing a target. If a target has no measurable content, such as empty text, its attached layers are omitted for that item and a warning explains why.
 
 ### Visibility and timing
 
-Media, shape, and text layers offer three visibility modes:
+Media, shape, text, and weather layers offer three visibility modes:
 
 | Mode | Behavior |
 | --- | --- |
@@ -89,7 +90,44 @@ A playout item is the piece of content currently being delivered. Content-relati
 | `frequency` | Periodic | Length of a complete cycle. `frequency: 60000` repeats every minute. |
 | `cutoff` | Periodic, optional | Stop starting new appearances after this much time into the item. `cutoff: 180000` stops new appearances after three minutes. |
 
-Timing values are whole milliseconds, up to 86,400,000. Fades must be at least 1 ms and no longer than the hold. Periodic phase must be less than the cycle length, and the hold plus both fades must fit inside one cycle. Cycle length and cutoff must be positive. Keep periodic timing to at most 512 appearances per playout item.
+Timing values are whole milliseconds, up to 86,400,000. Fades must be at least 1 ms and no longer than the hold. Periodic phase must be less than the cycle length, and the hold plus both fades must fit inside one cycle. Cycle length and cutoff must be positive. Each layer supports up to 4,096 periodic appearances per original playout item.
+
+When several or fast-repeating overlays would create too many fades for one playback run, Moirai can divide eligible items into shorter runs. Switching runs can briefly reconnect a live RTSP feed. Moirai keeps live HLS items, items with animated overlays, and items on channels that convert subtitles in one run. If the fades cannot fit, Moirai skips some periodic overlays and shows a warning under **On-screen graphics** in the channel editor. Weather readings can update within a live item.
+
+## Weather layers
+
+Add a named weather source under [Settings → Data Sources](/settings/data-sources#weather-sources). Then add a **Weather** layer to a preset, select the source, and enter the location’s latitude and longitude. Choose **Current Conditions** or **Daily Forecast**. For a forecast, choose the first and last days, from today through seven days ahead in the location’s time zone.
+
+Choose imperial or metric units and select the readings to show. Temperature, wind, gusts, precipitation, precipitation type, sunrise, and sunset can be shown alongside condition artwork. Current conditions can also include feels-like temperature, humidity, pressure, and visibility.
+
+Sunrise and sunset use the weather location’s local time. When that location uses a different time zone from the server, the reading includes a short zone label such as `MST` or `PDT`.
+
+Select **Precipitation** to show the provider’s reported rain or snowfall. Mixed conditions show each available measurement with its own label. A forecast also shows precipitation probability when available. Some providers report a single precipitation amount or rate, which appears without a rain or snow label.
+
+Use **Layout style** to arrange the readings and artwork inside the Weather layer's box. Moirai centers the configured graphic and scales it proportionally to the nearest pair of box edges. Each style keeps the artwork anchored as conditions change.
+
+Secondary readings automatically reflow into columns based on the available space. Turning off a reading frees its space. Turning on a reading reserves a slot so the layout stays steady when its value changes or is temporarily missing. Matching forecast days share a reading grid so their rows align.
+
+- **Adaptive** wraps forecast days into rows that fit the box.
+- **Broadcast** keeps the forecast in one row. Each day shows the condition below the day heading, stacked highs and lows, and additional readings below. Current Conditions places the condition under the artwork, **Feels Like** under the temperature when selected, and the other readings to the right of the divider. Each additional reading has its own icon.
+- **Lower Third** uses a shallow horizontal strip with inline highs and lows and thin dividers between days. Current Conditions shows **Feels Like** under the condition when selected.
+- **Side Rail** stacks the readings or forecast days in a narrow column. Each forecast day places the artwork under the day heading, with temperatures and the condition alongside it.
+- **Today Focus** gives the first selected forecast day a larger area beside the remaining days. In Current Conditions, it gives the artwork and temperature a larger area beside the selected readings.
+- **Corner Card** fits current conditions into a compact layout and shows up to four forecast days per row.
+
+A droplet marks rain or a general precipitation amount, and a snowflake marks snowfall. Positive amounts below a tenth of the displayed unit appear as `<0.1`.
+
+Enable **Align within source picture** to position a Weather layer relative to the active picture when the channel adds padding. For Plex and Jellyfin playback, Moirai uses the selected video track’s indexed dimensions for each file.
+
+Under **Attribution**, use **Show attribution logo** and **Show attribution link** to control the provider credit independently. Both are on by default. In YAML, set `weather.showAttributionLogo` or `weather.showAttributionLink` to `false` to hide that item. The credit uses the layer’s transparent canvas, so add a Shape behind the Weather layer if you want a backdrop. See the [WeatherKit attribution requirements](https://developer.apple.com/weatherkit/#attribution), [Open-Meteo license](https://open-meteo.com/en/license), and [OpenWeather attribution requirements](https://openweathermap.org/faq#license).
+
+In the Graphics gallery, the two presets **Current Conditions** and **Seven-Day Forecast** provide an example of what's possible with this layer type. Both bundled presets use the built-in **Sample Weather** source, which labels the readings **Sample Weather** on air. To put real weather on air, duplicate a preset and change its weather source to your configured source.
+
+![Weather forecast in a selected Graphics editor box](/screenshots/graphics-weather.png)
+
+Choose **Hide**, **Weather Unavailable**, or **Show Last Known** under **When Data Is Unavailable**. A fallback can take effect when the configured refresh interval or the provider’s expiry passes. **Show Last Known** can keep a cached reading on screen (an **As of** label appears once the reading’s age reaches the data source’s **Refresh interval**). **Hide** applies to the Weather layer. The bezel, badges, and captions follow their own timing and opacity. If the source is missing or needs credentials, check the warning in the channel editor under **On-screen graphics**.
+
+Weather is cached and reused so long as it is fresh for the requested video frame. Moirai prepares still images for on-air and upcoming weather layers ahead of tune-in when readings and layout are ready. For faster tuning, the weather artwork may start as a still image and begin moving once its animation is ready. If rendering falls behind, the artwork can hold a frame briefly before continuing. If weather shows as unavailable, look for **Weather unavailable during playout** in Logs to see which cutoff or missing reading caused the fallback.
 
 ## Media layers
 
@@ -293,13 +331,13 @@ Gallery clocks use a deterministic sample time that advances in the looping clip
 ## Create or duplicate a preset
 
 1. Open **Graphics** and choose **New Graphics Preset**, or choose **Duplicate** on an existing card. You can also open a protected example with **Preview** and choose **Duplicate** in its footer.
-2. Enter the preset’s name in the titlebar. In the **Layers** toolbar, choose **+**, then **Add media**, **Add shape**, **Add text**, or **Add clock**.
+2. Enter the preset’s name in the titlebar. In the **Layers** toolbar, choose **+**, then **Add media**, **Add shape**, **Add text**, **Add clock**, or **Add weather**.
 3. Name and arrange the layers. Adjust their settings, drag or resize them on the canvas, and set visibility timing where needed.
 4. Use **Preview channel** to choose the sample channel or one of your channels. Move the **Elapsed time** slider to inspect another position. A real channel supplies its committed schedule labels to the editable canvas; the sample channel uses the bundled mountain image and Alpine schedule.
 5. Choose **Preview** to render a frame with the playback engine. The frame uses the selected channel’s scheduled video, or the mountain still for the sample channel. A progress overlay keeps the current picture and controls in place. Choose **Edit** to return to direct manipulation.
 6. Choose **Save** to keep the preset. **Reset** restores the saved draft after confirmation. Closing with unsaved changes offers Save, Discard, and Cancel.
 
-For a real channel, elapsed time is measured from the start of the reference airing selected from its committed schedule. Preview positions without playable main video cannot produce a rendered frame. Choose another position or channel if a gap or unavailable video prevents rendering.
+For a real channel, elapsed time is measured from the start of the reference airing selected from its committed schedule. When the selected Program uses a live HLS or RTSP feed, **Preview** captures a current frame from that feed and uses the selected elapsed time for graphics timing. An external video file uses the frame at the selected position. Preview positions without playable main video cannot produce a rendered frame. Choose another position or channel if a gap or unavailable video prevents rendering.
 
 ### Inspect template values
 
@@ -310,6 +348,8 @@ Choose **Inspect values** beside **Elapsed time** to see what Liquid can read at
 For periodic wall-clock graphics, enable **Show wall-clock layers outside their scheduled times** to inspect their placement even when they would normally be hidden. Turn it off to check the actual visibility at the selected time.
 
 The renderer retries a busy response once after one second. Other failures show guidance on the canvas and leave **Retry** in the same position as **Preview**. Changing the draft, channel, or elapsed time cancels the previous preview request. If playback cannot prepare an assigned graphic, the underlying video continues and a graphics warning identifies the problem.
+
+If a preview error includes a request ID, look it up in **Logs**. The entry includes what failed and can identify the affected layer by its number in the editor.
 
 ### Assign the preset
 
@@ -345,7 +385,7 @@ A document contains `version: 1` and a `layers` list. YAML lists layers from bac
 | `version` | Required format version; use `1` | `version: 1` |
 | `layers` | Required ordered list, up to eight layers | `layers: []` |
 | `id` | Required unique UUID for each layer in the preset | `id: 2cd52ff4-16dc-4349-9000-166b643d1031` |
-| `kind` | Required layer type: `media`, `shape`, `text`, or `clock` | `kind: text` |
+| `kind` | Required layer type: `media`, `shape`, `text`, `clock`, or `weather` | `kind: text` |
 
 Every layer also requires `anchor`, `horizontalMargin`, `verticalMargin`, `opacity`, `withinSource`, and `timing`. `name`, `rotation`, `attachment`, and percentage `width` are optional, with the clock restrictions described above. Media requires `assetId`; shape requires `shape`; text requires `text` and `style`; clock requires `width` and `badge`. Shape geometry requires all fields except `gradient`, `skewX`, and `skewY`. Both gradient modes require `start` and `end` stops and accept optional intermediate `stops`. Linear also requires `angle`, and radial requires `mode: radial`. Each text style requires size and color; bold, italic, and font are optional.
 

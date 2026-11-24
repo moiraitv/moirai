@@ -1,6 +1,8 @@
-import { ETV_PLAYOUT_VERSION } from '@ersatztv-source/index.js';
-import { LIVE_EVENT_PROTOCOL_VERSION, channelCreateSchema, playbackSettingsSchema, type ScheduleGuide, type LiveEventInput, type TimelineSegment } from '@moirai/shared';
+import { ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS, ETV_PLAYOUT_VERSION, toEtvPlayout } from '@ersatztv-source/index.js';
+import { Temporal } from '@js-temporal/polyfill';
+import { LIVE_EVENT_PROTOCOL_VERSION, channelCreateSchema, graphicsDocumentSchema, playbackSettingsSchema, type ScheduleGuide, type LiveEventInput, type TimelineSegment } from '@moirai/shared';
 import * as graphicsPlayout from '@server/graphics/playout.js';
+import { openGraphicsWeather, type GraphicsWeather } from '@server/graphics/weather.js';
 import * as scheduleGuide from '@server/guide/schedule-guide.js';
 import * as mediaStreams from '@server/playback/audio-selection.js';
 import { randomUUID } from 'node:crypto';
@@ -10,17 +12,221 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { FastifyBaseLogger } from 'fastify';
 import type { FallbackFillerStore } from '@server/playback/fallback-filler-store.js';
+import { EMPTY_RTSP_GRAPHICS_REVISION, verifyExternalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
+import { playoutItems } from '@server/playback/playout-output.js';
 import { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
 import type { LiveEventPublisher } from '@server/operations/live-events.js';
 import type { Repository } from '@server/repository/index.js';
 import { SchedulingWorkerPool } from '@server/scheduling/worker-pool.js';
+import { WeatherDemandCoordinator, WEATHER_LEAD_MS, WEATHER_PREFETCH_MS } from '@server/weather/demand.js';
+import { WeatherKit } from '@server/weather/weatherkit.js';
 
 /** Create independent log spies for each synchronizer, including publication timing. */
 function loggerFixture(): FastifyBaseLogger {
 	return { error: vi.fn(), warn: vi.fn(), debug: vi.fn() } as unknown as FastifyBaseLogger;
 }
 
+function publicationFixture(files = new Map<string, string>(), usedGraphics = new Map<string, number>()) {
+	return { files, usedGraphics, rtspGraphics: new Map(), weatherDemands: [] };
+}
+
+function documentsFixture(files = new Map<string, string>()) {
+	return { files, remoteVideoGeometry: new Map() };
+}
+
+type PublicationFixture = { channelFiles(): ReturnType<typeof publicationFixture> };
+
 describe('playout synchronizer', () => {
+	it('publishes empty RTSP graphics at the same item ID and keeps snapshots for callbacks from the old version', async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-rtsp-graphics-revision-'));
+		const now = Date.now();
+		const start = now + 60_000;
+		const finish = start + 60_000;
+		const preset = randomUUID();
+		const remote = { origin: 'http://127.0.0.1:9', secret: 'fixture' };
+		const channel = { ...channelCreateSchema.parse({ name: 'RTSP', number: '1', graphicsPresetId: preset }),
+			id: randomUUID(), createdAt: '', updatedAt: '' };
+		const segment = { id: randomUUID(), programId: randomUUID(), externalSourceType: 'rtsp-live', role: 'primary',
+			title: 'RTSP', mediaItemId: null, sourceStartSeconds: 0, start: new Date(start).toISOString(), finish: new Date(finish).toISOString() } as TimelineSegment;
+		const guide = { channels: [{ preview: { segments: [segment] } }] } as ScheduleGuide;
+		const filename = '20261122T000000.000000000+0000_20261123T000000.000000000+0000.json';
+		const base = playoutItems(
+			segment,
+			Temporal.Instant.fromEpochMilliseconds(start),
+			Temporal.Instant.fromEpochMilliseconds(finish),
+			segment.start.slice(0, 10),
+			undefined,
+			undefined,
+			undefined,
+			remote,
+		);
+		const documents = documentsFixture(new Map([[filename, JSON.stringify(toEtvPlayout(base))]]));
+		const document = graphicsDocumentSchema.parse({ version: 1, layers: [{
+			id: randomUUID(), kind: 'shape', anchor: 'top_left', horizontalMargin: 0, verticalMargin: 0,
+			opacity: 100, withinSource: false, timing: { mode: 'always' },
+			shape: { primitive: 'rectangle', width: 32, height: 32, fill: '#ffffff', stroke: '#000000', strokeWidth: 0, radius: 0 },
+		}] });
+		const graphics = { segments: [segment], presets: new Map([[preset, { assets: new Map(), document }]]) };
+		const repository = { getChannel: async () => channel } as unknown as Repository;
+		const workers = { databaseBacked: true, playoutRevision: () => 'stable',
+			playoutRead: async (request: { kind: string }) => request.kind === 'playout-preparation'
+				? { channel, guide, programs: [], ...(channel.graphicsPresetId ? { graphics } : {}) }
+				: documents } as unknown as SchedulingWorkerPool;
+		const synchronizer = new PlayoutSynchronizer(
+			repository,
+			root,
+			'UTC',
+			60,
+			async () => {},
+			{ resolve: async () => ({}) } as unknown as FallbackFillerStore,
+			{ publish: vi.fn() },
+			loggerFixture(),
+			workers,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			remote,
+		);
+		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+		const file = path.join(synchronizer.channelFolder(channel.id), filename);
+		try {
+			await synchronizer.syncChannel(channel.id);
+			const [old] = JSON.parse(await readFile(file, 'utf8')).items;
+			const oldRevision = new URL(old.source.uri).searchParams.get('rev')!;
+			const snapshot = old.graphics[0].source.path;
+			expect(oldRevision).not.toBe(EMPTY_RTSP_GRAPHICS_REVISION);
+			await synchronizer.syncChannel(channel.id);
+			expect(JSON.parse(await readFile(file, 'utf8')).items[0].source.uri).toBe(old.source.uri);
+
+			channel.graphicsPresetId = null;
+			await synchronizer.syncChannel(channel.id);
+			const [replacement] = JSON.parse(await readFile(file, 'utf8')).items;
+			const params = new URL(replacement.source.uri).searchParams;
+			expect(replacement.id).toBe(old.id);
+			expect(params.get('rev')).toBe(EMPTY_RTSP_GRAPHICS_REVISION);
+			expect(verifyExternalMediaWorkerUrl(
+				remote.secret,
+				segment.programId!,
+				'rtsp-live',
+				replacement.id,
+				Number(params.get('exp')),
+				params.get('sig')!,
+				EMPTY_RTSP_GRAPHICS_REVISION,
+			)).toBe(true);
+			expect(synchronizer.externalRtspGraphics(replacement.id, start, EMPTY_RTSP_GRAPHICS_REVISION, finish)).toEqual([]);
+			await expect(access(snapshot)).resolves.toBeUndefined();
+			expect(synchronizer.externalRtspGraphics(old.id, start, oldRevision, finish)).toMatchObject([{ source: { path: snapshot } }]);
+
+			clock.mockReturnValue(now + ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS);
+			await synchronizer.syncChannel(channel.id);
+			expect(synchronizer.externalRtspGraphics(old.id, start, oldRevision, finish)).toBeUndefined();
+			await expect(access(snapshot)).resolves.toBeUndefined();
+
+			clock.mockReturnValue(finish + ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS);
+			await synchronizer.syncChannel(channel.id);
+			await expect(access(snapshot)).rejects.toMatchObject({ code: 'ENOENT' });
+		}
+		finally {
+			clock.mockRestore();
+			await synchronizer.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it('republishes hidden weather canvases when source availability changes and keeps the unavailable message canvas', async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-playout-weather-'));
+		let canvas: GraphicsWeather | undefined;
+		const preset = randomUUID();
+		const source = randomUUID();
+		const channel = { ...channelCreateSchema.parse({ number: '1', name: 'Weather', graphicsPresetId: preset, enabled: true }),
+			id: randomUUID(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+		const start = Date.now() + 2 * WEATHER_PREFETCH_MS;
+		const segment = { id: randomUUID(), role: 'primary' as const, start: new Date(start).toISOString(),
+			finish: new Date(start + 6_000).toISOString(), title: 'Feature', mediaItemId: null, programId: null };
+		const guide = { channels: [], timeZone: 'UTC', days: 1 } as unknown as ScheduleGuide;
+		const repository = { listChannels: async () => [channel], getChannel: async () => channel } as unknown as Repository;
+		const workers = new SchedulingWorkerPool(0, 32, { repository } as ConstructorParameters<typeof SchedulingWorkerPool>[2]);
+		vi.spyOn(workers, 'databaseBacked', 'get').mockReturnValue(true);
+		const filename = '20261122T000000.000000000+0000_20261123T000000.000000000+0000.json';
+		const graphics = { segments: [segment], presets: new Map([[preset, {
+			assets: new Map(), document: graphicsDocumentSchema.parse({ version: 1, layers: ['hide', 'message'].map(unavailable => ({
+				id: randomUUID(), kind: 'weather', anchor: 'center', horizontalMargin: 0, verticalMargin: 0, opacity: 100,
+				withinSource: false, timing: { mode: 'always' }, width: 40, height: 40,
+				weather: { source, location: { latitude: 37, longitude: -122 }, units: 'imperial',
+					presentation: { mode: 'current' }, fields: ['temperature'], unavailable },
+			})) }),
+		}]]) };
+		vi.spyOn(workers, 'playoutRead').mockImplementation(async request => request.kind === 'playout-preparation'
+			? { channel, guide, programs: [], graphics }
+			: documentsFixture(new Map([[filename, JSON.stringify(toEtvPlayout([{ type: 'local', id: segment.id, path: '/feature.mp4',
+				start: segment.start, finish: segment.finish, inPointMs: null, outPointMs: null }]))]])));
+		const events = { publish: vi.fn() };
+		const synchronizer = new PlayoutSynchronizer(
+			repository,
+			root,
+			'UTC',
+			60,
+			async () => {},
+			{ resolve: async () => ({}), reconcileChannels: async () => {} } as unknown as FallbackFillerStore,
+			events,
+			loggerFixture(),
+			workers,
+		);
+		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
+		let available = false;
+		const provider = new WeatherKit();
+		const fetch = vi.spyOn(provider, 'fetch').mockResolvedValue({ zone: 'UTC', fetchedAt: start });
+		const coordinator = new WeatherDemandCoordinator({
+			active: id => id === source && available ? { refreshMinutes: 10, fetch: (location, signal) => provider.fetch({
+				teamId: 'ABCDE12345', keyId: 'FGHIJ67890', serviceId: 'test.weather', privateKey: 'fixture',
+			}, location, signal) } : undefined,
+			available: id => id === source && available,
+		});
+		try {
+			canvas = await openGraphicsWeather(coordinator);
+			synchronizer.graphicsWeather = canvas;
+			synchronizer.weatherDemand = coordinator;
+			synchronizer.start();
+			const output = path.join(synchronizer.channelFolder(channel.id), filename);
+			const published = async () => JSON.parse(await readFile(output, 'utf8')).items[0].graphics;
+			await vi.waitFor(() => expect(events.publish).toHaveBeenCalledWith({ type: 'playback.changed',
+				data: { channelId: channel.id, reason: 'playout-synced' } }));
+			expect(await published()).toHaveLength(1);
+			expect(synchronizer.graphicsIssues.get(channel.id)).toContain('weather source is missing or needs credentials');
+
+			available = true;
+			coordinator.invalidate(source);
+			await synchronizer.reconcileWeatherAvailability(source);
+			expect(await published()).toHaveLength(2);
+			expect(synchronizer.graphicsIssues.has(channel.id)).toBe(false);
+
+			available = false;
+			coordinator.invalidate(source);
+			await synchronizer.reconcileWeatherAvailability(source);
+			expect(await published()).toHaveLength(1);
+			expect(synchronizer.graphicsIssues.get(channel.id)).toContain('Settings → Data Sources');
+			expect(fetch).not.toHaveBeenCalled();
+
+			available = true;
+			channel.enabled = false;
+			segment.start = new Date(Date.now() + WEATHER_LEAD_MS).toISOString();
+			segment.finish = new Date(Date.parse(segment.start) + 6_000).toISOString();
+			coordinator.invalidate(source);
+			await synchronizer.syncChannel(channel.id, true);
+			expect(await published()).toHaveLength(2);
+			expect(fetch).not.toHaveBeenCalled();
+		}
+		finally {
+			await synchronizer.close();
+			coordinator.close();
+			await canvas?.close();
+			await workers.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it.each(['before the affected airing', 'after the boundary during preparation', 'after the worker has reached the boundary'] as const)('checks the old source before publishing a cutover %s', async (timing) => {
 		const root = await mkdtemp(path.join(tmpdir(), 'moirai-playout-cutover-'));
 		const boundary = '2026-10-02T01:00:00Z';
@@ -53,7 +259,7 @@ describe('playout synchronizer', () => {
 			if (replacement && timing === 'after the boundary during preparation') {
 				vi.setSystemTime(new Date(boundary));
 			}
-			return new Map([[filename, JSON.stringify({ items: segments })]]);
+			return documentsFixture(new Map([[filename, JSON.stringify({ items: segments })]]));
 		});
 		const synchronizer = new PlayoutSynchronizer(
 			repository,
@@ -154,7 +360,7 @@ describe('playout synchronizer', () => {
 			if (documentReads <= 3) {
 				workers.invalidateReads(event);
 			}
-			return { files: args[4], used: new Map(), rtspSizes: new Map() };
+			return { files: args[4], used: new Map(), rtspSizes: new Map(), rtspGraphics: new Map(), weatherDemands: [] };
 		}) : undefined;
 		const read = vi.spyOn(workers, 'playoutRead').mockImplementation(async request => {
 			if (request.kind === 'playout-preparation') {
@@ -170,7 +376,7 @@ describe('playout synchronizer', () => {
 				// Read caches still refresh globally, just as the app's event subscription requires.
 				workers.invalidateReads(event);
 			}
-			return new Map([[filename, JSON.stringify({ pass: documentReads, items: [] })]]);
+			return documentsFixture(new Map([[filename, JSON.stringify({ pass: documentReads, items: [] })]]));
 		});
 		const synchronizer = new PlayoutSynchronizer(
 			repository,
@@ -220,7 +426,7 @@ describe('playout synchronizer', () => {
 			playoutRead: vi.fn().mockImplementationOnce(async () => {
 				await gate;
 				return preparation;
-			}).mockResolvedValueOnce(new Map()).mockResolvedValueOnce(preparation).mockResolvedValueOnce(new Map()),
+			}).mockResolvedValueOnce(documentsFixture()).mockResolvedValueOnce(preparation).mockResolvedValueOnce(documentsFixture()),
 		};
 		const synchronizer = new PlayoutSynchronizer(
 			{ graphics: { assignments: () => new Map() }, getChannel: vi.fn(async () => saved) } as unknown as Repository,
@@ -421,9 +627,9 @@ describe('playout synchronizer', () => {
 		} as ScheduleGuide);
 		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 		vi.spyOn(
-			synchronizer as unknown as { channelFiles(): { files: Map<string, string>; usedGraphics: Map<string, number> } },
+			synchronizer as unknown as PublicationFixture,
 			'channelFiles',
-		).mockReturnValue({ files: new Map(), usedGraphics: new Map() });
+		).mockReturnValue(publicationFixture());
 		try {
 			await synchronizer.syncChannel(channelId);
 			expect(ensureMaterialized).not.toHaveBeenCalled();
@@ -471,9 +677,9 @@ describe('playout synchronizer', () => {
 			} as ScheduleGuide);
 		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 		vi.spyOn(
-			synchronizer as unknown as { channelFiles(): { files: Map<string, string>; usedGraphics: Map<string, number> } },
+			synchronizer as unknown as PublicationFixture,
 			'channelFiles',
-		).mockReturnValue({ files: new Map(), usedGraphics: new Map() });
+		).mockReturnValue(publicationFixture());
 		try {
 			await synchronizer.syncChannel(channelId);
 			expect(ensureMaterialized).toHaveBeenCalledOnce();
@@ -518,7 +724,8 @@ it.each(['ass', 'idx'])('retains referenced %s assets through a symlinked playba
 	vi.spyOn(synchronizer.subtitles, 'prepare')
 		.mockResolvedValue(selections)
 		.mockResolvedValueOnce(Object.assign(new Map(selections), { subtitleMode: 'burn' as const }));
-	vi.spyOn(synchronizer as unknown as { channelFiles(): { files: Map<string, string>; usedGraphics: Map<string, number> } }, 'channelFiles').mockReturnValue({ files: new Map([['2026-09-09.json', JSON.stringify({ path: retained })]]), usedGraphics: new Map() });
+	vi.spyOn(synchronizer as unknown as PublicationFixture, 'channelFiles')
+		.mockReturnValue(publicationFixture(new Map([['2026-09-09.json', JSON.stringify({ path: retained })]])));
 	try {
 		await synchronizer.syncChannel(channelId);
 		await expect(readFile(retained, 'utf8')).resolves.toBe('retained');
@@ -616,7 +823,7 @@ it('reclaims completed graphics during playback while retaining a replaced item 
 		loggerFixture(),
 	);
 	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({ channels: [{ preview: { segments: [{ id: randomUUID(), role: 'primary' }] } }] } as ScheduleGuide);
-	const streams = vi.spyOn(mediaStreams, 'prepareMediaStreams').mockResolvedValue({ audio: new Map(), video: new Map() });
+	const streams = vi.spyOn(mediaStreams, 'prepareMediaStreams').mockResolvedValue({ audio: new Map(), video: new Map(), remoteVideoGeometry: new Map() });
 	vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 	const graphics = path.join(synchronizer.channelFolder(channel.id), 'graphics');
 	const expired = path.join(graphics, 'a'.repeat(64) + '.png');
@@ -624,14 +831,14 @@ it('reclaims completed graphics during playback while retaining a replaced item 
 	const unleased = path.join(graphics, 'c'.repeat(64) + '.png');
 	const warmed = path.join(graphics, 'd'.repeat(64) + '.png');
 	const files = new Map<string, string>();
-	const publish = vi.spyOn(synchronizer as unknown as { channelFiles(): { files: Map<string, string>; usedGraphics: Map<string, number> } }, 'channelFiles');
+	const publish = vi.spyOn(synchronizer as unknown as PublicationFixture, 'channelFiles');
 	let cursor: number | undefined;
 	synchronizer.consumerActive = () => true;
 	synchronizer.consumerProgress = () => cursor;
 	try {
 		await mkdir(graphics, { recursive: true });
 		await Promise.all([writeFile(expired, 'expired'), writeFile(retained, 'retained')]);
-		publish.mockReturnValueOnce({ files, usedGraphics: new Map([[expired, 1000], [retained, 3000]]) });
+		publish.mockReturnValueOnce(publicationFixture(files, new Map([[expired, 1000], [retained, 3000]])));
 		await synchronizer.syncChannel(channel.id);
 
 		channel.graphicsPresetId = randomUUID();
@@ -640,7 +847,7 @@ it('reclaims completed graphics during playback while retaining a replaced item 
 			graphicsRetries: Map<string, { pending: Map<string, Promise<void>>; warmed: Set<string> }>;
 		}).graphicsRetries;
 		retries.set(channel.id, { pending: new Map(), warmed: new Set([path.basename(warmed)]) });
-		publish.mockReturnValue({ files, usedGraphics: new Map() });
+		publish.mockReturnValue(publicationFixture(files));
 		await synchronizer.syncChannel(channel.id);
 		await expect(access(unleased)).rejects.toMatchObject({ code: 'ENOENT' });
 		await expect(access(warmed)).resolves.toBeUndefined();
@@ -676,7 +883,7 @@ it('republishes playout for a changed private origin and protects unchanged exis
 		databaseBacked: true, playoutRevision: () => 'stable',
 		playoutRead: async (request: { kind: string; remoteMedia?: { origin: string } }) => request.kind === 'playout-preparation'
 			? { channel, guide, programs: [] }
-			: new Map([[filename, JSON.stringify({ origin: request.remoteMedia?.origin })]]),
+			: documentsFixture(new Map([[filename, JSON.stringify({ origin: request.remoteMedia?.origin })]])),
 	} as unknown as SchedulingWorkerPool;
 	let synchronizer: PlayoutSynchronizer | undefined;
 	try {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { ExternalMediaRecovery, externalFailedItem } from './external-media-recovery.js';
+import { ExternalMediaRecovery, externalFailedItem, type ExternalItemFailure } from './external-media-recovery.js';
 import type { ExternalMediaService } from '../media/external-media-service.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { lstat, mkdir, open, rm, stat, utimes, writeFile } from 'node:fs/promises';
@@ -129,7 +129,12 @@ export class PlaybackEngine {
 	private viewingPreferences: ViewingPreferenceObserver | null = null;
 	private readonly mediaServerReporting: MediaServerPlaybackReporter;
 	private readonly externalRecovery: ExternalMediaRecovery | null;
-	private readonly rtspHints: ExternalMediaService['rtspHints'] | undefined;
+	private readonly idleExternalProbes: ExternalMediaService['idleProbes'] | undefined;
+
+	/** Yield optional weather raster work while a tune is preparing playable output. */
+	canPrepareWeatherPosters(): boolean {
+		return this.running && this.starts.size === 0;
+	}
 
 	constructor(
 		private readonly repository: Repository,
@@ -147,9 +152,10 @@ export class PlaybackEngine {
 		externalMedia?: ExternalMediaService,
 	) {
 		this.externalRecovery = externalMedia ? new ExternalMediaRecovery(repository, externalMedia) : null;
-		this.rtspHints = externalMedia?.rtspHints;
-		if (this.rtspHints) {
-			this.rtspHints.canCollect = () => this.running && this.starts.size === 0 && this.sessions.size === 0;
+		this.idleExternalProbes = externalMedia?.idleProbes;
+		if (this.idleExternalProbes) {
+			this.idleExternalProbes.canCollect = duringPlayback => this.running && this.starts.size === 0
+				&& (duringPlayback || this.sessions.size === 0);
 		}
 		this.mediaServerReporting = new MediaServerPlaybackReporter(repository, () => [...this.sessions.values()]
 			.filter(session => (session.state === 'ready' || session.state === 'stale') && session.clients.active().length > 0)
@@ -176,6 +182,7 @@ export class PlaybackEngine {
 	/** Probe the configured binary without preventing the management UI from starting. */
 	async start(): Promise<void> {
 		this.running = true;
+		this.idleExternalProbes?.kick();
 		const settings = await this.repository.getPlaybackSettings();
 		this.viewingPreferences = new ViewingPreferenceObserver(
 			this.repository,
@@ -198,7 +205,7 @@ export class PlaybackEngine {
 	async close(): Promise<void> {
 		this.running = false;
 		this.externalRecovery?.close();
-		await this.rtspHints?.close();
+		await this.idleExternalProbes?.close();
 		await Promise.allSettled([...this.sessions.keys()].map((channelId) => this.stop(channelId)));
 		await Promise.allSettled(this.starts.values());
 		await Promise.allSettled([...this.sessions.keys()].map((channelId) => this.stop(channelId)));
@@ -362,7 +369,7 @@ export class PlaybackEngine {
 			return;
 		}
 
-		this.rtspHints?.yieldToTune();
+		this.idleExternalProbes?.yieldToTune();
 		const operation = this.startSession(channel, client, recentClients);
 		this.starts.set(channel.id, operation);
 		try {
@@ -389,7 +396,7 @@ export class PlaybackEngine {
 		finally {
 			if (this.starts.get(channel.id) === operation) {
 				this.starts.delete(channel.id);
-				this.rtspHints?.kick();
+				this.idleExternalProbes?.kick();
 			}
 		}
 	}
@@ -641,13 +648,16 @@ export class PlaybackEngine {
 	}
 
 	/** Restart one channel immediately, preserving request timestamps during automatic recovery. */
-	async restart(channelId: string, recentClients?: PlaybackClientTracker, recovery?: AbortSignal): Promise<void> {
+	async restart(channelId: string, recentClients?: PlaybackClientTracker, recovery?: AbortSignal, stillNeeded?: () => boolean): Promise<void> {
 		const channel = await this.repository.getChannel(channelId);
 		if (!channel) {
 			throw new Error('Channel not found');
 		}
 
 		recovery?.throwIfAborted();
+		if (stillNeeded && !stillNeeded()) {
+			return;
+		}
 		await this.stop(channelId, recovery ? 'recovery-restart' : 'stop');
 		recovery?.throwIfAborted();
 		this.failures.delete(channelId);
@@ -956,7 +966,7 @@ export class PlaybackEngine {
 			}
 
 			this.sessions.delete(session.channel.id);
-			this.rtspHints?.kick();
+			this.idleExternalProbes?.kick();
 			this.mediaServerReporting.wake();
 			this.logger.error({ error, channelId: session.channel.id }, 'Playback worker failed to start');
 			const failure = new PlaybackUnavailableError('Playback worker could not be started');
@@ -978,7 +988,7 @@ export class PlaybackEngine {
 			}
 
 			this.sessions.delete(session.channel.id);
-			this.rtspHints?.kick();
+			this.idleExternalProbes?.kick();
 			this.mediaServerReporting.wake();
 			// Next reports idle expiry as a successful exit. Cancel retries before they can revive it.
 			const expiredIdle = code === 0 && (session.state === 'ready' || session.state === 'stale');
@@ -1038,16 +1048,19 @@ export class PlaybackEngine {
 	}
 
 	/** Retry only while the current worker or its recently disconnected viewers still need the feed. */
-	private watchExternalRecovery(session: ActiveSession, segmentId?: string): void {
+	private watchExternalRecovery(session: ActiveSession, failure?: ExternalItemFailure): void {
 		const id = session.channel.id;
-		if (!this.externalRecovery || (!segmentId && !this.playout.hasExternalMedia(id))
-			|| (segmentId && (this.sessions.get(id) !== session || session.state === 'stopping'))) {
+		if (!this.externalRecovery || (!failure && !this.playout.hasExternalMedia(id))
+			|| (failure && (this.sessions.get(id) !== session || session.state === 'stopping'))) {
 			return;
 		}
-		this.externalRecovery.watch(id, segmentId, session.clients, () => {
+		/** Check both wall time and completed output before tearing down a worker after a probe. */
+		const currentChunk = (): boolean => !failure?.chunk
+			|| Math.max(Date.now(), session.completedPlayout ?? -Infinity) < failure.chunk.finish;
+		this.externalRecovery.watch(id, failure, session.clients, () => {
 			const current = this.sessions.get(id);
-			return this.running && (!current || current === session && session.state !== 'stopping');
-		}, signal => this.restart(id, session.clients, signal));
+			return this.running && (!current || current === session && session.state !== 'stopping') && currentChunk();
+		}, signal => this.restart(id, session.clients, signal, currentChunk));
 	}
 
 	/** Derive actual item encoder acceleration from complete worker diagnostic lines. */

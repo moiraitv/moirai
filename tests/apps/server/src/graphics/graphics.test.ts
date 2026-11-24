@@ -6,6 +6,7 @@ import { resolveGraphicsPreviewPosition } from '@server/graphics/preview-context
 import { buildXmltv } from '@server/guide/epg.js';
 import { getGraphicsSampleClip } from '@server/graphics/sample-clip.js';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -13,8 +14,8 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import Database from 'better-sqlite3';
-import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, resolveGraphicsGeometry, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, XMLTV_EPG_DAYS, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
-import { ETV_PLAYOUT_VERSION } from '@moirai/ersatztv-contract';
+import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsSampleStart, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, remotePlaybackReference, resolveGraphicsGeometry, sampleWeatherView, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, weatherGraphicLayout, XMLTV_EPG_DAYS, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
+import { ETV_PLAYOUT_VERSION, toEtvPlayout } from '@moirai/ersatztv-contract';
 import { Temporal } from '@js-temporal/polyfill';
 import { applyNextMigration, readMigrationJournal } from '@server/db/migrations.js';
 import { createDatabase } from '@server/db/index.js';
@@ -28,12 +29,16 @@ import { parseGraphics } from '@server/graphics/document.js';
 import { resolveGraphicsPresets, selectGraphicsSegments } from '@server/graphics/segments.js';
 import { graphicsPresetIds } from '@server/graphics/segments.js';
 import { decorateGraphics } from '@server/graphics/playout.js';
+import { openGraphicsWeather, type GraphicsWeather } from '@server/graphics/weather.js';
 import { graphicsPreviewExecutable, graphicsPreviewOpacity, renderGraphicsPreview, renderGraphicsSampleClip } from '@server/graphics/preview.js';
+import * as weatherArtwork from '@server/graphics/weather-art.js';
 import { createBoundedLiquid } from '@server/liquid-template.js';
-import { MIN_PLAYOUT_DAYS } from '@server/playback/playout-output.js';
+import { prepareMediaStreams } from '@server/playback/audio-selection.js';
+import { MIN_PLAYOUT_DAYS, playoutItems } from '@server/playback/playout-output.js';
+import { externalFileRevision, verifyExternalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
 import { transformedGraphics } from '@server/graphics/transforms.js';
 import * as graphicsRendering from '@server/graphics/render.js';
-import { graphicsContexts, graphicsTiming, prepareGraphicsLayer, sampleGraphicsContext } from '@server/graphics/render.js';
+import { graphicsContexts, graphicsTiming, MAX_GRAPHICS_APPEARANCES, prepareGraphicsLayer, sampleGraphicsContext } from '@server/graphics/render.js';
 
 /** Keep geometry fixtures independent of protected preset designs. */
 const shapedFixture = parseGraphics(JSON.stringify({ version: 1, layers: [{
@@ -693,7 +698,9 @@ describe('channel graphics', () => {
 		expect(graphicsTiming({ mode: 'once', phase: 3000, fade: 1000, hold: 6000 }, 60_000)).toMatchObject({
 			clock: 'content', phase_offset_ms: 3000, disable_after_ms: 3001,
 		});
-		expect(() => graphicsTiming({ mode: 'periodic', clock: 'wall', phase: 0, fade: 1, hold: 98, frequency: 100 }, 100_000)).toThrow(/appearances/);
+		const periodic = { mode: 'periodic', clock: 'wall', phase: 0, fade: 1, hold: 98, frequency: 100 } as const;
+		expect(graphicsTiming(periodic, periodic.frequency * MAX_GRAPHICS_APPEARANCES)).toBeDefined();
+		expect(() => graphicsTiming(periodic, periodic.frequency * (MAX_GRAPHICS_APPEARANCES + 1))).toThrow(/appearances/);
 	});
 
 	it('keeps the main source playable and restores an overlay on a later preparation', async () => {
@@ -871,6 +878,262 @@ describe('channel graphics', () => {
 });
 
 const engine = process.env.MOIRAI_TEST_GRAPHICS_ENGINE;
+
+it.each([6, 7])('centers the weather preset %i and aligns its eyebrow with the bezel', index => {
+	const { layers } = parseGraphics(graphicsExamples[index]!.yaml);
+	const bezel = layers.find(layer => layer.name === 'Weather Bezel');
+	const eyebrow = layers.find(layer => layer.name === 'Location Badge');
+	const weather = layers.find(layer => layer.kind === 'weather');
+	if (bezel?.kind !== 'shape' || eyebrow?.kind !== 'shape' || !weather) {
+		throw new Error('Expected separate bezel, eyebrow, and weather layers');
+	}
+
+	for (const frame of [{ width: 1920, height: 1080 }, { width: 640, height: 480 }]) {
+		const geometry = resolveGraphicsGeometry([bezel, eyebrow, weather], new Map([[bezel.id, bezel.shape], [eyebrow.id, eyebrow.shape]]), frame);
+		const inner = geometry.get(weather.id)!.bounds;
+		const outer = geometry.get(bezel.id)!.bounds;
+		const badge = geometry.get(eyebrow.id)!.bounds;
+		const left = inner.x - outer.x;
+		const right = outer.x + outer.width - (inner.x + inner.width);
+		const top = inner.y - outer.y;
+		const bottom = outer.y + outer.height - (inner.y + inner.height);
+		expect(Math.min(left, right, top, bottom)).toBeGreaterThan(0);
+		expect(Math.abs(left - right)).toBeLessThanOrEqual(2);
+		expect(Math.abs(top - bottom)).toBeLessThanOrEqual(2);
+		expect(Math.abs(badge.x + badge.width - (outer.x + outer.width))).toBeLessThanOrEqual(1);
+
+		if (weather.weather.presentation.mode === 'forecast' && frame.width === 1920) {
+			const sample = sampleWeatherView(weather.weather, graphicsSampleStart);
+			const fitted = weatherGraphicLayout(sample, weather.weather, inner.width, inner.height);
+			const horizontal = (outer.width - fitted.width * fitted.scale) / 2;
+			const vertical = (outer.height - fitted.height * fitted.scale) / 2;
+			expect(Math.abs(horizontal - vertical)).toBeLessThanOrEqual(10);
+		}
+	}
+});
+
+it('centers capped weather rasters inside their authored boxes on 8K output', async () => {
+	const frame = { width: 7680, height: 4320 };
+	const { video } = channelCreateSchema.parse({ number: '8', name: '8K', video: frame });
+	const forecast = parseGraphics(graphicsExamples[7]!.yaml).layers.find(layer => layer.kind === 'weather')!;
+	const canvas = await openGraphicsWeather();
+	try {
+		const start = Date.now();
+		const tall = { ...forecast, anchor: 'center' as const, height: 100, verticalMargin: 0 };
+		for (const layer of [forecast, tall]) {
+			const { bounds } = resolveGraphicsGeometry([layer], new Map(), frame).get(layer.id)!;
+			const overlay = await canvas.layer(layer, start, start + 5_000, video, undefined, 'ffprobe');
+			const origin = overlay!.layout.origin;
+			const raster = overlay!.source.probe_hint.video[0]!;
+			expect(raster.width).toBeLessThan(bounds.width);
+			if (layer === tall) {
+				expect(raster.height).toBeLessThan(bounds.height);
+			}
+			expect(Math.abs(origin.x + raster.width / 2 - (bounds.x + bounds.width / 2))).toBeLessThanOrEqual(1);
+			expect(Math.abs(origin.y + raster.height / 2 - (bounds.y + bounds.height / 2))).toBeLessThanOrEqual(1);
+		}
+	}
+	finally {
+		await canvas.close();
+	}
+});
+
+it.each([6, 7])('publishes the weather preset %i decorations when its source needs credentials', async index => {
+	const state = await fixture();
+	const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+	try {
+		const preset = graphicsExamples[index]!;
+		const span = segment(Date.now() + 60_000, Date.now() + 65_000);
+		const channel = await state.repository.createChannel(channelCreateSchema.parse({
+			number: '7', name: 'Weather station', video: { width: 640, height: 360 }, graphicsPresetId: preset.id,
+		}));
+		const prepared = (await preparePlayoutGraphicsLabels(state.repository, channel, [span], 'UTC', 'http://localhost', 1000))!;
+		expect(prepared.contexts).toBeUndefined();
+		const input = new Map([['day.json', JSON.stringify({ version: ETV_PLAYOUT_VERSION, items: [{
+			id: span.id, start: span.start, finish: span.finish, source: { source_type: 'local', path: span.playbackPath },
+		}] })]]);
+		const snapshots = await GraphicsSnapshots.open(path.join(state.root, 'snapshots'));
+		const result = await decorateGraphics(state.root, prepared.presets, channel, prepared.segments, input, () => false, snapshots, undefined, 'UTC', undefined, new Map(), { layer: vi.fn() }, () => false);
+		const graphics = JSON.parse(result.files.get('day.json')!).items[0].graphics;
+		const layers = parseGraphics(preset.yaml).layers;
+		expect(result.issue).toContain('weather source is missing or needs credentials');
+		expect(result.weatherDemands).toHaveLength(1);
+		expect(graphics).toHaveLength(layers.filter(layer => layer.kind !== 'weather').length);
+		expect(graphics.every((layer: { kind: string }) => layer.kind === 'media')).toBe(true);
+	}
+	finally {
+		clock.mockRestore();
+		await state.close();
+	}
+});
+
+it.each(['hls-live', 'rtsp-live'] as const)('publishes native weather placement for %s with cached dimensions', async sourceType => {
+	const state = await fixture();
+	let canvas: GraphicsWeather | undefined;
+	try {
+		canvas = await openGraphicsWeather();
+		const programId = randomUUID();
+		const presetId = randomUUID();
+		const channel = await state.repository.createChannel(channelCreateSchema.parse({
+			number: '7', name: 'Native weather', video: { width: null, height: null }, graphicsPresetId: null,
+		}));
+		channel.graphicsPresetId = presetId;
+		const start = Date.now() + 60_000;
+		const spans = [0, 5_000].map(offset => segment(start + offset, start + offset + 5_000, { programId, externalSourceType: sourceType }));
+		const document = parseGraphics(JSON.stringify({ version: 1, layers: [{
+			id: randomUUID(), kind: 'weather', anchor: 'center', horizontalMargin: 0, verticalMargin: 0, opacity: 100,
+			withinSource: false, timing: { mode: 'always' }, width: 40, height: 50,
+			weather: { source: 'mock', location: { latitude: 37, longitude: -122 }, units: 'imperial',
+				presentation: { mode: 'current' }, fields: ['temperature'], unavailable: 'hide' },
+		}] }));
+		const presets = new Map([[presetId, { document, assets: new Map() }]]);
+		const filename = 'day.json';
+		const files = new Map([[filename, JSON.stringify(toEtvPlayout(spans.map(span => ({
+			type: sourceType === 'rtsp-live' ? 'external-rtsp' as const : 'http' as const, live: true,
+			id: `external:${span.id}:${span.start.slice(0, 10)}`, start: span.start, finish: span.finish,
+			uri: 'http://127.0.0.1:9/feed', inPointMs: null, outPointMs: null,
+		}))))]]);
+		const snapshots = await GraphicsSnapshots.open(path.join(state.root, 'snapshots'));
+		const dimensions = vi.fn<() => { width: number; height: number; aspect: number } | undefined>();
+		const segments = selectGraphicsSegments(spans);
+		const publish = () => decorateGraphics(
+			state.root,
+			presets,
+			channel,
+			segments,
+			files,
+			() => true,
+			snapshots,
+			'/ffprobe-must-not-run',
+			'UTC',
+			undefined,
+			undefined,
+			canvas,
+			undefined,
+			dimensions,
+		);
+		const pending = await publish();
+		expect(pending.issue).toContain('waiting for the external feed');
+		expect(pending.weatherDemands).toHaveLength(2);
+		expect(dimensions).toHaveBeenCalledExactlyOnceWith(programId, sourceType);
+
+		dimensions.mockClear().mockReturnValue({ width: 640, height: 360, aspect: 16 / 9 });
+		const ready = await publish();
+		expect(ready.issue).toBeUndefined();
+		expect(dimensions).toHaveBeenCalledExactlyOnceWith(programId, sourceType);
+		const { items } = JSON.parse(ready.files.get(filename)!);
+		for (const item of items) {
+			expect(item.graphics).toMatchObject([{ kind: 'canvas', layout: { mode: 'region', origin: { x: 192, y: 90 } },
+				source: { probe_hint: { video: [{ width: 256, height: 180 }] } } }]);
+		}
+	}
+	finally {
+		await canvas?.close();
+		await state.close();
+	}
+});
+
+it.each([
+	{ video: { width: null, height: null }, expected: [[0, 320, 240], [0, 640, 360]] },
+	{ video: { width: 640, height: 360 }, expected: [[80, 320, 180], [0, 320, 180]] },
+])('uses the selected remote video dimensions per part for $video.width by $video.height output', async ({ video, expected }) => {
+	const state = await fixture();
+	let canvas: GraphicsWeather | undefined;
+	try {
+		canvas = await openGraphicsWeather();
+		const presetId = randomUUID();
+		const channel = await state.repository.createChannel(channelCreateSchema.parse({
+			number: '7', name: 'Remote library weather', video: { ...video, scalingMode: 'scale_and_pad' }, graphicsPresetId: null,
+		}));
+		channel.graphicsPresetId = presetId;
+		const serverId = randomUUID();
+		const parts = ['first', 'second'].map(part => remotePlaybackReference(serverId, part));
+		const start = Date.now() + 60_000;
+		const span = segment(start, start + 10_000, { channelId: channel.id, mediaItemId: randomUUID(), playbackPath: parts[0]!,
+			playbackParts: parts.map(playbackPath => ({ playbackPath, durationSeconds: 5 })) });
+		const metadata = vi.spyOn(state.repository, 'audioMetadata').mockResolvedValue(new Map([
+			[parts[0]!, { streams: [
+				{ type: 'video', index: 0, isAttachedPicture: true, width: 100, height: 100 },
+				{ type: 'video', index: 3, width: 640, height: 480 },
+				{ type: 'video', index: 4, width: 1920, height: 1080 },
+			] }],
+			[parts[1]!, { streams: [{ type: 'video', index: 2, width: 1280, height: 720 }] }],
+		]));
+		const guide = { channels: [{ preview: { segments: [span] } }] } as Parameters<typeof prepareMediaStreams>[2];
+		const streams = await prepareMediaStreams(state.repository, channel, guide, []);
+		expect(metadata).toHaveBeenCalledExactlyOnceWith([span.mediaItemId]);
+
+		const document = parseGraphics(JSON.stringify({ version: 1, layers: [{
+			id: randomUUID(), kind: 'weather', anchor: 'top_left', horizontalMargin: 0, verticalMargin: 0, opacity: 100,
+			withinSource: true, timing: { mode: 'always' }, width: 50, height: 50,
+			weather: { source: 'mock', location: { latitude: 37, longitude: -122 }, units: 'imperial',
+				presentation: { mode: 'current' }, fields: ['temperature'], unavailable: 'hide' },
+		}] }));
+		const filename = 'day.json';
+		const remote = { origin: 'http://127.0.0.1:9', secret: 'fixture' };
+		const items = playoutItems(
+			span,
+			Temporal.Instant.from(span.start),
+			Temporal.Instant.from(span.finish),
+			span.start.slice(0, 10),
+			undefined,
+			streams.audio,
+			streams.video,
+			remote,
+		);
+		const files = new Map([[filename, JSON.stringify(toEtvPlayout(items))]]);
+		const result = await decorateGraphics(
+			state.root,
+			new Map([[presetId, { document, assets: new Map() }]]),
+			channel,
+			selectGraphicsSegments([span]),
+			files,
+			() => false,
+			await GraphicsSnapshots.open(path.join(state.root, 'snapshots')),
+			'/ffprobe-must-not-run',
+			'UTC',
+			undefined,
+			undefined,
+			canvas,
+			undefined,
+			undefined,
+			remote,
+			streams.remoteVideoGeometry,
+		);
+		expect(result.issue).toBeUndefined();
+		expect(JSON.parse(result.files.get(filename)!).items).toMatchObject(expected.map(([x, width, height], index) => ({
+			tracks: { video: { stream_index: [3, 2][index] } },
+			graphics: [{ kind: 'canvas', layout: { origin: { x, y: 0 } },
+				source: { probe_hint: { video: [{ width, height }] } } }],
+		})));
+	}
+	finally {
+		await canvas?.close();
+		await state.close();
+	}
+});
+
+it.each(['still', 'gallery'] as const)('labels fixture data for configured sources and reports temporary %s raster failures', async mode => {
+	const state = await fixture();
+	const raster = vi.spyOn(weatherArtwork, 'rasterWeather').mockRejectedValueOnce(new Error('timeout: 10% complete\nVipsImage: killed for image "temp"'));
+	try {
+		const config = loadConfig({ dataDir: state.root });
+		const example = graphicsExamples[6]!;
+		const document = parseGraphics(example.yaml);
+		const layer = document.layers.find(item => item.kind === 'weather')!;
+		layer.weather.source = randomUUID();
+		const preset = { ...example, yaml: JSON.stringify(document) };
+		const preview = mode === 'gallery' ? getGraphicsSampleClip(config, state.repository, preset)
+			: renderGraphicsPreview(config, state.repository, parseGraphics(preset.yaml), null, 5000);
+		await expect(preview).rejects.toMatchObject({ stage: 'layers', reason: 'timeout', statusCode: 503 });
+		expect(raster.mock.calls[0]?.[1].sample).toBe(true);
+	}
+	finally {
+		raster.mockRestore();
+		await state.close();
+	}
+});
+
 it('uses a fixed upcoming strip with two, one, or zero scheduled entries', async () => {
 	const ticker = parseGraphics(graphicsExamples[5]!.yaml).layers.find(layer => layer.kind === 'text' && layer.text.includes('upcoming'));
 	if (ticker?.kind !== 'text') {
@@ -919,6 +1182,93 @@ it('keeps a corner-anchored shape and an edge-attached text layer centered as ea
 		expect(rotated.y + rotated.height / 2).toBeCloseTo(before.y + before.height / 2);
 	}
 });
+
+it.skipIf(!engine || !existsSync(engine))('renders a large eight-day weather graphic through native playout', async () => {
+	const state = await fixture();
+	try {
+		const config = loadConfig({ dataDir: state.root, playbackEnginePath: engine! });
+		const weather = {
+			id: randomUUID(), kind: 'weather', width: 80, height: 45, anchor: 'center', opacity: 100,
+			horizontalMargin: 0, verticalMargin: 0, withinSource: false, timing: { mode: 'always' },
+			weather: { source: 'mock', location: { latitude: 37.323, longitude: -122.032 }, locationName: 'Mountain Resort',
+				presentation: { mode: 'forecast', start: 0, end: 7 }, units: 'imperial',
+				fields: ['conditions', 'temperature', 'wind', 'sunrise', 'sunset'], unavailable: 'hide' },
+		} as const;
+		const png = await renderGraphicsSampleClip(config, state.repository, { version: 1, layers: [{ ...weather, weather: { ...weather.weather, fields: [...weather.weather.fields] } }] });
+		expect(png.subarray(4, 8).toString('ascii')).toBe('ftyp');
+	}
+	finally {
+		await state.close();
+	}
+}, 20_000);
+
+it.skipIf(!engine || !existsSync(engine)).each([6, 7])('renders the bundled weather preset %i as a gallery clip', async index => {
+	const state = await fixture();
+	const render = weatherArtwork.rasterWeather;
+	const raster = index === 6 ? vi.spyOn(weatherArtwork, 'rasterWeather').mockImplementationOnce(render).mockImplementationOnce(async (...args) => {
+		await new Promise(resolve => setTimeout(resolve, weatherArtwork.weatherLoopFrameMs + 25));
+		return render(...args);
+	}) : undefined;
+	try {
+		const config = loadConfig({ dataDir: state.root, playbackEnginePath: engine! });
+		const preset = graphicsExamples[index]!;
+		const clip = await getGraphicsSampleClip(config, state.repository, preset);
+		const file = path.join(state.root, 'weather-example.mp4');
+		await writeFile(file, clip);
+		const { stdout } = await runGraphicsProcess('ffprobe', [
+			'-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file,
+		]);
+		expect(Number(stdout)).toBeCloseTo(6, 0);
+		const { stdout: pixels } = await runGraphicsProcess('ffmpeg', [
+			'-v', 'error', '-ss', '2', '-i', file, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+		], { encoding: 'buffer' });
+		let accentPixels = 0;
+		for (let pixel = 0; pixel < pixels.length; pixel += 3) {
+			const red = pixels[pixel]!;
+			if (pixels[pixel + 1]! > red + 65 && pixels[pixel + 2]! > red + 45) {
+				accentPixels++;
+			}
+		}
+		expect(accentPixels).toBeGreaterThan(60);
+		if (index === 6) {
+			await expectSustainedWeatherMotion(file);
+		}
+	}
+	finally {
+		raster?.mockRestore();
+		await state.close();
+	}
+}, 35_000);
+
+/** Compare the Current Conditions raincloud region throughout the gallery clip. */
+async function expectSustainedWeatherMotion(file: string): Promise<void> {
+	const { stdout: pixels } = await runGraphicsProcess('ffmpeg', [
+		'-v', 'error', '-i', file, '-vf', "crop=110:86:77:126,select='not(mod(n,4))'",
+		'-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+	], { encoding: 'buffer' });
+	const frameBytes = 110 * 86 * 3;
+	const frameCount = pixels.length / frameBytes;
+	expect(frameCount).toBeGreaterThan(20);
+	const changes: number[] = [];
+	for (let offset = 0; offset < pixels.length; offset += frameBytes) {
+		let bright = 0;
+		let changed = 0;
+		for (let pixel = offset; pixel < offset + frameBytes; pixel += 3) {
+			const red = pixels[pixel]!;
+			const green = pixels[pixel + 1]!;
+			const blue = pixels[pixel + 2]!;
+			if (Math.min(red, green, blue) > 204) {
+				bright++;
+			}
+			if (offset && Math.abs(red - pixels[pixel - frameBytes]!) > 14) {
+				changed++;
+			}
+		}
+		expect(bright).toBeGreaterThan(50);
+		changes.push(changed);
+	}
+	expect(Math.min(...changes.slice(1))).toBeGreaterThan(25);
+}
 
 it.skipIf(!engine || !existsSync(engine))('renders a rotated animated overlay and attached text through Next', async () => {
 	const state = await fixture();
@@ -1149,6 +1499,77 @@ it.skipIf(!engine || !existsSync(engine))('renders selected channel video and re
 		await state.close();
 	}
 }, 25_000);
+
+it.skipIf(!engine || !existsSync(engine)).each(['hls-live', 'http-file'] as const)('renders weather on a frame from a signed %s preview source', async type => {
+	const state = await fixture();
+	const programId = randomUUID();
+	const secret = 'preview-fixture';
+	const source = new URL('https://example.test/source.mp4');
+	const revision = type === 'http-file' ? externalFileRevision(secret, source.href) : undefined;
+	const stream = type === 'hls-live';
+	const file = path.join(state.root, stream ? 'red.ts' : 'red.mp4');
+	let video: Buffer;
+	let admitted = 0;
+	const server = createServer((request, response) => {
+		const url = new URL(request.url!, 'http://127.0.0.1');
+		const { searchParams: params } = url;
+		if (stream && url.pathname === '/segment.ts') {
+			response.end(video);
+			return;
+		}
+
+		if (params.get('program') !== programId || params.get('type') !== type || params.get('rev') !== (revision ?? null)
+			|| !verifyExternalMediaWorkerUrl(secret, programId, type, params.get('item')!, Number(params.get('exp')), params.get('sig')!, revision)) {
+			response.writeHead(403).end();
+			return;
+		}
+		admitted++;
+		if (stream) {
+			response.end('#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n/segment.ts\n#EXT-X-ENDLIST\n');
+		}
+		else {
+			const start = Number(/^bytes=(\d+)-/u.exec(request.headers.range ?? '')?.[1] ?? 0);
+			response.writeHead(request.headers.range ? 206 : 200, { 'content-length': video.length - start, 'accept-ranges': 'bytes',
+				...(request.headers.range ? { 'content-range': `bytes ${start}-${video.length - 1}/${video.length}` } : {}) }).end(video.subarray(start));
+		}
+	});
+	try {
+		const input = stream ? ['-f', 'lavfi', '-i', 'color=red:s=320x180:r=25:d=4'] : [
+			'-f', 'lavfi', '-i', 'color=red:s=320x180:r=25:d=1', '-f', 'lavfi', '-i', 'color=blue:s=320x180:r=25:d=3',
+			'-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0', '-movflags', '+faststart',
+		];
+		await runGraphicsProcess('ffmpeg', ['-v', 'error', ...input, '-c:v', 'libx264', '-threads', '1', file]);
+		video = await readFile(file);
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		const address = server.address();
+		if (!address || typeof address === 'string') {
+			throw new Error('Expected a loopback preview transport');
+		}
+		const channel = await state.repository.createChannel(channelCreateSchema.parse({ number: '7', name: 'Preview station', video: { width: 320, height: 180 } }));
+		const now = Date.now();
+		vi.spyOn(state.repository, 'listMaterializedTimelineSegments').mockResolvedValue([{
+			segment: segment(now, now + 4000, { channelId: channel.id, programId, playbackPath: null, externalSourceType: type }),
+			mediaSnapshot: null, stateDelta: [],
+		}]);
+		const config = loadConfig({ dataDir: state.root, playbackEnginePath: engine! });
+		const draft = parseGraphics(graphicsExamples[6]!.yaml);
+		draft.layers = draft.layers.filter(layer => layer.kind === 'weather');
+		const png = await renderGraphicsPreview(config, state.repository, draft, channel, 1250, false, undefined, undefined, {
+			service: { origin: `http://127.0.0.1:${address.port}`, secret, source: async () => source, rtspSource: vi.fn() },
+			signal: new AbortController().signal,
+		});
+		const backdrop = await sharp(png).extract({ left: 50, top: 50, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+		expect(backdrop[stream ? 0 : 2]).toBeGreaterThan(200);
+		expect(backdrop[stream ? 2 : 0]).toBeLessThan(30);
+		const readings = await sharp(png).extract({ left: 315, top: 220, width: 140, height: 65 }).removeAlpha().raw().toBuffer();
+		expect(readings.some((value, index) => index % 3 === 0 && Math.min(value, readings[index + 1]!, readings[index + 2]!) > 210)).toBe(true);
+		expect(admitted).toBeGreaterThan(0);
+	}
+	finally {
+		await new Promise<void>(resolve => server.close(() => resolve()));
+		await state.close();
+	}
+}, 30_000);
 
 it('samples the authored opacity halfway through both ramps and on the wall clock', () => {
 	const [layer] = parseGraphics(graphicsExamples[1]!.yaml).layers;

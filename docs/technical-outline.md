@@ -2052,7 +2052,7 @@ and can render text from filler-specific assignments. Indexed schedule fallback 
 graphics assignments as other filler media. New committed windows retain filler provenance;
 older windows gain it at their normal scheduling refresh boundary.
 
-Graphics presets store versioned YAML with ordered media, shape, text, and clock layers. Live clocks
+Graphics presets store versioned YAML with ordered media, shape, text, clock, and weather layers. Live clocks
 use bounded, signed loopback alpha streams positioned as Next canvas regions. Clock previews and
 streams share a 1024 × 288 pixel badge limit. They advance from the scheduled item time plus the
 playback offset. Clock layers that have yet to be prepared are deferred when the graphics budget
@@ -2100,7 +2100,9 @@ synchronization. Guide template and channel assignment changes invalidate prepar
 Generated transparent images and managed media are published as native Next graphics layers on
 committed playout items. The preparation worker batches referenced presets and assets for the
 committed window. Percentage overlays on source-sized channels are rasterized against the
-selected source track dimensions. Content timing is scoped to the engine item, while wall timing
+selected source track dimensions. Weather layers use the selected Plex or Jellyfin video track's
+indexed dimensions for each physical part, reusing the batched stream metadata for playout.
+Content timing is scoped to the original physical item, while wall timing
 uses the broadcast clock. Image and video overlays also apply during authored filler rolls. Missing
 or over-budget graphics produce a preparation warning while the underlying content remains
 playable. Scaled overlays must fit the configured output frame, and video and APNG uploads must pass bounded
@@ -2114,14 +2116,143 @@ Preview samples opacity at the selected timestamp and can show wall-clock layers
 scheduled times. RTSP joins inside a ramp apply cycle-relative alpha to the local overlay in the
 worker's existing FFmpeg process. Prepared dimensions let the worker skip probing the filtered
 source at tune time. Native fades in other pipelines can jump on a mid-ramp start.
+Periodic layers allow up to 4,096 appearances per original physical item. The publisher splits
+eligible items with more than 512 possible native fade filters across their active layers,
+preserving track offsets, original timing anchors, and guide output. Static playout item
+boundaries avoid active native ramps. Live HTTP items stay whole to preserve the playlist
+cursor. Items with native animated overlays or subtitle conversion also stay whole to
+preserve animation position and avoid rereading the subtitle source. RTSP runs can reconnect
+and last at least one minute. Seekable runs last at least four seconds. Publication limits
+each original item to 256 runs. If those bounds cannot accommodate the fades, playback
+continues with a graphics warning and fewer timed layers. Weather and clock canvases do not
+use native fade filters. RTSP chunk IDs identify both boundaries. Recovery checks the failed
+chunk's end before restarting a worker. Signed RTSP callbacks select a deterministic graphics
+revision, including an empty revision for items without overlays. Superseded revisions remain
+available through one callback timeout after publication. A callback that selects an older
+revision keeps its snapshot files leased through playback of that item.
 Playout uses
 immutable snapshots so retiring a managed original cannot invalidate a published item. Each channel
 retains up to 512 snapshots. It reclaims expired snapshots at the worker’s completed playout cursor
 and removes unreferenced files when idle. In-flight work is shared across passes, and completed
 snapshots that miss publication remain available until reuse or eviction under the channel cap. The preview
 runs a short disposable Next channel with a sample backdrop, optional committed channel metadata
-and video-track selection, and temporary graphics files. The authenticated editable-preview context
-uses the same committed position resolver and exposes path-free Liquid values without running Next.
+and video-track selection, and temporary graphics files. External previews capture a single frame
+through the private HTTP or RTSP transport under a separate deadline, then render the overlay locally.
+Live feeds use a current frame and finite external files seek to the committed offset. The
+authenticated editable-preview context uses the same committed position resolver and exposes
+path-free Liquid values without running Next.
+
+Weather layers use frame- or source-relative regions with independent width and height. Browser
+and server center and proportionally fit the selected readings, artwork, and visible footer to the
+limiting layer edges. Unselected readings and empty rows consume no space. Selected readings
+reserve stable slots across updates, with secondary columns reflowing to suit the layer box.
+Matching forecast days share row and column alignment. Each artwork slot aligns the poster's
+measured subject to a common anchor and fits the visible bounds of the whole loop around it.
+Lower Third, Side Rail,
+Today Focus, and Corner Card arrange the same selected readings, condition artwork, and attribution
+inside the authored box. Their placement, bezel, and captions can be authored separately. The
+bundled broadcast presets give the weather layer an authored inset inside the rounded shape bezel
+and use slanted shape and text badges around a current conditions bulletin or a single-row forecast
+with stacked highs and lows. Broadcast Current Conditions puts icons beside the label and value of each secondary
+reading. When selected, Feels Like appears below the temperature in Broadcast and below the
+condition in Lower Third. Forecast highs are larger and bold, and lows use normal weight at 85% opacity.
+Adaptive, Broadcast, Lower Third, and Side Rail
+draw thin dividers between neighboring forecast days on the transparent canvas.
+The bezel and weather box use percentages of output width and height to stay aligned across
+aspect ratios. These layers retain their own timing and opacity when weather data is unavailable.
+Existing YAML may retain a weather location name. The displayed location is authored in the badge
+text layer. Literal captions use the regular text renderer without preparing Guide context.
+Scalable weather samples render at 640 × 360 for gallery clips and editor stills.
+The renderer composites transparent day and night loops in a bounded signed loopback APNG stream.
+Clouds and smoke billow in six-second loops. Hurricane bands complete a counterclockwise turn in
+six seconds with radius-dependent shear around the eye. Falling particles and storm flashes repeat
+within the longer cloud loops at three-second intervals. Storm flashes blend an unlit cloud with
+the complete lightning bolt and its glow. Wind filaments, leaves, and dust density follow curved
+paths, with local eddies that deform the contour. Dust completes a six-second cycle. Clear, fog,
+wind, and temperature extremes use three-second loops. Providers
+map explicit conditions into fifteen artwork families while retaining their labels. Gallery clips
+render fixture weather to a temporary APNG before encoding so a slow raster cannot replace motion
+with a still in the saved clip. The editable browser canvas plays the bundled loops except when reduced motion is
+enabled. The server-rendered preview uses bundled posters and allows three seconds per raster
+stage within the isolated preview slot.
+Weather previews label fixture readings even when a configured source or channel is selected.
+Sunrise and sunset use the location's time zone and show its short label at the event time when
+the zone differs from the server's configured time zone.
+Weather providers preserve distinct rain and snowfall measurements where available. The renderer
+draws separate rain and snow icons and preserves a generic amount or rate when supplied by the source.
+Display conversion uses centimeters for metric totals, switches metric rates from millimeters to
+centimeters per hour at 1 cm/h, and uses inch marks for imperial readings. The formatter keeps zero
+and marks a positive reading below a tenth of the display unit as a trace. The shared browser and
+native layout keeps secondary values on a single baseline, with smaller unit suffixes. Wide
+precipitation readings use a full row inside the forecast tile at its standard layout width.
+Preview failures log a classified cause and the failing layer's number and type when available.
+Logs omit raw tool output and media paths.
+The weather credit draws the official mark and legal address on the transparent canvas.
+Per-layer YAML can hide either item independently. Both are enabled by default. The channel
+graphics warning identifies sources that are missing or require credentials.
+Live overlays sample committed item timing, including RTSP joins, without waiting on the weather
+provider. Placement in native-size external feeds uses cached RTSP hints or dimensions collected
+through the signed HTTP transport. The shared external probe queue can measure one HTTP source
+during steady playback and cancels the probe when a new tune starts. RTSP metadata collection
+waits until playback is idle. The native overlay can publish during reconciliation after dimensions are
+available. Regions up to 720p use eight poses per second for current conditions and forecasts of up
+to four days. Longer forecasts or regions up to 1080p use four poses per second. An opening frame
+uses a ready pose or its poster. During full-opacity playback, a stream can spend up to 30 ms per
+500 ms of media time waiting for motion so worker read-ahead can include changing poses.
+Ready poses follow the authored phase. A late pose can advance the held frame while the authored
+pose is still rendering.
+Larger regions use static artwork. Raster dimensions are capped at 4,096 pixels per axis and
+centered in the authored weather box. Timed overlays sample each fade and hold at their original
+boundaries. Items, existing chunks, and RTSP joins omit weather when their playback window contains
+no appearance. Gallery and live APNGs use small transparent hold packets for unchanged frames.
+Live streams share a 24 MiB decoded cache and a 32 MiB encoded cache, with 8 MiB reserved for
+posters. Up to six renders can run, including up to four animation poses. At most eight distinct
+posters can wait for admission. A newly needed poster can wait up to 1.5 seconds. After a miss,
+the renderer skips further waits for those readings until a matching frame is ready. The renderer
+prepares full-opacity posters with known dimensions for committed appearances on air or within two
+minutes. It uses one spare raster slot at a time and pauses new poster preparation during tune
+startup. Unused prewarmed posters can occupy up to 4 MiB of the existing poster cache.
+
+The weather coordinator consumes published item assignments, including idle channels and eligible
+filler on enabled channels. It discovers locations used in the next hour on publication and every
+30 seconds. Hour-ahead refreshes share the configured refresh interval and may use at most two of
+the four provider slots. Within 120 seconds of airtime, requests take priority and normally finish
+prefetch 50 seconds ahead. During longer appearances it also plans refreshes around cache expiry, allowing for
+engine work-ahead and retries. Healthy short-lived readings remain eligible for an early refresh.
+Requests at a location share a single in-flight sequence and provider-directed cooldown.
+An unchanged or missing product backs off independently of other products. Each location sequence
+allows three eight-second attempts with three- and seven-second backoffs, subject to the deadline
+and provider retry headers. Fetches are
+coalesced across channels. Readings are fresh until the earlier of provider expiry or the configured
+refresh interval. Timed overlays recheck the in-memory cache at the freshness cutoff, including
+during an appearance. Timed forecasts also redraw
+from the held snapshot at the location's local day boundary. An outage can hide the overlay,
+show an unavailable message, or show last-known readings until the later of provider expiry or
+three hours from the observation. Last-known readings show their timestamp when their observation age
+reaches the data source's configured refresh interval. The timestamp uses the weather location's
+date and time zone at the observation. Partial responses retain
+usable data and retry missing products within the prefetch window. Older responses cannot shorten
+fresh coverage for their product. Rate-limited playout diagnostics report why a frame entered
+fallback using cache timestamps and any available provider status. Hidden layers with unavailable
+sources are omitted from playout to preserve video copy; restoring credentials republishes affected
+channels. Per-source refresh intervals default to 60 minutes. Location caches and active requests are
+isolated by source ID and invalidated after a committed update.
+
+Named WeatherKit, NOAA, Open-Meteo, OpenWeatherMap, and Custom sources are configured under
+Settings → Data Sources and assigned to layers by stable UUID. WeatherKit uses server-only ES256
+credentials and on-air attribution links to HTTPS subdomains of apple.com. NOAA discovers local grids
+and stations, supports overrides, uses offline solar times, and spaces retries by at least 60 seconds.
+Open-Meteo fetches both products from its public or commercial host. OpenWeatherMap fetches the
+One Call 4.0 current and daily endpoints in parallel and preserves either valid product. Its daily
+forecast keeps scalar rain and snow totals distinct from nested hourly rates. Both report up to
+eight location-local dates and
+solar times, and use the existing per-layer attribution controls. Custom sources access one fixed HTTPS
+or explicitly allowed LAN origin with pinned DNS and same-origin redirects. A memory- and time-bounded
+QuickJS helper receives response text and coordinates, with no network or credentials. The weather
+test is bounded separately from playout and does not populate its cache. Bundled presets use a
+networkless Sample Weather source. Backups retain source IDs and configuration but
+exclude provider keys and Custom headers. Restored sources that depended on credentials need their
+credentials re-entered before playout requests them. A saved preset prevents deletion of its source.
 
 Playback fallback is separate from authored schedule filler. A channel-specific managed upload wins
 over the global managed upload, which wins over Moirai's immutable bundled `dead-air.mp4`. Each
@@ -2380,26 +2511,31 @@ ordinary links with current-page semantics and horizontal overflow on narrow scr
 collection and resource editor URLs, contextual help, draft retention, and navigation guards remain
 owned by their original views; switching collections does not mount inactive editors.
 
-Settings separates Playback, Media Servers, AI, and Backups with accessible in-place tabs. Hidden panels
+Settings separates Playback, Media Servers, Data Sources, and Backups with accessible in-place tabs. Hidden panels
 remain mounted to retain drafts and existing resource polling. Settings sections use `/settings/playback`,
-`/settings/media-servers`, `/settings/ai`, and `/settings/backups`; `/settings` and older `tab` query links
-redirect while preserving unrelated query values and fragments. Guide Template editor tabs retain their validated `tab` query
+`/settings/media-servers`, `/settings/data-sources`, and `/settings/backups`. The Settings entry route
+and supported legacy `tab` links resolve to section URLs and preserve unrelated query values and
+fragments. Both retired AI URLs show the in-app 404 page in place.
+Guide Template editor tabs retain their validated `tab` query
 parameter. Section changes and browser history preserve mounted drafts; tab indicators expose pending
 changes and failures. Playback readiness is a compact strip. Saved-value disclosures hide secondary filler
 and backup details; Engine details opens a dismissible floating popup without expanding the status
 strip. Compact Advanced, help, diagnostics, Program browsing/filter, and template-output disclosures
 share the form disclosure transition, focus restoration, and reduced-motion behavior. Playback
 capacity, filler, and viewing preferences use separate content groups. Settings card
-headings use plain semantic icons without a bezel, and the AI card omits
-its eyebrow. Its Enable AI switch reflects saved activation independently from the Advanced
+headings use plain semantic icons without a bezel. Data Sources presents AI Providers above Weather.
+The Enable AI switch reflects saved activation independently from the Advanced
 disclosure, whose handle shares the provider header with the switch, matching Automatic Backup.
 The provider title also toggles optional fields; Provider and API Key stay visible and drafts persist. Failed activation
-changes preserve the saved switch state and show an inline error. A single Automatic Backup disclosure exposes the policy fields and schedule/storage details,
-with its enable switch and saved schedule summary available while collapsed. Each tab has a persistent
-Save/Reset footer. Playback saves all scalar fields in one request after publishing any staged fallback;
-partial success preserves the remaining draft for retry. Reset discards
-only the current tab’s edits after a two-step confirmation. Page departure and restore protect drafts
-across all tabs. Settings help lives in dedicated Playback, AI, and Backups guide pages. Card-heading help buttons
+changes preserve the saved switch state and show an inline error. Weather Sources lists reusable named
+providers and opens a type-specific editor with write-only credentials. A single Automatic Backup
+disclosure exposes the policy fields and schedule/storage details, with its enable switch and saved
+schedule summary available while collapsed. AI Providers has Save and Reset in its card footer.
+Playback and Backups have a persistent Save/Reset footer.
+Playback saves all scalar fields in one request after publishing any staged fallback. Partial success
+preserves the remaining draft for retry. Reset discards the associated draft after a two-step
+confirmation. Page departure and restore protect drafts across all tabs. Settings help lives in
+dedicated Playback, AI, Data Sources, and Backups guide pages. Card-heading help buttons
 open focused section topics through the existing drawer, with full-guide links anchored to the same
 section; the Settings page header has no redundant help button. The design-language Settings layout
 documents the same pattern.

@@ -12,7 +12,9 @@ import { parseId } from './params.js';
 import { GRAPHICS_UPLOAD_LIMIT, graphicsAssetPath, graphicsFolder, removeGraphicsOriginal, storeGraphicsAsset } from '../graphics/assets.js';
 import { getGraphicsSampleClip } from '../graphics/sample-clip.js';
 import { parseGraphics } from '../graphics/document.js';
-import { GraphicsPreviewBusyError, GraphicsPreviewFailure, GraphicsPreviewMediaUnavailable, renderGraphicsPreview } from '../graphics/preview.js';
+import { GraphicsPreviewBusyError, GraphicsPreviewMediaUnavailable, renderGraphicsPreview } from '../graphics/preview.js';
+import { needsGraphicsContext } from '../graphics/render.js';
+import { GraphicsPreviewFailure, previewFailure } from '../graphics/preview-diagnostics.js';
 import { storageFailureMessage } from '../operations/storage-errors.js';
 
 /** Read the entire multipart request before allowing an upload to write an asset. */
@@ -52,8 +54,8 @@ const mediaTypes = {
 } as const;
 
 /** Register graphics administration, asset management, and isolated preview operations. */
-export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<HttpRouteDependencies, 'repository' | 'config' | 'events' | 'playout' | 'schedulingWorkers'>): void {
-	const { repository, config, events, playout, schedulingWorkers } = dependencies;
+export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<HttpRouteDependencies, 'repository' | 'config' | 'events' | 'playout' | 'schedulingWorkers' | 'externalMedia'>): void {
+	const { repository, config, events, playout, schedulingWorkers, externalMedia } = dependencies;
 	const tags = ['Graphics'];
 	let uploading = false;
 
@@ -90,10 +92,15 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 			return reply.type('video/mp4').header('Cache-Control', 'no-store').send(clip);
 		}
 		catch (error) {
-			if ((error as { statusCode?: number }).statusCode === 503 || (error as NodeJS.ErrnoException).code === 'ENOENT') {
+			const unavailable = (error as { statusCode?: number }).statusCode === 503 || (error as NodeJS.ErrnoException).code === 'ENOENT';
+			const failure = error instanceof GraphicsPreviewFailure ? error : undefined;
+			if (failure || !unavailable) {
+				request.log.warn({ presetId: preset.id, stage: failure?.stage, reason: failure?.reason,
+					detail: failure?.message, ...failure?.diagnostic }, 'Graphics sample clip failed');
+			}
+			if (unavailable) {
 				throw app.httpErrors.serviceUnavailable('The graphics preview engine is unavailable or busy');
 			}
-			request.log.warn({ presetId: preset.id }, 'Graphics sample clip failed');
 			throw app.httpErrors.unprocessableEntity('The sample clip could not be rendered. Check the preset assets and playback settings.');
 		}
 	});
@@ -288,12 +295,13 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 		}
 		try {
 			let position: GraphicsPreviewPosition | undefined;
+			const signal = workerRequestSignal(reply);
 			if (channelId) {
 				try {
 					const { body } = await schedulingWorkers.read({
 						kind: 'graphics-context', channelId, elapsedMs, timeZone: config.timeZone, publicUrl: config.publicUrl,
-						guideDays: config.guideDays, render: true, includeContext: document.layers.some(layer => layer.kind === 'text'),
-					}, workerRequestSignal(reply));
+						guideDays: config.guideDays, render: true, includeContext: document.layers.some(needsGraphicsContext),
+					}, signal);
 					position = (JSON.parse(body) as GraphicsPreviewPosition | null) ?? undefined;
 				}
 				catch (error) {
@@ -308,7 +316,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 			}
 			const png = await renderGraphicsPreview(config, repository, document, position?.channel ?? null, elapsedMs, showWallClockLayers, warning => {
 				reply.header('X-Moirai-Graphics-Warning', warning);
-			}, position);
+			}, position, { service: externalMedia, signal });
 			return reply.type('image/png').send(png);
 		}
 		catch (error) {
@@ -322,10 +330,14 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 			}
 			const failure = error instanceof GraphicsPreviewFailure ? error : undefined;
 			const reason = failure?.reason ?? 'unexpected';
-			request.log.warn({ stage: failure?.stage ?? 'cleanup', reason }, 'Graphics preview failed');
+			const loggedFailure = failure ?? previewFailure('cleanup', error);
+			request.log.warn({
+				stage: loggedFailure.stage, reason, channelId: channelId ?? null, elapsedMs,
+				detail: loggedFailure.message, ...loggedFailure.diagnostic,
+			}, 'Graphics preview failed');
 			const message = reason === 'unexpected'
 				? `The preview could not be generated. Try again or check the server logs for request ${request.id}.`
-				: failure?.message ?? 'The preview could not be generated.';
+				: `${loggedFailure.message} Check server logs for request ${request.id}.`;
 			return reply.code(failure?.statusCode ?? 422).send({
 				code: `graphics_preview_${reason}`, message, requestId: request.id,
 			});

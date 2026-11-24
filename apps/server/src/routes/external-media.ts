@@ -30,6 +30,8 @@ const RTSP_RESOLUTION_BUDGET_MS = ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS - 1_000;
 
 /** Return a timed item even when its source is unavailable so the worker bounds fallback. */
 async function rtspWorkerItem(service: ExternalMediaService, query: z.infer<typeof workerQuerySchema>, start: string, finish: string) {
+	// Capture the selected document's overlays before source lookup can overlap republication.
+	const graphics = service.rtspGraphics(query.item, Date.parse(start), query.rev, Date.parse(finish));
 	let deadline: NodeJS.Timeout | undefined;
 	const controller = new AbortController();
 	let source: Awaited<ReturnType<ExternalMediaService['rtspHints']['resolve']>> = null;
@@ -51,14 +53,13 @@ async function rtspWorkerItem(service: ExternalMediaService, query: z.infer<type
 
 	const item = { id: query.item, start, finish };
 	if (source) {
-		const graphics = service.rtspGraphics(query.item, Date.parse(start));
 		return { ...item, source: { source_type: 'rtsp', uri: source.uri, timeout_us: 8_000_000,
 			...(source.hint ? { probe_hint: source.hint } : {}) }, ...(graphics?.length ? { graphics } : {}) };
 	}
 
 	// An ordinary media request has no callback headers and fails locally before contacting the source.
 	// The worker now associates the failed input with this item and uses its normal fallback and recovery.
-	const unavailable = externalMediaWorkerUrl(service.origin, service.secret, query.program, 'rtsp-live', query.item, query.exp);
+	const unavailable = externalMediaWorkerUrl(service.origin, service.secret, query.program, 'rtsp-live', query.item, query.exp, query.rev);
 	return { ...item, source: { source_type: 'http', uri: unavailable, reconnect: false, timeout_us: 1_000_000 } };
 }
 

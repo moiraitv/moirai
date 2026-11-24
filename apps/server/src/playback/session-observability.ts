@@ -150,10 +150,16 @@ export function completedPlayoutFromWorkerLine(line: string): number | undefined
 	catch {
 		return undefined;
 	}
-	const cursor = /^transcoded until: (\d{4}-\d{2}-\d{2}) (\d{1,2}:\d{2}:\d{2})(\.\d+)? ([+-]\d{2}:\d{2})(?::00)?$/u.exec(message);
-	if (!cursor) {
+	const prefix = 'transcoded until: ';
+	return message.startsWith(prefix) ? workerPlayoutTimestamp(message.slice(prefix.length)) : undefined;
+}
+
+/** Parse the offset timestamps printed by the pinned worker's Rust diagnostics. */
+export function workerPlayoutTimestamp(value: string): number | undefined {
+	const parts = /^(\d{4}-\d{2}-\d{2}) (\d{1,2}:\d{2}:\d{2})(\.\d+)? ([+-]\d{2}:\d{2})(?::00)?$/u.exec(value);
+	if (!parts) {
 		return undefined;
 	}
-	const timestamp = Date.parse(`${cursor[1]}T${cursor[2]!.padStart(8, '0')}${cursor[3] ?? ''}${cursor[4]}`);
+	const timestamp = Date.parse(`${parts[1]}T${parts[2]!.padStart(8, '0')}${parts[3] ?? ''}${parts[4]}`);
 	return Number.isFinite(timestamp) ? timestamp : undefined;
 }

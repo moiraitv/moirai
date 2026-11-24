@@ -27,8 +27,11 @@
 	color: var(--accent);
 }
 
-.ai-settings-panel {
+.ai-settings-panel,
+.weather-source-panel {
 	align-items: start;
+	margin-bottom: 0;
+	padding: 20px;
 }
 
 .ai-settings-panel > p,
@@ -36,22 +39,28 @@
 	margin: 0;
 }
 
-.ai-settings-advanced > .ai-settings-header {
+.settings-card-heading.settings-source-header {
 	position: relative;
 	width: calc(100% + 40px);
 	margin: -20px -20px 0;
-	padding: 20px 80px 20px 20px;
+	padding: 20px;
+	flex-wrap: nowrap;
+	gap: 14px;
 	border-bottom: 1px solid var(--line-bright);
 	border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 }
 
-.ai-settings-panel .settings-card-heading > div {
+.settings-card-heading.ai-settings-header {
+	padding-inline-end: 80px;
+}
+
+.settings-source-header > div {
 	flex: 1;
 	min-width: 0;
 }
 
-.ai-enable {
-	margin-left: auto;
+.settings-source-enable {
+	margin-inline-start: auto;
 }
 
 .ai-settings-advanced > .form-disclosure-content {
@@ -110,6 +119,7 @@
 }
 
 .settings-tablist > a {
+	position: relative;
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
@@ -311,6 +321,14 @@
 	border: 1px solid var(--line-bright);
 	border-radius: var(--radius-panel);
 	background: var(--surface-gradient), var(--panel);
+}
+
+.settings-source-footer {
+	position: static;
+	margin: 0 -20px -20px;
+	border: 0;
+	border-top: 1px solid var(--line-bright);
+	border-radius: 0 0 var(--radius-panel) var(--radius-panel);
 }
 
 .settings-save-state {
@@ -582,4 +600,73 @@
 	display: block;
 	margin-top: 4px;
 	color: var(--muted);
+}
+
+.weather-source-key-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.weather-list-heading {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.75rem;
+
+	.settings-card-title {
+		margin-right: auto;
+	}
+}
+
+.weather-source-list {
+	display: grid;
+	list-style: none;
+	margin: 0.75rem 0 0;
+	padding: 0;
+
+	li {
+		align-items: center;
+		border-top: 1px solid var(--line);
+		display: flex;
+		gap: 1rem;
+		justify-content: space-between;
+		padding: 0.85rem 0;
+	}
+
+	li > div {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	h3,
+	p {
+		margin: 0;
+	}
+}
+
+.weather-source-attention {
+	color: var(--color-warning);
+}
+
+.weather-source-editor {
+	.weather-source-form,
+	.weather-type-options {
+		border: 0;
+		margin: 0.6rem 0 0;
+		min-inline-size: 0;
+		padding: 0;
+	}
+
+	legend {
+		font-weight: 650;
+		margin-bottom: 0.55rem;
+		padding: 0;
+	}
+}
+
+.weather-test-result {
+	max-height: 18rem;
+	overflow: auto;
+	white-space: pre-wrap;
 }

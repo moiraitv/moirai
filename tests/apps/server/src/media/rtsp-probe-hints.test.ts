@@ -38,19 +38,23 @@ it('reuses persisted hints after reopening only for the same peer before expiry'
 	let repo = new Repository(database.db);
 	let resolved = peer;
 	const probe = vi.fn(async () => sample);
-	const makeCache = () => new RtspProbeHints(repo.rtspProbeHints, 'stable-test-key', async () => resolved, async (signal, collect) => collect(signal, probe));
+	const resolvePeer = vi.fn(async () => resolved);
+	const makeCache = () => new RtspProbeHints(repo.rtspProbeHints, 'stable-test-key', resolvePeer, async (signal, collect) => collect(signal, probe));
 	let cache = makeCache();
 	try {
 		const program = await repo.createProgram({ name: 'Camera', config }, url);
-		cache.canCollect = () => true;
+		cache.idleProbes.canCollect = () => true;
 		cache.sourceChanged(program.id);
 		await vi.waitFor(() => expect(repo.rtspProbeHints.source(program.id, Date.now())?.cached?.hint).toEqual(parseRtspProbeHint(sample)));
-		await cache.close();
+		await cache.idleProbes.close();
 		database.close();
 
 		database = createDatabase(filename, migrations);
 		repo = new Repository(database.db);
 		cache = makeCache();
+		resolvePeer.mockClear();
+		expect(cache.graphicsGeometry(program.id)).toEqual({ width: 1024, height: 576, aspect: 16 / 9 });
+		expect(resolvePeer).not.toHaveBeenCalled();
 		const signal = new AbortController().signal;
 		expect(await cache.resolve(program.id, signal)).toEqual({ uri: peer, hint: parseRtspProbeHint(sample) });
 
@@ -61,6 +65,7 @@ it('reuses persisted hints after reopening only for the same peer before expiry'
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(stored.expiresAt);
 		try {
 			expect((await cache.resolve(program.id, signal))?.hint).toBeUndefined();
+			expect(cache.graphicsGeometry(program.id)).toMatchObject({ width: 1024, height: 576 });
 		}
 		finally {
 			clock.mockRestore();
@@ -70,6 +75,7 @@ it('reuses persisted hints after reopening only for the same peer before expiry'
 		expect(repo.rtspProbeHints.source(program.id, Date.now())?.cached).toEqual(stored);
 		await repo.updateProgram(program.id, {}, 'rtsp://camera.example/replacement');
 		await repo.rtspProbeHints.store(program.id, url, stored.fingerprint, stored.expiresAt, stored.hint);
+		expect(cache.graphicsGeometry(program.id)).toBeUndefined();
 		expect((await cache.resolve(program.id, signal))?.hint).toBeUndefined();
 		await repo.rtspProbeHints.store(program.id, 'rtsp://camera.example/replacement', stored.fingerprint, stored.expiresAt, stored.hint);
 		await repo.deleteProgram(program.id);
@@ -77,7 +83,7 @@ it('reuses persisted hints after reopening only for the same peer before expiry'
 		expect(probe).toHaveBeenCalledOnce();
 	}
 	finally {
-		await cache.close();
+		await cache.idleProbes.close();
 		database.close();
 		await rm(root, { recursive: true, force: true });
 	}
@@ -95,7 +101,7 @@ it('serves concurrent misses during playback and interrupts collection for a tun
 	const cache = new RtspProbeHints(repo.rtspProbeHints, 'test-key', async () => peer, async (signal, collect) =>
 		collect(signal, uri => probe(uri, signal)));
 	let idle = false;
-	cache.canCollect = () => idle;
+	cache.idleProbes.canCollect = () => idle;
 	try {
 		const program = await repo.createProgram({ name: 'Camera', config }, url);
 		const signal = new AbortController().signal;
@@ -104,22 +110,22 @@ it('serves concurrent misses during playback and interrupts collection for a tun
 		expect(probe).not.toHaveBeenCalled();
 
 		idle = true;
-		cache.kick();
+		cache.idleProbes.kick();
 		await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
 		idle = false;
-		cache.yieldToTune();
+		cache.idleProbes.yieldToTune();
 		expect(probe.mock.calls[0]![1].aborted).toBe(true);
 		expect((await cache.resolve(program.id, signal))?.hint).toBeUndefined();
 
 		idle = true;
-		cache.kick();
+		cache.idleProbes.kick();
 		await vi.waitFor(() => expect(repo.rtspProbeHints.source(program.id, Date.now())?.cached).toBeTruthy());
 		expect(probe).toHaveBeenCalledTimes(2);
 		await cache.discard(program.id);
 		expect((await cache.resolve(program.id, signal))?.hint).toBeUndefined();
 	}
 	finally {
-		await cache.close();
+		await cache.idleProbes.close();
 		database.close();
 	}
 });

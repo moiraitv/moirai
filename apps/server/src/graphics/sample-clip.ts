@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { GraphicsPreset } from '@moirai/shared';
+import { weatherGraphicRevision, type GraphicsPreset } from '@moirai/shared';
 import type { AppConfig } from '../config.js';
 import type { Repository } from '../repository/index.js';
 import { graphicsFolder, publishGraphicsFile } from './assets.js';
@@ -14,7 +14,9 @@ const clipLimit = 32;
 /** Reuse a saved clip for this preset revision, or render and publish it atomically. */
 export async function getGraphicsSampleClip(config: AppConfig, repository: Repository, preset: GraphicsPreset): Promise<Buffer> {
 	const folder = path.join(graphicsFolder(config.dataDir), 'sample-clips');
-	const key = createHash('sha256').update(JSON.stringify([4, preset.yaml])).digest('hex');
+	const document = parseGraphics(preset.yaml);
+	const weatherRevision = document.layers.some(layer => layer.kind === 'weather') ? [weatherGraphicRevision] : [];
+	const key = createHash('sha256').update(JSON.stringify([8, config.timeZone, preset.yaml, ...weatherRevision])).digest('hex');
 	const file = path.join(folder, `${key}.mp4`);
 	try {
 		return await readFile(file);
@@ -25,7 +27,7 @@ export async function getGraphicsSampleClip(config: AppConfig, repository: Repos
 		}
 	}
 
-	const clip = await renderGraphicsSampleClip(config, repository, parseGraphics(preset.yaml));
+	const clip = await renderGraphicsSampleClip(config, repository, document);
 	await publishGraphicsFile(file, clip);
 	await pruneClips(folder);
 	return clip;

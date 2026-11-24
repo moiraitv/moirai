@@ -1,3 +1,6 @@
+import { openGraphicsWeather } from './graphics/weather.js';
+import { WeatherDemandCoordinator } from './weather/demand.js';
+import { WeatherRegistry } from './weather/registry.js';
 import { openGraphicsClock } from './graphics/clock.js';
 import { graphicsFolder, reconcileGraphicsStorage } from './graphics/assets.js';
 import { BackupService } from './backup/service.js';
@@ -116,6 +119,12 @@ export async function buildApp(
 		db.$client.pragma('query_only = ON');
 	}
 	const repository = databaseWriter ? writerRepository(new Repository(db, true), databaseWriter) : new Repository(db);
+	const weatherRegistry = new WeatherRegistry(repository.weatherSources);
+	const weatherDemand = new WeatherDemandCoordinator(
+		weatherRegistry,
+		Date.now,
+		diagnostic => logs.logger.warn(diagnostic, 'Weather unavailable during playout'),
+	);
 	const backups = new BackupService(config, repository);
 	const authentication = new AuthenticationService(
 		repository,
@@ -212,7 +221,14 @@ export async function buildApp(
 		config.publicUrl,
 		remoteMedia,
 	);
-	externalMedia.rtspGraphics = (itemId, startedAt) => playout.externalRtspGraphics(itemId, startedAt);
+	weatherRegistry.onChange = (id, availabilityChanged) => {
+		weatherDemand.invalidate(id);
+		if (availabilityChanged) {
+			void playout.reconcileWeatherAvailability(id);
+		}
+	};
+	externalMedia.rtspGraphics = (itemId, startedAt, revision, finishedAt) => playout.externalRtspGraphics(itemId, startedAt, revision, finishedAt);
+	playout.externalGraphicsGeometry = (programId, type) => externalMedia.graphicsGeometry(programId, type);
 	const hardwareAcceleration = new HardwareAccelerationResolver(
 		logs.logger as FastifyBaseLogger,
 	);
@@ -366,6 +382,18 @@ export async function buildApp(
 			logs.logger.warn({ err: error }, 'Graphics clock renderer unavailable');
 			return undefined;
 		});
+		playout.graphicsWeather = await openGraphicsWeather(weatherDemand, config.timeZone).catch(() => {
+			logs.logger.warn('Graphics weather renderer unavailable');
+			return undefined;
+		});
+		if (playout.graphicsWeather) {
+			const renderer = playout.graphicsWeather;
+			weatherDemand.preparePosters = (targets, now) => {
+				void renderer.preparePosters(targets, playback.canPrepareWeatherPosters(), now);
+			};
+			playout.weatherDemand = weatherDemand;
+			weatherDemand.start();
+		}
 		playout.start();
 		await playback.start();
 		await firstDayGuide.start();
@@ -388,6 +416,9 @@ export async function buildApp(
 		await playback.close();
 		await playout.close();
 		await playout.graphicsClock?.close();
+		weatherDemand.close();
+		weatherRegistry.close();
+		await playout.graphicsWeather?.close();
 		await mediaStreams.close();
 		await timelineMaterializer.close();
 		await schedulingWorkers.close();
@@ -417,6 +448,7 @@ export async function buildApp(
 		backups,
 		...(restartAfterRestore ? { restartAfterRestore } : {}),
 		aiSettings,
+		weatherRegistry,
 		requestEmbeddingWork: (includeMedia, concepts) => embeddings.requestPreferences(includeMedia, concepts),
 		playout,
 		config,

@@ -1,5 +1,6 @@
 import { prepareGraphicsContexts } from './context.js';
 import type { GraphicsListingWindow } from './guide-listings.js';
+import { needsGraphicsContext } from './render.js';
 import type { Repository } from '../repository/index.js';
 import type { Channel, GraphicsAssignment, GraphicsContext, TimelineSegment } from '@moirai/shared';
 import type { GraphicsAssignments, GraphicsRepository, PreparedGraphicsPresets } from '../repository/graphics.js';
@@ -14,7 +15,7 @@ export interface ResolvedGraphicsPreset {
 }
 
 /** Committed metadata and ordered graphics needed by the playout adapter. */
-export type GraphicsSegment = Pick<TimelineSegment, 'id' | 'airing' | 'role' | 'title' | 'subtitle' | 'start' | 'finish' | 'fillerPresetId' | 'mediaItemId'> & {
+export type GraphicsSegment = Pick<TimelineSegment, 'id' | 'airing' | 'role' | 'title' | 'subtitle' | 'start' | 'finish' | 'fillerPresetId' | 'mediaItemId' | 'programId' | 'externalSourceType'> & {
 	presets?: ResolvedGraphicsPreset[];
 };
 
@@ -64,8 +65,8 @@ export function selectGraphicsSegments(segments: TimelineSegment[], channel?: Ch
 	return segments
 		.filter(isGraphicsEligible)
 		.map(segment => {
-			const { id, airing, role, title, subtitle, start, finish, fillerPresetId, mediaItemId } = segment;
-			return { id, airing, role, title, subtitle, start, finish, fillerPresetId, mediaItemId,
+			const { id, airing, role, title, subtitle, start, finish, fillerPresetId, mediaItemId, programId, externalSourceType } = segment;
+			return { id, airing, role, title, subtitle, start, finish, fillerPresetId, mediaItemId, programId, externalSourceType,
 				...(channel && assignments ? { presets: resolveGraphicsPresets(channel, segment, assignments) } : {}) };
 		});
 }
@@ -124,7 +125,7 @@ export async function preparePlayoutGraphicsLabels(
 
 	const now = Date.now();
 	const textPresets = new Set([...graphics.presets].flatMap(([id, preset]) =>
-		preset.document.layers.some(layer => layer.kind === 'text') ? [id] : []));
+		preset.document.layers.some(needsGraphicsContext) ? [id] : []));
 	const targetIds = new Set(graphics.segments.filter(segment => Date.parse(segment.finish) > now
 		&& graphicsAssignmentsForSegment(channel, segment).some(preset => preset.text && textPresets.has(preset.id)))
 		.map(segment => segment.id));

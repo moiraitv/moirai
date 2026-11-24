@@ -2,6 +2,33 @@ import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
 
+test('names the saved resolver in the delete confirmation after a draft rename', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const savedName = 'Saved resolver ' + randomUUID();
+	const response = await page.request.post('/api/v1/external-resolvers', { headers, data: {
+		name: savedName, enabled: true, script: 'function resolve(url) { return { url }; }',
+		publicOrigins: ['https://camera.example.com'], lanOrigins: [],
+	} });
+	expect(response.ok()).toBe(true);
+	const { id } = await response.json() as { id: string };
+	try {
+		await page.goto('/playback/external-resolvers');
+		await page.locator('article').filter({ has: page.getByRole('heading', { name: savedName, exact: true }) })
+			.getByRole('button', { name: 'Edit', exact: true }).click();
+		const editor = page.getByRole('dialog', { name: 'Edit External Resolver' });
+		const name = editor.getByRole('textbox', { name: 'Name', exact: true });
+		await name.fill('Unsaved name');
+		await editor.getByRole('button', { name: 'Delete External Resolver', exact: true }).click();
+		const confirmation = page.getByRole('alertdialog', { name: 'Delete External Resolver?' });
+		await expect(confirmation).toContainText(savedName);
+		await confirmation.getByRole('button', { name: 'Cancel' }).click();
+		await expect(name).toHaveValue('Unsaved name');
+	}
+	finally {
+		await page.request.delete(`/api/v1/external-resolvers/${id}`, { headers });
+	}
+});
+
 test('confirms resolver saves and keeps a rejected deletion visible without a success toast', async ({ page }) => {
 	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
 	const resolverName = 'Camera resolver ' + randomUUID();

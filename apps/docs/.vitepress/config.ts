@@ -80,6 +80,7 @@ export default defineConfig({
 				text: 'Settings',
 				items: [
 					{ text: 'Playback', link: '/settings/playback' },
+					{ text: 'Data Sources', link: '/settings/data-sources' },
 					{ text: 'AI', link: '/settings/ai' },
 					{ text: 'Backups', link: '/settings/backups' },
 				],

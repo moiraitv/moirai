@@ -1,18 +1,36 @@
+import type { GraphicsWeather } from './weather.js';
+import { weatherAppearance, type WeatherDemand } from '../weather/demand.js';
+import type { ExternalMediaService } from '../media/external-media-service.js';
+import type { DisplayedVideoGeometry } from '../media/video-geometry.js';
 import { GraphicsClockSizeError, type GraphicsClock } from './clock.js';
 import { graphicsContextKey } from './context.js';
-import { validateEtvDocument, type EtvGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
-import { emptyGraphicsContext, hasGraphicsTransform, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
+import { validateEtvDocument, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
+import { emptyGraphicsContext, hasGraphicsTransform, MOCK_WEATHER_SOURCE, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
 import { graphicsDimensions } from './dimensions.js';
 import type { PreparedGraphicsPresets } from '../repository/graphics.js';
 import { graphicsAssignmentsForSegment, graphicsPreparationBudget, isGraphicsEligible, type GraphicsSegment } from './segments.js';
 import { GraphicsSnapshotBusyError, type GraphicsSnapshots } from './snapshots.js';
-import { graphicsContexts, graphicsTiming, prepareGraphicsLayer } from './render.js';
+import { graphicsContexts, graphicsTiming, needsGraphicsContext, prepareGraphicsLayer } from './render.js';
 import { GraphicsAttachmentBoundsUnavailable, transformedGraphics } from './transforms.js';
 import { externalPlayoutSegmentId } from '../playback/external-media-reference.js';
+import type { RemoteVideoGeometry } from '../playback/audio-selection.js';
+import type { RemoteMediaPublishOptions } from '../playback/playout-output.js';
+import { GRAPHICS_FADE_BUDGET_WARNING, publishGraphicsChunks, type GraphicsPlayoutItem } from './playout-chunks.js';
+import type { PublishedRtspGraphics } from './rtsp-playout.js';
 
 /** A schema-validated document emitted by the scheduling worker. */
 interface PlayoutDocument {
-	items: Array<{ id: string; start: string; finish: string; source?: { path?: string; source_type?: string }; tracks?: { video?: { stream_index?: number } }; graphics?: EtvGraphicsLayer[] }>;
+	items: GraphicsPlayoutItem[];
+}
+
+/** Documents and existing resource leases needed to publish their prepared graphics. */
+interface DecoratedPlayout {
+	files: Map<string, string>;
+	issue?: string;
+	used: Map<string, number>;
+	rtspSizes: Map<string, GraphicsSize>;
+	rtspGraphics: Map<string, PublishedRtspGraphics>;
+	weatherDemands: WeatherDemand[];
 }
 
 /** Return the remaining graphics preparation budget, including any live promotion. */
@@ -61,27 +79,37 @@ export async function decorateGraphics(
 	snapshots: GraphicsSnapshots,
 	ffprobe = 'ffprobe',
 	timeZone = 'UTC',
-	clock?: Pick<GraphicsClock, 'layer'>,
+	clock?: Pick<GraphicsClock, 'layer'> & Partial<Pick<GraphicsClock, 'resume'>>,
 	contexts?: Map<string, GraphicsContext>,
-): Promise<{ files: Map<string, string>; issue?: string; used: Map<string, number>; rtspSizes: Map<string, GraphicsSize> }> {
+	weather?: Pick<GraphicsWeather, 'layer'> & Partial<Pick<GraphicsWeather, 'resume'>>,
+	weatherAvailable: (source: string) => boolean = source => source === MOCK_WEATHER_SOURCE,
+	externalGeometry?: ExternalMediaService['graphicsGeometry'],
+	remote?: RemoteMediaPublishOptions,
+	remoteVideoGeometry?: RemoteVideoGeometry,
+): Promise<DecoratedPlayout> {
 	const started = performance.now();
 	let issue: string | undefined;
 	const segmentById = new Map(segments.map(segment => [segment.id, segment]));
 	const output = new Map<string, string>();
+	const weatherDemands: WeatherDemand[] = [];
 	const used = new Map<string, number>();
 	const rtspAssets = new Set<string>();
 	const now = Date.now();
 	const resolved = new Map<string, EtvMediaGraphicsLayer | null>();
+	const externalDimensions = new Map<string, DisplayedVideoGeometry | undefined>();
 	let scheduleOnly: Map<string, GraphicsContext> | undefined;
 
 	const documents = [...files].map(([filename, json]) => ({ filename, document: JSON.parse(json) as PlayoutDocument }));
 	const candidates = documents.flatMap(({ document }) => document.items).filter(item => Date.parse(item.finish) > now);
 	for (const item of candidates) {
 		// Physical parts and daily clips append their identifiers to the original segment ID.
-		const segment = segmentById.get(externalPlayoutSegmentId(item.id) ?? item.id.replace(/:\d{4}-\d{2}-\d{2}(?::\d+)?$/, ''));
+		const suffix = /:\d{4}-\d{2}-\d{2}(?::(\d+))?$/u.exec(item.id);
+		const segmentId = externalPlayoutSegmentId(item.id) ?? item.id.slice(0, suffix?.index);
+		const segment = segmentById.get(segmentId);
 		if (!segment || !isGraphicsEligible(segment)) {
 			continue;
 		}
+		const indexedGeometry = item.source?.source_type === 'http' && remoteVideoGeometry?.get(segment.id)?.[Number(suffix?.[1] ?? 0)];
 		const preparedContext = contexts?.get(graphicsContextKey(segment, Date.parse(item.start)));
 		const duration = Date.parse(item.finish) - Date.parse(item.start);
 		for (const assignment of graphicsAssignmentsForSegment(channel, segment)) {
@@ -90,12 +118,12 @@ export async function decorateGraphics(
 				issue ??= 'An assigned graphics preset or its assets are unavailable';
 				continue;
 			}
-			const hasText = assignment.text && preset.document.layers.some(layer => layer.kind === 'text');
-			const context = preparedContext ?? (hasText && !contexts
+			const needsLabels = assignment.text && preset.document.layers.some(needsGraphicsContext);
+			const context = preparedContext ?? (needsLabels && !contexts
 				? (scheduleOnly ??= graphicsContexts(channel, segments, timeZone)).get(segment.id) : undefined) ?? emptyGraphicsContext(channel);
-			const textDelayed = hasText && contexts !== undefined && !preparedContext;
-			const layers = textDelayed ? preset.document.layers.filter(layer => layer.kind !== 'text') : preset.document.layers;
-			if (textDelayed && layers.length !== preset.document.layers.length) {
+			const labelsDelayed = needsLabels && contexts !== undefined && !preparedContext;
+			const layers = labelsDelayed ? preset.document.layers.filter(layer => !needsGraphicsContext(layer)) : preset.document.layers;
+			if (labelsDelayed) {
 				issue ??= 'Graphics guide labels are still being prepared';
 			}
 			const primary = item.source?.path ? { path: item.source.path, streamIndex: item.tracks?.video?.stream_index ?? null } : undefined;
@@ -105,6 +133,62 @@ export async function decorateGraphics(
 			const sourcePlacement = nativeSize || (channel.video.scalingMode === 'scale_and_pad' && layers.some(layer => layer.withinSource));
 			for (const layer of layers) {
 				if (layer.kind === 'text' && !assignment.text) {
+					continue;
+				}
+				if (layer.kind === 'weather') {
+					if (!layer.opacity) {
+						continue;
+					}
+					const start = Date.parse(item.start);
+					const finish = Date.parse(item.finish);
+					try {
+						graphicsTiming(layer.timing, duration);
+						// Keep the assignment discoverable so restoring credentials can republish it.
+						const demand: WeatherDemand = { start, finish, layer };
+						weatherDemands.push(demand);
+						if (!weatherAvailable(layer.weather.source)) {
+							issue ??= 'A weather source is missing or needs credentials. Check Settings → Data Sources.';
+							if (layer.weather.unavailable === 'hide') {
+								continue;
+							}
+						}
+						if (!weatherAppearance({ start, finish, layer }, start)) {
+							continue;
+						}
+						let weatherPrimary = primary ?? (indexedGeometry ? { geometry: indexedGeometry } : undefined);
+						const { programId, externalSourceType } = segment;
+						if (!weatherPrimary && programId && externalSourceType
+							&& (nativeSize || (layer.withinSource && channel.video.scalingMode === 'scale_and_pad'))) {
+							const key = `${externalSourceType}:${programId}`;
+							if (!externalDimensions.has(key)) {
+								externalDimensions.set(key, externalGeometry?.(programId, externalSourceType));
+							}
+							const geometry = externalDimensions.get(key);
+							if (geometry) {
+								weatherPrimary = { geometry };
+							}
+							else if (nativeSize) {
+								issue ??= 'The weather overlay is waiting for the external feed’s video dimensions.';
+								continue;
+							}
+						}
+						const canvas = weather && await prepareWithinBudget(
+							started,
+							live,
+							() => weather.layer(layer, start, finish, channel.video, weatherPrimary, probe),
+						);
+						if (canvas) {
+							(item.graphics ??= []).push(canvas);
+							const { width, height } = canvas.source.probe_hint.video[0]!;
+							demand.size = { width, height };
+						}
+						else if (canvas === undefined) {
+							issue ??= 'The weather overlay is still being prepared.';
+						}
+					}
+					catch {
+						issue ??= 'The weather overlay could not be prepared.';
+					}
 					continue;
 				}
 				if (layer.kind === 'clock') {
@@ -182,9 +266,22 @@ export async function decorateGraphics(
 		}
 	}
 
+	// Split only after the complete native overlay stack and its original context are known.
+	const rtspGraphics = new Map<string, PublishedRtspGraphics>();
+	const publication = { rtsp: rtspGraphics, sizes: rtspSizes, subtitleMode: channel.subtitleMode, ...(remote && { remote }),
+		...(clock?.resume && { clock: { resume: clock.resume } }),
+		...(weather?.resume && { weather: { resume: weather.resume } }) };
 	for (const { filename, document } of documents) {
-		validateEtvDocument('playout', document);
-		output.set(filename, `${JSON.stringify(document, null, 2)}\n`);
+		const items = document.items.flatMap(item => {
+			const result = publishGraphicsChunks(item, publication);
+			if (result.omitted) {
+				issue = GRAPHICS_FADE_BUDGET_WARNING;
+			}
+			return result.items;
+		});
+		const published = { ...document, items };
+		validateEtvDocument('playout', published);
+		output.set(filename, `${JSON.stringify(published, null, 2)}\n`);
 	}
-	return { files: output, used, rtspSizes, ...(issue ? { issue } : {}) };
+	return { files: output, used, rtspSizes, rtspGraphics, weatherDemands, ...(issue ? { issue } : {}) };
 }

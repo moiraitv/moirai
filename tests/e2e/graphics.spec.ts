@@ -21,7 +21,10 @@ test('opens Graphics below Filler and edits a protected example through visual a
 	expect(await graphics.evaluate(link => link.previousElementSibling?.textContent?.trim())).toBe('Filler');
 	const examples = page.locator('article').filter({ hasText: 'Example' });
 	await expect(examples).toHaveCount(graphicsExampleIds.length);
-	await expect(examples.getByRole('heading')).toHaveText(['Corner Watermark', 'Now Playing & Up Next', 'Channel ID', 'Animated Corner Bug', 'Live Clock', 'Upcoming Ticker']);
+	await expect(examples.getByRole('heading')).toHaveText([
+		'Corner Watermark', 'Now Playing & Up Next', 'Channel ID', 'Animated Corner Bug', 'Live Clock', 'Upcoming Ticker',
+		'Current Conditions', 'Seven-Day Forecast',
+	]);
 	await expect(examples.locator('.graphics-monitor-still')).toHaveCount(graphicsExampleIds.length);
 	await expect(examples.filter({ hasText: 'Channel ID' }).locator('.graphics-canvas')).toContainText('Moirai TV');
 	await expect(examples.filter({ hasText: 'Now Playing & Up Next' }).locator('.graphics-canvas')).toContainText('Mountain Rescue');

@@ -47,6 +47,7 @@ await mkdir(assetOutput, { recursive: true });
 await Promise.all([
 	cp(path.join(directory, 'assets', 'dead-air.mp4'), path.join(assetOutput, 'dead-air.mp4')),
 	cp(path.join(directory, 'assets', 'dead-air.json'), path.join(assetOutput, 'dead-air.json')),
+	cp(path.join(directory, 'assets', 'weather'), path.join(assetOutput, 'weather'), { recursive: true }),
 	cp(path.join(directory, 'assets', 'graphics-preview.jpg'), path.join(assetOutput, 'graphics-preview.jpg')),
 	cp(path.join(directory, 'assets', 'graphics-watermark.png'), path.join(assetOutput, 'graphics-watermark.png')),
 	cp(path.join(directory, 'assets', 'graphics-corner-bug.gif'), path.join(assetOutput, 'graphics-corner-bug.gif')),
