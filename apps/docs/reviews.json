@@ -200,20 +200,20 @@
       }
     },
     "scheduling.channel-schedules": {
-      "digest": "4697489002cb93db378205211528653fcfd4b4b1f02d05f703bac2a4be28096f",
-      "reviewedAt": "2026-11-17T06:09:46.637Z",
+      "digest": "c16550664516ed8903b2aa8f1aa02b5e85d5ba0be3ecf2fc67d667b8ac7d0d88",
+      "reviewedAt": "2026-11-24T19:49:19.822Z",
       "components": {
         "text": {
-          "digest": "8fb00a96c5ef5986a1964d21c35460d370e6bcbd8898e823af4a47b52d2e037a",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "digest": "aa559648d1754bac852cfe1c5806166dad12ca40c98d706951d7aebb60f29789",
+          "reviewedAt": "2026-11-24T19:49:19.822Z"
         },
         "screenshots": {
           "digest": "64d3d2cc6794986033b56295a99c08915b744c2cdf603abea6991d451a43fe4d",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-24T19:49:19.822Z"
         },
         "icons": {
           "digest": "be623b546599e8d5c7f3a82d81c3a8316126a49270e66d44d31d27207933c493",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-24T19:49:19.822Z"
         }
       }
     },

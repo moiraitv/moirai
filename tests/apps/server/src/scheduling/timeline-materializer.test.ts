@@ -1170,6 +1170,50 @@ it('skips deferred channels before catalog, occupancy, and state-bearing segment
 	expect(test.repository.getSelectionState).not.toHaveBeenCalled();
 });
 
+it('waits for a fresh catalog before applying a channel that becomes due during a midnight pass', async () => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(new Date('2026-08-22T12:00:00Z'));
+	const deferred = fixture();
+	const eligible = fixture();
+	const midnight = '2026-08-23T00:00:00Z';
+	const materializer = new TimelineMaterializer(deferred.repository, deferred.events, 'UTC');
+	await materializer.runNow();
+	const expectedMedia = deferred.segments().find(record => record.segment.start === midnight)?.segment.mediaItemId;
+	expect(expectedMedia).toBeTruthy();
+	deferred.repository.markTimelinePending([deferred.channelId], midnight, '2026-08-22T12:00:00Z');
+	deferred.repository.listMaterializationCheckpoints = vi.fn(async () => [deferred.materialization()!]);
+	const pending = deferred.materialization();
+
+	// Model a scoped catalog read that finishes after the pending channel becomes due.
+	vi.mocked(deferred.repository.listChannelSchedules).mockResolvedValueOnce([deferred.schedule, eligible.schedule]);
+	vi.mocked(deferred.repository.listScheduleTemplates).mockResolvedValueOnce([deferred.template, eligible.template]);
+	vi.mocked(deferred.repository.listPrograms).mockResolvedValueOnce([...deferred.programs, ...eligible.programs]);
+	vi.mocked(deferred.repository.getSchedulingCatalog).mockImplementationOnce(async (_programs, programIds) => {
+		expect([...programIds!]).toEqual([eligible.programs[0]!.id]);
+		vi.setSystemTime(new Date('2026-08-23T00:00:01Z'));
+		return eligible.catalog;
+	});
+	const commit = vi.mocked(deferred.repository.commitMaterializedTimeline);
+	const saveDeferred = commit.getMockImplementation()!;
+	commit.mockImplementation((input) => {
+		if (input.channelId === deferred.channelId) {
+			saveDeferred(input);
+		}
+	});
+	commit.mockClear();
+
+	vi.setSystemTime(new Date('2026-08-22T23:59:58Z'));
+	await materializer.runNow(true);
+	expect(commit.mock.calls.map(([input]) => input.channelId)).toEqual([eligible.channelId]);
+	expect(deferred.materialization()).toEqual(pending);
+
+	await materializer.runNow();
+	expect(deferred.materialization()).toMatchObject({ health: 'ready', applyAfter: null });
+	expect(deferred.materialization()?.issues.some(issue => issue.code === 'source-reference-missing')).toBe(false);
+	expect(deferred.segments().find(record => record.segment.start === midnight)?.segment.mediaItemId).toBe(expectedMedia);
+	expect(deferred.repository.resetChannelScheduleState).not.toHaveBeenCalled();
+});
+
 it.each([false, true])('recovers expired coverage before midnight with an existing deferral of %s', async (deferred) => {
 	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(new Date('2026-08-22T12:00:00Z'));

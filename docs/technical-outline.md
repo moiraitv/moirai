@@ -1760,9 +1760,11 @@ endpoint negotiates level-1 gzip, and presentation reuses formatted timestamps a
 
 Background materialization prepares catalogs, fingerprints, selection state, and commit payloads in a
 worker. Bulk checkpoints skip future application boundaries before catalog and occupancy work unless
-failed-channel or empty-timeline recovery is eligible. Unchanged, covered channels do not reconstruct
-selection state. A pass-local canonical serialization context preserves fingerprint bytes while
-sharing immutable media, hierarchy, Program, and semantic inputs across channels. The main process
+failed-channel or empty-timeline recovery is eligible. Each pass generates only for channels included
+in its catalog scope. A channel that becomes due during a pass waits for the next pass and its fresh
+catalog. Unchanged, covered channels do not reconstruct selection state. A pass-local canonical
+serialization context preserves fingerprint bytes while sharing immutable media, hierarchy, Program,
+and semantic inputs across channels. The main process
 awaits pending/failed/commit acknowledgements from the dedicated database writer, preserving existing
 repository transactions and revision checks. The shared pool retains its ordinary admission limit, reserves
 one worker from background work when multiple workers are enabled, and admits background work after

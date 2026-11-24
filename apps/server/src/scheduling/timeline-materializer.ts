@@ -457,10 +457,14 @@ export class TimelineMaterializer {
 			? 0
 			: priorityDay % orderedSchedules.length;
 		orderedSchedules.push(...orderedSchedules.splice(0, rotation));
+
+		// Preserve channel rotation while limiting generation to the catalog's scope.
+		const eligible = new Set(eligibleSchedules);
+		const generationOrder = orderedSchedules.filter(schedule => eligible.has(schedule));
 		let index = 0;
 		let ready: (() => Promise<void>) | null = null;
-		while (index < orderedSchedules.length || ready) {
-			const schedule = orderedSchedules[index++];
+		while (index < generationOrder.length || ready) {
+			const schedule = generationOrder[index++];
 			const upcoming = schedule
 				? this.materializeChannel(
 					schedule,
