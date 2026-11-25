@@ -29,8 +29,6 @@ const animatedPixels = 1920 * 1080;
 const maxRasterDimension = 4096;
 /** Limit the first wait for a poster at a new reading or fade level. */
 const posterWaitMs = 1_500;
-/** Let motion catch up during fast reads, with a small aggregate wait per interval of output. */
-const motionWait = { intervalMs: 500, budgetMs: 30 } as const;
 /** Bound foreground-independent projections and spread retry work for a failed prefetch. */
 const posterPrefetch = { candidates: 32, retryMs: 30_000 } as const;
 /** Retain a small working set for one deterministic sample. */
@@ -175,8 +173,6 @@ class LiveWeatherFrames {
 	private missedPoster = false;
 	private last: { key: string; png: Buffer; elapsed: number } | undefined;
 	private motion: PendingWeatherMotion | undefined;
-	private motionInterval = -1;
-	private remainingMotionWait: number = motionWait.budgetMs;
 
 	constructor(private readonly rasters: WeatherRasters, private readonly signal: AbortSignal) {}
 
@@ -188,7 +184,7 @@ class LiveWeatherFrames {
 	}
 
 	/** Send ready pixels immediately at an opening and let later frames catch up within their budget. */
-	async paint(key: string, pose: WeatherPose, next: (WeatherPose & { elapsed: number }) | undefined, paint: PaintWeather, elapsed: number, fullOpacity: boolean): Promise<Buffer | undefined> {
+	async paint(key: string, pose: WeatherPose, next: (WeatherPose & { elapsed: number }) | undefined, paint: PaintWeather, elapsed: number, motionWaitMs: number): Promise<Buffer | undefined> {
 		if (key !== this.viewKey) {
 			this.viewKey = key;
 			this.startAppearance();
@@ -211,26 +207,23 @@ class LiveWeatherFrames {
 			this.missedPoster = false;
 		}
 
-		// A fast reader can consume a whole appearance before a native pose finishes. Spend
-		// a small wall-time allowance per media interval after the opening pixels have gone out.
-		const interval = Math.floor(elapsed / motionWait.intervalMs);
-		if (interval !== this.motionInterval) {
-			this.motionInterval = interval;
-			this.remainingMotionWait = motionWait.budgetMs;
-		}
-		if (previous && !readyPose && motionKey !== undefined && fullOpacity && this.remainingMotionWait >= 1) {
+		// Give each full-opacity pose its own deadline after the opening pixels go out.
+		// A slow raster may miss its frame without consuming the next frame's wait.
+		if (previous && !readyPose && motionKey !== undefined && motionWaitMs >= 1) {
+			const deadline = performance.now() + motionWaitMs;
 			const waiting = this.motion;
 			if (waiting?.posterKey === posterKey && waiting.key !== motionKey) {
-				const late = await this.waitForMotion(waiting.result);
+				const late = await waitForRaster(waiting.result, motionWaitMs, this.signal);
 				if (late && waiting.elapsed > displayedAt) {
 					png = late;
 					displayedAt = waiting.elapsed;
 				}
 			}
-			if (this.remainingMotionWait >= 1) {
+			const remaining = deadline - performance.now();
+			if (remaining >= 1) {
 				const pending = this.motion ?? this.queueMotion(posterKey, motionKey, elapsed, () => paint(pose));
 				if (pending?.key === motionKey) {
-					const exact = await this.waitForMotion(pending.result);
+					const exact = await waitForRaster(pending.result, remaining, this.signal);
 					if (exact) {
 						png = exact;
 						displayedAt = elapsed;
@@ -240,7 +233,7 @@ class LiveWeatherFrames {
 		}
 
 		// Prepare a following pose while the reader processes the current pixels.
-		if (png && this.remainingMotionWait >= 1 && !this.motion && next && next.frame !== null) {
+		if (png && !this.motion && next && next.frame !== null) {
 			const nextPosterKey = weatherPosterKey(key, next.opacity);
 			const nextKey = nextPosterKey + ':' + next.frame;
 			if (!this.rasters.get('motion', nextKey)) {
@@ -260,14 +253,6 @@ class LiveWeatherFrames {
 			}) };
 		}
 		return this.motion;
-	}
-
-	/** Charge only elapsed waiting time, leaving fast renders room to fill additional poses. */
-	private async waitForMotion(result: Promise<Buffer | undefined>): Promise<Buffer | undefined> {
-		const began = performance.now();
-		const png = await waitForRaster(result, this.remainingMotionWait, this.signal);
-		this.remainingMotionWait -= performance.now() - began;
-		return png;
 	}
 }
 
@@ -475,7 +460,8 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 							const nextFade = nextAt < finish ? weatherOpacity(appearance, nextAt) : 0;
 							const next = pose.frame !== null && nextFade > 0
 								? { ...weatherPose(nextAt, appearance.origin, nextFade, layer.opacity, loopFrames), elapsed: nextAt - start } : undefined;
-							png = await live.paint(viewKey, pose, next, paint, at - start, fade === 1);
+							// Full-opacity motion may wait for half a frame, leaving time for video encoding.
+							png = await live.paint(viewKey, pose, next, paint, at - start, fade === 1 ? span.step / 2 : 0);
 						}
 					}
 				}

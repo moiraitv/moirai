@@ -1412,6 +1412,57 @@ it('shares a cold poster across eight streams and uses the ready animation at it
 	}
 }, 20_000);
 
+it('delivers the next scheduled weather pose after a slow pose falls back to a hold', async () => {
+	let releaseMotion!: (png: Buffer) => void;
+	const slowMotion = new Promise<Buffer>(resolve => {
+		releaseMotion = resolve;
+	});
+	let blue: Buffer;
+	const snapshot = observations(start);
+	const canvas = await openGraphicsWeather({
+		revision: 0,
+		warm: () => {},
+		read: (_weather, at) => {
+			if (at === start + 2 * weatherLoopFrameMs) {
+				releaseMotion(blue);
+			}
+			return { snapshot, stale: false, refreshMinutes: config.refreshMinutes, recheckAt: snapshot.current!.expires };
+		},
+	});
+	let directory: string | undefined;
+	const raster = vi.spyOn(weatherArt, 'rasterWeather');
+	try {
+		const video = channelCreateSchema.parse({ number: '1', name: 'Weather', video: { width: 320, height: 240 } }).video;
+		const overlay = await canvas.layer({ ...layer, timing: { mode: 'always' } }, start, start + 3 * weatherLoopFrameMs, video, undefined, 'ffprobe');
+		const { width, height } = overlay!.source.probe_hint.video[0]!;
+		const png = (background: string) => sharp({ create: { width, height, channels: 4, background } }).png().toBuffer();
+		const [red, late, green] = await Promise.all([png('#ff0000ff'), png('#0000ffff'), png('#00ff00ff')]);
+		blue = late;
+		raster.mockImplementation(async (...[, , , , , frame]) => frame === null ? red : frame === 1 ? slowMotion : green);
+
+		const response = await fetch(overlay!.source.uri, { headers: { 'x-etv-offset-ms': '0' }, signal: AbortSignal.timeout(10_000) });
+		expect(response.ok).toBe(true);
+		directory = await mkdtemp(path.join(os.tmpdir(), 'moirai-weather-cadence-'));
+		const file = path.join(directory, 'cadence.apng');
+		await writeFile(file, Buffer.from(await response.arrayBuffer()));
+		const frameBytes = width * height * 4;
+		const { stdout } = await runGraphicsProcess(process.env.MOIRAI_TEST_FFMPEG ?? 'ffmpeg', [
+			'-v', 'error', '-i', file, '-fps_mode', 'passthrough', '-pix_fmt', 'rgba', '-f', 'rawvideo', '-',
+		], { encoding: 'buffer', timeout: 10_000, maxBuffer: 3 * frameBytes });
+		expect(stdout).toHaveLength(3 * frameBytes);
+		expect([0, 1, 2].map(index => [...stdout.subarray(index * frameBytes, index * frameBytes + 4)]))
+			.toEqual([[255, 0, 0, 255], [255, 0, 0, 255], [0, 255, 0, 255]]);
+	}
+	finally {
+		releaseMotion(Buffer.alloc(0));
+		raster.mockRestore();
+		await canvas.close();
+		if (directory) {
+			await rm(directory, { recursive: true, force: true });
+		}
+	}
+}, 20_000);
+
 it('decodes two weather appearances in the same item with transparency and new readings', async () => {
 	const render = useFastWeatherRasters();
 	const canvas = await openGraphicsWeather({

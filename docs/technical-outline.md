@@ -2197,8 +2197,8 @@ during steady playback and cancels the probe when a new tune starts. RTSP metada
 waits until playback is idle. The native overlay can publish during reconciliation after dimensions are
 available. Regions up to 720p use eight poses per second for current conditions and forecasts of up
 to four days. Longer forecasts or regions up to 1080p use four poses per second. An opening frame
-uses a ready pose or its poster. During full-opacity playback, a stream can spend up to 30 ms per
-500 ms of media time waiting for motion so worker read-ahead can include changing poses.
+uses a ready pose or its poster. Each subsequent full-opacity frame can wait for motion for up to
+half its frame interval. A timeout leaves later frames with their own waiting budget.
 Ready poses follow the authored phase. A late pose can advance the held frame while the authored
 pose is still rendering.
 Larger regions use static artwork. Raster dimensions are capped at 4,096 pixels per axis and
