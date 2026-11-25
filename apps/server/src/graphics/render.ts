@@ -25,6 +25,11 @@ export function needsGraphicsContext(layer: GraphicsLayer): boolean {
 	return layer.kind === 'text' && (layer.text.includes('{{') || layer.text.includes('{%'));
 }
 
+/** Custom Layers always receive the channel and committed program context. */
+export function needsCustomGraphicsContext(layer: GraphicsLayer): boolean {
+	return layer.kind === 'custom' && layer.opacity > 0;
+}
+
 export type { GraphicsContext } from '@moirai/shared';
 export { sampleGraphicsContext } from '@moirai/shared';
 export { graphicsContexts } from './context.js';
@@ -74,8 +79,8 @@ function styleTag(style: GraphicsTextStyle, family = 'Sans'): string {
 
 /** Prepare one native media layer using the same contract for preview and playout. */
 export async function prepareGraphicsLayer(root: string, layer: GraphicsLayer, assets: Map<string, GraphicsAsset>, context: GraphicsContext, durationMs: number, snapshots: GraphicsSnapshots, output: Pick<Channel['video'], 'width' | 'height'>, ffprobe = 'ffprobe', ffmpeg: string | null = null): Promise<EtvMediaGraphicsLayer | null> {
-	if (layer.kind === 'clock' || layer.kind === 'weather') {
-		throw new Error('Live clock and weather layers require a canvas source');
+	if (layer.kind === 'clock' || layer.kind === 'weather' || layer.kind === 'custom') {
+		throw new Error('Live graphics layers require a canvas source');
 	}
 	const timing = graphicsTiming(layer.timing, durationMs);
 	let source: string;

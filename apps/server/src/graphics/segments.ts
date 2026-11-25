@@ -1,6 +1,6 @@
 import { prepareGraphicsContexts } from './context.js';
 import type { GraphicsListingWindow } from './guide-listings.js';
-import { needsGraphicsContext } from './render.js';
+import { needsCustomGraphicsContext, needsGraphicsContext } from './render.js';
 import type { Repository } from '../repository/index.js';
 import { graphicsRenderLayers, type Channel, type GraphicsAssignment, type GraphicsContext, type TimelineSegment } from '@moirai/shared';
 import type { GraphicsAssignments, GraphicsRepository, PreparedGraphicsPresets } from '../repository/graphics.js';
@@ -108,7 +108,7 @@ export function preparePlayoutGraphics(repository: GraphicsRepository, channel: 
 }
 
 
-/** Hydrate Liquid metadata only for items whose assigned overlays can render text. */
+/** Hydrate committed labels only for eligible text or Custom Layers. */
 export async function preparePlayoutGraphicsLabels(
 	repository: Repository,
 	channel: Channel,
@@ -126,8 +126,10 @@ export async function preparePlayoutGraphicsLabels(
 	const now = Date.now();
 	const textPresets = new Set([...graphics.presets].flatMap(([id, preset]) =>
 		graphicsRenderLayers(preset.document.layers).some(needsGraphicsContext) ? [id] : []));
+	const customPresets = new Set([...graphics.presets].flatMap(([id, preset]) =>
+		preset.document.layers.some(layer => !layer.hidden && needsCustomGraphicsContext(layer)) ? [id] : []));
 	const targetIds = new Set(graphics.segments.filter(segment => Date.parse(segment.finish) > now
-		&& graphicsAssignmentsForSegment(channel, segment).some(preset => preset.text && textPresets.has(preset.id)))
+		&& graphicsAssignmentsForSegment(channel, segment).some(preset => customPresets.has(preset.id) || preset.text && textPresets.has(preset.id)))
 		.map(segment => segment.id));
 	if (!targetIds.size) {
 		return graphics;

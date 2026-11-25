@@ -13,6 +13,7 @@ import { resourceUsage } from './resource-usage.js';
 import type { ResourceUsageKind } from '@moirai/shared';
 import { audioMetadata } from './audio-metadata.js';
 import { WeatherSourceRepository } from './weather-sources.js';
+import { CustomGraphicsRepository } from './custom-graphics.js';
 import { ExternalResolverRepository } from './external-resolvers.js';
 import { EncodingProfileRepository } from './encoding-profiles.js';
 import { RtspProbeHintRepository } from './rtsp-probe-hints.js';
@@ -149,6 +150,7 @@ export class Repository extends LibraryRepository {
 	readonly midRollPresets: MidRollPresetRepository;
 	/** Reusable source scripts and playback assignments. */
 	readonly weatherSources: WeatherSourceRepository;
+	readonly customGraphics: CustomGraphicsRepository;
 	readonly externalResolvers: ExternalResolverRepository;
 	/** Reusable audio/video profiles and linked channel settings. */
 	readonly encodingProfiles: EncodingProfileRepository;
@@ -178,6 +180,7 @@ export class Repository extends LibraryRepository {
 		this.fillerPresets = new FillerPresetRepository(database);
 		this.midRollPresets = new MidRollPresetRepository(database);
 		this.weatherSources = new WeatherSourceRepository(database);
+		this.customGraphics = new CustomGraphicsRepository(database);
 		this.externalResolvers = new ExternalResolverRepository(database);
 		this.encodingProfiles = new EncodingProfileRepository(database);
 		this.rtspProbeHints = new RtspProbeHintRepository(database);

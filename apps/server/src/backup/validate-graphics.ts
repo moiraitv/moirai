@@ -29,6 +29,7 @@ export async function validateGraphicsBackup(config: BackupPaths, staging: strin
 			const document = validateGraphicsDocument(draft.yaml);
 			repository.validateAssets(document);
 			repository.validateWeatherSources(document);
+			repository.validateCustomLayers(document);
 		}
 		for (const row of sqlite.prepare("SELECT json_extract(config, '$.graphicsPresetId') AS id FROM channels").iterate() as Iterable<{ id: string | null }>) {
 			if (row.id && !repository.get(row.id)) {

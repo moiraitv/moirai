@@ -9,6 +9,7 @@ import { audioPreferencesSchema } from './audio.js';
 import { audioNormalizationSchema, videoNormalizationSchema, type ConcreteHardwareAcceleration } from './encoding.js';
 export * from './encoding.js';
 export * from './external-resolvers.js';
+export * from './custom-graphics.js';
 import { remoteLibrarySourceConfigSchema } from './media-servers.js';
 import { z } from 'zod';
 import { subtitlePreferencesSchema } from './subtitles.js';

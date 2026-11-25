@@ -2,6 +2,7 @@ import type { GraphicsLayer } from '@moirai/shared';
 import { storageFailureMessage } from '../operations/storage-errors.js';
 import { GraphicsError } from '../repository/graphics.js';
 import { GraphicsClockSizeError } from './clock.js';
+import { CustomGraphicsError } from '../repository/custom-graphics.js';
 
 /** Stage of isolated frame generation used to identify the failing operation. */
 export type PreviewStage = 'assets' | 'source' | 'layers' | 'configuration' | 'next' | 'output' | 'frame' | 'cleanup';
@@ -72,6 +73,16 @@ function nativeFailureDetail(text: string): string | undefined {
 export function previewFailure(stage: PreviewStage, error: unknown, layer?: PreviewLayerDiagnostic): GraphicsPreviewFailure {
 	if (error instanceof GraphicsPreviewFailure) {
 		return error;
+	}
+	if (error instanceof CustomGraphicsError) {
+		const message = layer ? 'Layer ' + layer.number + '. ' + error.message : error.message;
+		return new GraphicsPreviewFailure(
+			stage,
+			'custom_layer',
+			message,
+			error.statusCode === 503 ? 503 : 422,
+			{ detail: error.message, ...(layer && { layer }) },
+		);
 	}
 	const failure = (error ?? {}) as { code?: unknown; syscall?: unknown; killed?: boolean; signal?: unknown; stderr?: unknown; message?: unknown };
 	const message = typeof failure.message === 'string' ? failure.message.slice(0, 2_048) : '';

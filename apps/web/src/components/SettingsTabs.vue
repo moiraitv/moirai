@@ -11,7 +11,7 @@ interface SettingsSection {
 	attention?: boolean;
 }
 
-const props = defineProps<{ sections: SettingsSection[] }>();
+const props = withDefaults(defineProps<{ sections: SettingsSection[]; label?: string }>(), { label: 'Settings sections' });
 const selected = defineModel<string>({ required: true });
 const prefix = useId();
 
@@ -48,7 +48,7 @@ function navigate(event: KeyboardEvent, index: number): void {
 
 <template>
 	<div class="settings-tabs">
-		<div class="settings-tablist" role="tablist" aria-label="Settings sections">
+		<div class="settings-tablist" role="tablist" :aria-label="label">
 			<RouterLink v-for="(section, index) in sections" :key="section.id" v-slot="{ href, navigate: follow }" :to="section.to" custom>
 				<a
 					:id="`${prefix}-${section.id}-tab`"

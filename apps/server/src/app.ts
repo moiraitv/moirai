@@ -1,4 +1,6 @@
 import { openGraphicsWeather } from './graphics/weather.js';
+import { openCustomGraphicsCanvas } from './graphics/custom-canvas.js';
+import { CustomGraphicsRuntime } from './graphics/custom-runtime.js';
 import { WeatherDemandCoordinator } from './weather/demand.js';
 import { WeatherRegistry } from './weather/registry.js';
 import { openGraphicsClock } from './graphics/clock.js';
@@ -120,6 +122,7 @@ export async function buildApp(
 	}
 	const repository = databaseWriter ? writerRepository(new Repository(db, true), databaseWriter) : new Repository(db);
 	const weatherRegistry = new WeatherRegistry(repository.weatherSources);
+	const customGraphics = new CustomGraphicsRuntime(repository.customGraphics, config.timeZone);
 	const weatherDemand = new WeatherDemandCoordinator(
 		weatherRegistry,
 		Date.now,
@@ -386,6 +389,14 @@ export async function buildApp(
 			logs.logger.warn('Graphics weather renderer unavailable');
 			return undefined;
 		});
+		playout.customGraphics = await openCustomGraphicsCanvas(
+			customGraphics,
+			channelId => playout.consumerActive(channelId),
+			() => playback.canPrepareWeatherPosters(),
+		).catch(() => {
+			logs.logger.warn('Custom Layer renderer unavailable');
+			return undefined;
+		});
 		if (playout.graphicsWeather) {
 			const renderer = playout.graphicsWeather;
 			weatherDemand.preparePosters = (targets, now) => {
@@ -419,6 +430,8 @@ export async function buildApp(
 		weatherDemand.close();
 		weatherRegistry.close();
 		await playout.graphicsWeather?.close();
+		await playout.customGraphics?.close();
+		customGraphics.close();
 		await mediaStreams.close();
 		await timelineMaterializer.close();
 		await schedulingWorkers.close();
@@ -449,6 +462,7 @@ export async function buildApp(
 		...(restartAfterRestore ? { restartAfterRestore } : {}),
 		aiSettings,
 		weatherRegistry,
+		customGraphics,
 		requestEmbeddingWork: (includeMedia, concepts) => embeddings.requestPreferences(includeMedia, concepts),
 		playout,
 		config,

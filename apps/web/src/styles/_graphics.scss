@@ -436,6 +436,66 @@
 	}
 }
 
+.custom-graphics-library,
+.custom-graphics-fields {
+	display: grid;
+	gap: 1rem;
+}
+
+.custom-graphics-library-actions {
+	display: flex;
+	justify-content: flex-end;
+}
+
+.custom-graphics-fields {
+	padding: 1.25rem;
+
+	textarea {
+		font-family: var(--font-mono, monospace);
+		resize: vertical;
+	}
+
+	.graphics-full-row {
+		grid-column: 1 / -1;
+	}
+}
+
+.custom-graphics-test {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	align-items: start;
+	justify-items: start;
+	gap: 0.75rem;
+
+	img {
+		max-width: 100%;
+		max-height: 16rem;
+		object-fit: contain;
+	}
+
+	p {
+		margin: 0;
+	}
+}
+
+.graphics-custom-preview {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+
+.graphics-custom-placeholder {
+	display: grid;
+	place-items: center;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	border: 1px dashed var(--color-accent);
+	background: rgb(0 0 0 / 45%);
+	color: white;
+	text-align: center;
+}
+
 .graphics-layer-stack {
 	display: flex;
 	flex-direction: column;
@@ -486,24 +546,80 @@
 }
 
 .graphics-layer-add-menu {
+	--layer-menu-edge: 8px;
+	--layer-menu-width: min(13rem, calc(100dvw - 2 * var(--layer-menu-edge)));
+
 	position: fixed;
-	inset: auto;
+	inset: var(--layer-menu-edge) auto auto;
+	left: clamp(var(--layer-menu-edge), var(--layer-menu-anchor-left), calc(100dvw - var(--layer-menu-width) - var(--layer-menu-edge)));
 	margin: 0;
 	padding: 4px;
-	overflow: auto;
+	inline-size: var(--layer-menu-width);
+	block-size: max-content;
+	max-block-size: calc(100dvh - 2 * var(--layer-menu-edge));
+	// Keep the menu above its trigger when it fits and let it extend down when space is tight.
+	translate: 0 max(0px, calc(var(--layer-menu-anchor-top) - var(--layer-menu-edge) - 4px - 100%));
+	overflow: hidden auto;
 	border: 1px solid var(--color-control);
 	border-radius: var(--radius-control);
 	background: var(--color-surface);
 	box-shadow: var(--shadow-popover);
 
 	&:popover-open {
-		display: grid;
-		gap: 2px;
+		display: block;
+	}
+}
+
+.graphics-layer-menu-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	inline-size: 100%;
+	min-block-size: 34px;
+	padding: 7px 9px;
+	border: 0;
+	border-radius: var(--radius-small);
+	color: var(--color-text);
+	background: transparent;
+	font-size: var(--font-control);
+	line-height: var(--line-control);
+	text-align: start;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+
+	&:hover,
+	&:focus-visible {
+		background: var(--color-hover);
 	}
 
-	.button {
-		justify-content: start;
-		padding-inline: 10px;
+	svg {
+		flex-shrink: 0;
+	}
+}
+
+.graphics-layer-menu-disclosure {
+	margin-inline-start: auto;
+	color: var(--color-secondary);
+}
+
+.graphics-layer-menu-header {
+	position: sticky;
+	inset-block-start: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	margin-block-end: 4px;
+	padding-block-end: 2px;
+	padding-inline-end: 10px;
+	border-block-end: 1px solid var(--color-line);
+	background: var(--color-surface);
+	font-size: var(--font-control);
+	font-weight: var(--weight-semibold);
+
+	.icon-button {
+		inline-size: 34px;
+		block-size: 34px;
 	}
 }
 

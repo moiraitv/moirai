@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
-import { ArrowDown, ArrowUp, Clock3, CloudSun, Copy, Eye, EyeOff, Image, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
+import { ArrowDown, ArrowUp, Braces, Clock3, CloudSun, Copy, Eye, EyeOff, Image, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
 import { emptyGraphicsContext, graphicsDraftSchema, graphicsExampleIds, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
 import { isMap, isSeq } from 'yaml';
 import { ApiError, api, request } from '../api';
@@ -15,11 +15,15 @@ import GraphicsSample from '../components/graphics/GraphicsSample.vue';
 import GraphicsCanvas from '../components/graphics/GraphicsCanvas.vue';
 import GraphicsLayerAddMenu from '../components/graphics/GraphicsLayerAddMenu.vue';
 import { listWeatherSources } from '../weather-sources';
-import type { WeatherSourceSummary } from '@moirai/shared';
+import { listCustomGraphics } from '../custom-graphics';
+import { useCustomLayoutPreviews } from '../composables/useCustomLayoutPreviews';
+import type { CustomGraphicsSummary, WeatherSourceSummary } from '@moirai/shared';
+import CustomGraphicsPanel from '../components/graphics/CustomGraphicsPanel.vue';
 import GraphicsLayerInspector from '../components/graphics/GraphicsLayerInspector.vue';
 import GraphicsValuesInspector from '../components/graphics/GraphicsValuesInspector.vue';
 import LoadingState from '../components/LoadingState.vue';
 import PageHeader from '../components/PageHeader.vue';
+import SettingsTabs from '../components/SettingsTabs.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import TwoStepActionButton from '../components/TwoStepActionButton.vue';
@@ -38,10 +42,21 @@ const exampleDescriptions = new Map<string, string>([
 
 const route = useRoute();
 const router = useRouter();
+/** Keep existing preset routes and expose the library at a distinct URL. */
+const tabs = [
+	{ id: 'presets', label: 'Graphics Presets', to: '/graphics' },
+	{ id: 'custom', label: 'Custom Layers', to: '/graphics/custom-layers' },
+];
+const activeTab = computed({
+	get: () => route.meta.customGraphics ? 'custom' : 'presets',
+	set: (tab: string) => {
+		void router.push(tab === 'custom' ? '/graphics/custom-layers' : '/graphics');
+	},
+});
 const presets = ref<GraphicsPreset[]>([]);
 const cards = computed(() => presets.value.map(preset => {
 	const layers = readGraphicsDraft(preset.yaml).data?.layers ?? [];
-	const timed = layers.find(layer => !layer.hidden
+	const timed = layers.find(layer => !layer.hidden && layer.kind !== 'custom'
 		&& (layer.timing.mode === 'once' || (layer.timing.mode === 'periodic' && layer.timing.clock === 'content')))?.timing;
 	const elapsedMs = timed && timed.mode !== 'always' ? timed.phase + timed.fade + timed.hold / 2 : 5000;
 	return { preset, layers, elapsedMs };
@@ -49,6 +64,8 @@ const cards = computed(() => presets.value.map(preset => {
 const assets = ref<GraphicsAsset[]>([]);
 const weatherSources = ref<WeatherSourceSummary[]>();
 const weatherSourcesError = ref('');
+const customLayers = ref<CustomGraphicsSummary[]>();
+const customError = ref('');
 const channels = ref<Channel[]>([]);
 const loaded = ref(false);
 const loadingError = ref('');
@@ -148,6 +165,11 @@ const dirty = computed(() => !protectedPreset.value && (name.value !== baseline.
 const draft = computed(() => readGraphicsDraft(source.value));
 const layers = computed(() => draft.value.data?.layers ?? []);
 const visibleLayers = computed(() => layers.value.filter(layer => !layer.hidden));
+const { images: customLayoutImages, errorFor: customLayoutError } = useCustomLayoutPreviews(
+	() => editing.value && mode.value === 'visual' ? visibleLayers.value : [],
+	() => ({ elapsedMs: elapsed.value, context: canvasContext.value, at: previewMetadata.value?.position?.at }),
+	() => Boolean(frame.value || previewProgress.value || previewMetadataLoading.value),
+);
 /** Present the layer stack front to back while the draft stays in draw order. */
 const layerStack = computed(() => layers.value.slice().reverse());
 const hasWallClockLayers = computed(() => visibleLayers.value.some(layer => layer.timing.mode === 'periodic' && layer.timing.clock === 'wall'));
@@ -159,13 +181,15 @@ const previewLimit = computed(() => Math.min(86_400_000, visibleLayers.value.red
 	return Math.max(limit, timing.mode === 'once' ? timing.phase + timing.hold + 2 * timing.fade : timing.phase + timing.frequency);
 }, 60_000)));
 const currentLayer = computed(() => layers.value.find(layer => layer.id === selected.value) ?? layerStack.value[0]);
+const customLayoutNotice = computed(() => customLayoutError(currentLayer.value?.id));
 const currentLayerIndex = computed(() => layers.value.findIndex(layer => layer.id === currentLayer.value?.id));
 const currentStackIndex = computed(() => layerStack.value.findIndex(layer => layer.id === currentLayer.value?.id));
 const layerLimitReached = computed(() => layers.value.length >= MAX_GRAPHICS_LAYERS);
 const canRemoveLayer = computed(() => Boolean(currentLayer.value) && !layers.value.some(layer => layer.attachment?.layerId === currentLayer.value?.id));
 const valid = computed(() => Boolean(draft.value.data) && graphicsDraftSchema.safeParse({ name: name.value, yaml: source.value }).success
 	&& layers.value.every(layer => layer.kind === 'media' ? assets.value.some(asset => asset.id === layer.assetId && asset.kind !== 'font')
-		: layer.kind !== 'text' || [layer.style, ...Object.values(layer.styles ?? {})].every(style => !style.fontId || assets.value.some(asset => asset.id === style.fontId && asset.kind === 'font'))));
+		: layer.kind === 'custom' ? customLayers.value?.some(item => item.id === layer.customLayerId)
+			: layer.kind !== 'text' || [layer.style, ...Object.values(layer.styles ?? {})].every(style => !style.fontId || assets.value.some(asset => asset.id === style.fontId && asset.kind === 'font'))));
 let previewRequest: AbortController | undefined;
 let opener: HTMLElement | null = null;
 
@@ -173,6 +197,9 @@ let opener: HTMLElement | null = null;
 function layerLabel(layer: GraphicsLayer): string {
 	if (layer.name) {
 		return layer.name;
+	}
+	if (layer.kind === 'custom') {
+		return customLayers.value?.find(item => item.id === layer.customLayerId)?.name ?? 'Custom Layer';
 	}
 	if (layer.kind === 'media') {
 		return assets.value.find(asset => asset.id === layer.assetId)?.name ?? 'Missing media';
@@ -210,6 +237,17 @@ async function loadWeatherSources(): Promise<void> {
 	}
 	catch (cause) {
 		weatherSourcesError.value = errorMessage(cause);
+	}
+}
+
+/** Refresh named references after returning from the library tab. */
+async function loadCustomLayers(): Promise<void> {
+	customError.value = '';
+	try {
+		customLayers.value = await listCustomGraphics();
+	}
+	catch (cause) {
+		customError.value = errorMessage(cause);
 	}
 }
 
@@ -430,21 +468,22 @@ function patchLayer(changes: Record<string, unknown>, id = currentLayer.value?.i
 }
 
 /** Insert a valid starter layer and select it for editing. */
-function addLayer(kind: GraphicsLayer['kind']): void {
+function addLayer(kind: GraphicsLayer['kind'], customId?: string): void {
 	const yaml = draft.value.yaml;
 	const asset = assets.value.find(item => item.kind !== 'font');
-	if (!yaml || layerLimitReached.value || (kind === 'media' && !asset)) {
+	if (!yaml || layerLimitReached.value || (kind === 'media' && !asset) || (kind === 'custom' && !customId)) {
 		return;
 	}
 	const id = randomUuid();
 	const defaults = { id, anchor: 'bottom_left', horizontalMargin: 5, verticalMargin: 5, opacity: 100, withinSource: false, timing: { mode: 'always' } };
-	yaml.addIn(['layers'], kind === 'text' ? { ...defaults, kind, text: 'Now Playing: {{ now.title }}', style: { size: 48, color: '#FFFFFF' } }
-		: kind === 'shape' ? { ...defaults, kind, width: 30, shape: { primitive: 'roundedRectangle', width: 576, height: 120, fill: '#103C36', stroke: '#FFFFFF', strokeWidth: 0, radius: 16 } }
-			: kind === 'clock' ? { ...defaults, kind, anchor: 'top_right', width: 20, badge: { color: '#FFFFFF', background: '#0B1F35', backgroundOpacity: 90 } }
-				: kind === 'weather' ? { ...defaults, kind, anchor: 'center', horizontalMargin: 0, verticalMargin: 0, width: 40, height: 36,
-					weather: { source: 'mock', location: { latitude: 37.323, longitude: -122.032 }, units: 'imperial',
-						presentation: { mode: 'current' }, fields: ['conditions', 'temperature', 'wind'], unavailable: 'hide' } }
-					: { ...defaults, kind, assetId: asset!.id, width: 15 });
+	yaml.addIn(['layers'], kind === 'custom' ? { ...defaults, kind, customLayerId: customId, width: 30, height: 15 }
+		: kind === 'text' ? { ...defaults, kind, text: 'Now Playing: {{ now.title }}', style: { size: 48, color: '#FFFFFF' } }
+			: kind === 'shape' ? { ...defaults, kind, width: 30, shape: { primitive: 'roundedRectangle', width: 576, height: 120, fill: '#103C36', stroke: '#FFFFFF', strokeWidth: 0, radius: 16 } }
+				: kind === 'clock' ? { ...defaults, kind, anchor: 'top_right', width: 20, badge: { color: '#FFFFFF', background: '#0B1F35', backgroundOpacity: 90 } }
+					: kind === 'weather' ? { ...defaults, kind, anchor: 'center', horizontalMargin: 0, verticalMargin: 0, width: 40, height: 36,
+						weather: { source: 'mock', location: { latitude: 37.323, longitude: -122.032 }, units: 'imperial',
+							presentation: { mode: 'current' }, fields: ['conditions', 'temperature', 'wind'], unavailable: 'hide' } }
+						: { ...defaults, kind, assetId: asset!.id, width: 15 });
 	updateSource(yaml.toString());
 	selected.value = id;
 }
@@ -542,9 +581,16 @@ function updateWeatherMotion(event: MediaQueryListEvent): void {
 
 onMounted(() => {
 	motionPreference.addEventListener('change', updateWeatherMotion);
-	void load();
-	void loadWeatherSources();
 });
+watch(activeTab, tab => {
+	if (tab === 'presets') {
+		if (!loaded.value) {
+			void load();
+			void loadWeatherSources();
+		}
+		void loadCustomLayers();
+	}
+}, { immediate: true });
 onBeforeUnmount(() => {
 	motionPreference.removeEventListener('change', updateWeatherMotion);
 	clearFrame();
@@ -585,24 +631,29 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 <template>
 	<div>
 		<PageHeader title="Graphics" description="Design reusable channel watermarks, animated overlays, and programme graphics. Each preset is shown on the sample channel.">
-			<button type="button" class="button" :disabled="!loaded" @click="openEditor('new')"><Plus :size="20" /> New Graphics Preset</button>
+			<button v-if="activeTab === 'presets'" type="button" class="button" :disabled="!loaded" @click="openEditor('new')"><Plus :size="20" /> New Graphics Preset</button>
 		</PageHeader>
-		<LoadingState v-if="!loaded && !loadingError" label="Loading graphics presets…" />
-		<p v-if="loadingError" class="notice error" role="alert">{{ loadingError }} <button type="button" @click="load">Retry</button></p>
-		<div v-if="loaded" class="graphics-gallery">
-			<article v-for="{ preset, layers: cardLayers, elapsedMs } in cards" :key="preset.id" class="panel graphics-preset-card">
-				<GraphicsSample :key="preset.yaml" :preset-id="preset.id" :layers="cardLayers" :assets="assets" :elapsed-ms="elapsedMs" :enabled="!editing" />
-				<div class="graphics-preset-copy">
-					<header><h2>{{ preset.name }}</h2><span v-if="preset.protected" class="encoding-profile-badge builtin-badge">Example</span></header>
-					<p>{{ exampleDescriptions.get(preset.id) ?? (cardLayers.length === 1 ? '1 layer' : `${cardLayers.length} layers`) }}</p>
+		<SettingsTabs v-model="activeTab" :sections="tabs" label="Graphics sections">
+			<template #presets>
+				<LoadingState v-if="!loaded && !loadingError" label="Loading graphics presets…" />
+				<p v-if="loadingError" class="notice error" role="alert">{{ loadingError }} <button type="button" @click="load">Retry</button></p>
+				<div v-if="loaded" class="graphics-gallery">
+					<article v-for="{ preset, layers: cardLayers, elapsedMs } in cards" :key="preset.id" class="panel graphics-preset-card">
+						<GraphicsSample :key="preset.yaml" :preset-id="preset.id" :layers="cardLayers.filter(layer => layer.kind !== 'custom')" :assets="assets" :elapsed-ms="elapsedMs" :enabled="!editing && activeTab === 'presets'" />
+						<div class="graphics-preset-copy">
+							<header><h2>{{ preset.name }}</h2><span v-if="preset.protected" class="encoding-profile-badge builtin-badge">Example</span></header>
+							<p>{{ exampleDescriptions.get(preset.id) ?? (cardLayers.length === 1 ? '1 layer' : `${cardLayers.length} layers`) }}</p>
+						</div>
+						<div class="graphics-preset-actions">
+							<button type="button" class="button secondary" @click="openEditor(preset.id)"><component :is="preset.protected ? Eye : Pencil" :size="18" aria-hidden="true" />{{ preset.protected ? 'Preview' : 'Edit' }}</button>
+							<button type="button" class="button secondary" @click="openEditor('new', preset.id)"><Copy :size="18" aria-hidden="true" />Duplicate</button>
+						</div>
+					</article>
 				</div>
-				<div class="graphics-preset-actions">
-					<button type="button" class="button secondary" @click="openEditor(preset.id)"><component :is="preset.protected ? Eye : Pencil" :size="18" aria-hidden="true" />{{ preset.protected ? 'Preview' : 'Edit' }}</button>
-					<button type="button" class="button secondary" @click="openEditor('new', preset.id)"><Copy :size="18" aria-hidden="true" />Duplicate</button>
-				</div>
-			</article>
-		</div>
-		<div v-if="editing" class="moirai-dialog-backdrop" @click.self="close">
+			</template>
+			<template #custom><CustomGraphicsPanel v-if="activeTab === 'custom'" /></template>
+		</SettingsTabs>
+		<div v-if="editing && activeTab === 'presets'" class="moirai-dialog-backdrop" @click.self="close">
 			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal graphics-editor" role="dialog" aria-modal="true" aria-labelledby="graphics-editor-title" @submit.prevent="save()" @keydown.esc="dismissValues">
 				<ResourceEditorHeader close-label="Close graphics preset" :disabled="busy" @close="close">
 					<h2 id="graphics-editor-title" :class="{ 'sr-only': !protectedPreset && (active || route.params.id === 'new') }">{{ name.trim() || 'New Graphics Preset' }}</h2>
@@ -629,7 +680,7 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 							<div class="graphics-monitor">
 								<GraphicsCanvas
 									:layers="layers" :assets="assets" :selected="currentLayer?.id ?? ''" :disabled="protectedPreset" :elapsed-ms="elapsed" :frame="frame" :context="canvasContext"
-									:animate-weather="animateWeather && !frame"
+									:animate-weather="animateWeather && !frame" :custom-previews="customLayoutImages"
 									@select="selected = $event" @patch="(id, changes) => patchLayer(changes, id)">
 									<div class="graphics-preview-progress" role="status">
 										<span v-if="previewProgress" class="graphics-preview-progress-badge">
@@ -681,10 +732,10 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 										<p v-if="!layers.length" class="graphics-empty-layers">Use + to add your first layer.</p>
 										<div v-for="(layer, index) in layerStack" :key="layer.id" class="graphics-layer-row" :class="{ 'is-selected': layer.id === currentLayer?.id }">
 											<button type="button" class="graphics-layer-select" :aria-pressed="layer.id === currentLayer?.id" @click="selected = layer.id">
-												<span class="graphics-layer-icon" :data-kind="layer.kind"><component :is="layer.kind === 'text' ? Type : layer.kind === 'shape' ? Shapes : layer.kind === 'clock' ? Clock3 : layer.kind === 'weather' ? CloudSun : Image" :size="18" aria-hidden="true" /></span>
+												<span class="graphics-layer-icon" :data-kind="layer.kind"><component :is="layer.kind === 'text' ? Type : layer.kind === 'shape' ? Shapes : layer.kind === 'clock' ? Clock3 : layer.kind === 'weather' ? CloudSun : layer.kind === 'custom' ? Braces : Image" :size="18" aria-hidden="true" /></span>
 												<span class="graphics-layer-copy">
 													<strong>{{ index + 1 }}. {{ layerLabel(layer) }}</strong>
-													<small aria-hidden="true">{{ layer.kind === 'text' ? (layer.text.includes('{{') ? 'Liquid template' : 'Styled text') : layer.kind === 'shape' ? 'Vector shape' : layer.kind === 'clock' ? 'Broadcast time' : layer.kind === 'weather' ? (layer.weather.presentation.mode === 'current' ? 'Current conditions' : 'Daily forecast') : 'Managed media' }}</small>
+													<small aria-hidden="true">{{ layer.kind === 'text' ? (layer.text.includes('{{') ? 'Liquid template' : 'Styled text') : layer.kind === 'shape' ? 'Vector shape' : layer.kind === 'clock' ? 'Broadcast time' : layer.kind === 'weather' ? (layer.weather.presentation.mode === 'current' ? 'Current conditions' : 'Daily forecast') : layer.kind === 'custom' ? 'Custom Layer' : 'Managed media' }}</small>
 												</span>
 											</button>
 											<button
@@ -695,7 +746,7 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 										</div>
 									</div>
 									<div class="graphics-layer-tools" role="group" aria-label="Layer actions">
-										<GraphicsLayerAddMenu :disabled="protectedPreset || layerLimitReached" @add="addLayer" />
+										<GraphicsLayerAddMenu :disabled="protectedPreset || layerLimitReached" :custom-layers="customLayers" :custom-error="customError" @add="addLayer" @retry="loadCustomLayers" />
 										<TwoStepActionButton :key="currentLayer?.id ?? ''" class="button graphics-layer-tool" label="Remove layer" confirm-label="Confirm remove layer" :disabled="protectedPreset || !canRemoveLayer" @confirm="rearrange()"><Minus :size="17" aria-hidden="true" /></TwoStepActionButton>
 										<button type="button" class="button graphics-layer-tool" aria-label="Duplicate layer" title="Duplicate layer" :disabled="protectedPreset || !currentLayer || layerLimitReached" @click="duplicateLayer"><Copy :size="16" aria-hidden="true" /></button>
 									</div>
@@ -705,7 +756,8 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 									<button type="button" class="button secondary" :disabled="!currentLayer || currentLayer === layers.at(-1)" @click="rearrange(1)"><ArrowUp :size="16" aria-hidden="true" /> Move higher</button>
 								</div>
 								<div v-if="currentLayer" :key="currentLayer.id" class="graphics-layer-settings-scroll" role="region" aria-label="Layer settings" tabindex="0">
-									<GraphicsLayerInspector :layer="currentLayer" :layers="layerStack" :assets="assets" :disabled="protectedPreset" :weather-sources="weatherSources" :weather-sources-error="weatherSourcesError" @retry-weather-sources="loadWeatherSources" @patch="patchLayer($event)" @upload-media="upload" />
+									<p v-if="customLayoutNotice" class="notice warning" role="status">{{ customLayoutNotice }}</p>
+									<GraphicsLayerInspector :layer="currentLayer" :layers="layerStack" :assets="assets" :disabled="protectedPreset" :weather-sources="weatherSources" :weather-sources-error="weatherSourcesError" :custom-layers="customLayers" @retry-weather-sources="loadWeatherSources" @patch="patchLayer($event)" @upload-media="upload" />
 								</div>
 							</section>
 							<p v-if="draft.error" class="notice error" role="alert">{{ draft.error }}</p>

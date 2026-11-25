@@ -1,4 +1,6 @@
 import { createWeatherSampleRenderer, prepareWeatherStill } from './weather.js';
+import { prepareCustomStill } from './custom-canvas.js';
+import type { CustomGraphicsRuntime } from './custom-runtime.js';
 import { captureExternalGraphicsFrame, type GraphicsExternalPreview } from './preview-external.js';
 import { resolveGraphicsPreviewPosition, type GraphicsPreviewPosition } from './preview-context.js';
 import { openGraphicsClock, prepareClockStill, type GraphicsClock } from './clock.js';
@@ -17,7 +19,7 @@ import { selectVideo } from '../playback/audio-selection.js';
 import { playoutItems } from '../playback/playout-output.js';
 import { graphicsFolder, runGraphicsProcess } from './assets.js';
 import { GraphicsSnapshots } from './snapshots.js';
-import { needsGraphicsContext, prepareGraphicsLayer, sampleGraphicsContext } from './render.js';
+import { needsCustomGraphicsContext, needsGraphicsContext, prepareGraphicsLayer, sampleGraphicsContext } from './render.js';
 import { GraphicsAttachmentBoundsUnavailable, outputGeometry, transformedGraphics } from './transforms.js';
 
 /** Allow a single disposable engine so preview work cannot saturate playback. */
@@ -85,14 +87,14 @@ export function graphicsPreviewOpacity(layer: GraphicsLayer, startMs: number, el
 export class GraphicsPreviewMediaUnavailable extends Error {}
 
 /** Render a short isolated Next playout at the requested point in its timeline. */
-export async function renderGraphicsPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers = false, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }): Promise<Buffer> {
+export async function renderGraphicsPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers = false, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }, custom?: CustomGraphicsRuntime): Promise<Buffer> {
 	if (previewActive) {
 		throw new GraphicsPreviewBusyError();
 	}
 	previewActive = true;
 	try {
 		await sampleActive?.catch(() => undefined);
-		return await renderPreview(config, repository, document, channel, elapsedMs, showWallClockLayers, false, onWarning, position, external);
+		return await renderPreview(config, repository, document, channel, elapsedMs, showWallClockLayers, false, onWarning, position, external, custom);
 	}
 	finally {
 		previewActive = false;
@@ -104,10 +106,11 @@ export async function renderGraphicsSampleClip(config: AppConfig, repository: Re
 	if (previewActive || sampleActive) {
 		throw new GraphicsPreviewBusyError();
 	}
-	const visible = document.layers.filter(({ hidden, timing }) => !hidden && (timing.mode !== 'periodic' || timing.clock === 'wall' || timing.phase < (timing.cutoff ?? Infinity)));
+	const galleryLayers = document.layers.filter(layer => layer.kind !== 'custom');
+	const visible = galleryLayers.filter(({ hidden, timing }) => !hidden && (timing.mode !== 'periodic' || timing.clock === 'wall' || timing.phase < (timing.cutoff ?? Infinity)));
 	const firstPhase = Math.min(...visible.flatMap(({ timing }) => timing.mode === 'always' ? [] : [timing.phase]));
 	const leadIn = Number.isFinite(firstPhase) ? Math.max(0, firstPhase - 500) : 0;
-	const layers = document.layers.map((layer): GraphicsLayer => {
+	const layers = galleryLayers.map((layer): GraphicsLayer => {
 		const { timing } = layer;
 		if (layer.hidden) {
 			return layer;
@@ -134,7 +137,7 @@ export async function renderGraphicsSampleClip(config: AppConfig, repository: Re
 }
 
 /** Run an admitted preview in an isolated Next process. */
-async function renderPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers: boolean, clip: boolean, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }): Promise<Buffer> {
+async function renderPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers: boolean, clip: boolean, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }, custom?: CustomGraphicsRuntime): Promise<Buffer> {
 	let folder: string | undefined;
 	let clock: GraphicsClock | undefined;
 	let renderWeatherSample: Awaited<ReturnType<typeof createWeatherSampleRenderer>> | undefined;
@@ -146,14 +149,14 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		const visibleLayers = renderLayers.filter(layer => !layer.hidden);
 		stage = 'source';
 		let context = sampleGraphicsContext;
-		const hasClock = visibleLayers.some(layer => layer.kind === 'clock');
-		let startMs = hasClock ? graphicsSampleStart : Date.parse('2026-01-01T14:00:00Z');
+		const usesSampleClock = visibleLayers.some(layer => layer.kind === 'clock' || layer.kind === 'custom');
+		let startMs = usesSampleClock ? graphicsSampleStart : Date.parse('2026-01-01T14:00:00Z');
 		let virtualStart = startMs + elapsedMs;
 		const renderDuration = clip ? 6_000 : 4_000;
 		const ffmpeg = channel?.ffmpegPath ?? 'ffmpeg';
 		let media: EtvLocalPlayoutItem[] = [];
 		if (channel) {
-			const needsLabels = renderLayers.some(needsGraphicsContext);
+			const needsLabels = renderLayers.some(layer => needsGraphicsContext(layer) || needsCustomGraphicsContext(layer));
 			const selected = position ?? await resolveGraphicsPreviewPosition(
 				repository,
 				channel,
@@ -233,6 +236,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		const nativeSize = !video.width || !video.height;
 		const { frame: { width, height } } = await outputGeometry(video, primary, false, ffprobe);
 		stage = 'layers';
+		const customRenders = new Map<string, Promise<Buffer>>();
 		const transformed = transformedGraphics(
 			graphicsFolder(config.dataDir),
 			renderLayers,
@@ -268,6 +272,27 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				? layer.opacity
 				: graphicsPreviewOpacity(layer, startMs, virtualStart - startMs);
 			if (!(clip ? layer.opacity : opacity)) {
+				continue;
+			}
+			if (layer.kind === 'custom') {
+				if (custom) {
+					const image = await prepareCustomStill(
+						custom,
+						layer,
+						context,
+						virtualStart,
+						opacity,
+						video,
+						primary,
+						ffprobe,
+						snapshots,
+						external?.signal ?? AbortSignal.timeout(14_000),
+						customRenders,
+					);
+					if (image) {
+						graphics.push(image);
+					}
+				}
 				continue;
 			}
 			if (layer.kind === 'weather') {

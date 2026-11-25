@@ -2,7 +2,7 @@
 import { Upload } from '@lucide/vue';
 import { computed, nextTick, ref, useId } from 'vue';
 import { graphicsAnchors, graphicsShapes, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_TEXT_LENGTH, MIN_GRAPHICS_FADE_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsMedia, type GraphicsShapeGradient, type GuideTemplatePreviewValue } from '@moirai/shared';
-import type { WeatherSourceSummary } from '@moirai/shared';
+import type { CustomGraphicsSummary, WeatherSourceSummary } from '@moirai/shared';
 import GraphicsGradientEditor from './GraphicsGradientEditor.vue';
 import GraphicsWeatherInspector from './GraphicsWeatherInspector.vue';
 import GraphicsPicker from './GraphicsPicker.vue';
@@ -10,10 +10,11 @@ import GraphicsMediaThumbnail from './GraphicsMediaThumbnail.vue';
 import GuideTemplateValuesPopover from '../GuideTemplateValuesPopover.vue';
 import TwoStepActionButton from '../TwoStepActionButton.vue';
 
-const props = defineProps<{ layer: GraphicsLayer; layers: GraphicsLayer[]; assets: GraphicsAsset[]; disabled: boolean; weatherSources?: WeatherSourceSummary[] | undefined; weatherSourcesError?: string }>();
+const props = defineProps<{ layer: GraphicsLayer; layers: GraphicsLayer[]; assets: GraphicsAsset[]; disabled: boolean; weatherSources?: WeatherSourceSummary[] | undefined; weatherSourcesError?: string; customLayers?: CustomGraphicsSummary[] | undefined }>();
 const emit = defineEmits<{
 	'retry-weather-sources': []; patch: [changes: Record<string, unknown>]; uploadMedia: [event: Event, layerId: string] }>();
 const shapeGradient = computed(() => props.layer.kind === 'shape' ? props.layer.shape.gradient : undefined);
+const canvasPosition = computed(() => ['clock', 'weather', 'custom'].includes(props.layer.kind));
 const fillMode = computed(() => {
 	if (!shapeGradient.value) {
 		return 'solid';
@@ -70,7 +71,7 @@ const hasDependents = computed(() => props.layers.some(layer => layer.attachment
 const targets = computed(() => props.layers.filter(candidate => {
 	let target: GraphicsLayer | undefined = candidate;
 	while (target) {
-		if (target.id === props.layer.id || target.kind === 'clock' || target.kind === 'weather') {
+		if (target.id === props.layer.id || target.kind === 'clock' || target.kind === 'weather' || target.kind === 'custom') {
 			return false;
 		}
 		const parent: string | undefined = target.attachment?.layerId;
@@ -225,7 +226,7 @@ function patchGradient(gradient: GraphicsShapeGradient): void {
 
 <template>
 	<fieldset class="graphics-inspector form-grid" :disabled="disabled">
-		<legend>{{ { media: 'Media', text: 'Text', shape: 'Shape', clock: 'Clock', weather: 'Weather' }[layer.kind] }} layer settings</legend>
+		<legend>{{ { media: 'Media', text: 'Text', shape: 'Shape', clock: 'Clock', weather: 'Weather', custom: 'Custom' }[layer.kind] }} layer settings</legend>
 		<label class="graphics-full-row graphics-inspector-inline">
 			<span>Layer name</span>
 			<input type="text" :value="layer.name ?? ''" :maxlength="MAX_GRAPHICS_LAYER_NAME_LENGTH" placeholder="Optional" @change="renameLayer" />
@@ -272,6 +273,11 @@ function patchGradient(gradient: GraphicsShapeGradient): void {
 			</div>
 		</fieldset>
 		<GraphicsWeatherInspector v-if="layer.kind === 'weather'" :layer="layer" :sources="weatherSources" :sources-error="weatherSourcesError" @retry="emit('retry-weather-sources')" @patch="emit('patch', $event)" />
+		<div v-if="layer.kind === 'custom'" class="graphics-full-row">
+			<GraphicsPicker
+				label="Custom Layer" :model-value="layer.customLayerId" :disabled="disabled || !customLayers?.length"
+				:options="customLayers ?? []" @update:model-value="emit('patch', { customLayerId: $event })" />
+		</div>
 		<fieldset v-if="layer.kind === 'clock'" class="graphics-settings-group form-grid graphics-full-row">
 			<legend>Clock badge</legend>
 			<div class="graphics-property-row">
@@ -313,7 +319,7 @@ function patchGradient(gradient: GraphicsShapeGradient): void {
 		</template>
 		<fieldset class="graphics-settings-group form-grid graphics-full-row">
 			<legend>Layout</legend>
-			<label v-if="layer.kind !== 'clock' && layer.kind !== 'weather'" class="graphics-inspector-inline"><span>Anchor to</span>
+			<label v-if="!canvasPosition" class="graphics-inspector-inline"><span>Anchor to</span>
 				<select :value="layer.attachment?.layerId ?? ''" @change="setTarget(($event.target as HTMLSelectElement).value)">
 					<option value="">Frame or source</option>
 					<option v-for="target in targets" :key="target.id" :value="target.id">Layer {{ layers.indexOf(target) + 1 }} · {{ target.name ?? target.kind }}</option>
@@ -353,12 +359,12 @@ function patchGradient(gradient: GraphicsShapeGradient): void {
 			</div>
 			<div class="graphics-size-controls">
 				<label v-for="[key, label] in [['width', 'Width (%)'], ['opacity', 'Opacity (%)']] as const" :key="key">
-					<span>{{ label }}</span><input type="number" :min="key === 'width' ? (layer.kind === 'clock' ? 4 : 1) : 0" :max="key === 'width' && layer.kind === 'clock' ? 25 : 100" step="any" :placeholder="key === 'width' ? 'Original size' : undefined" :value="layer[key]" @change="emit('patch', { [key]: ($event.target as HTMLInputElement).value === '' && key === 'width' && layer.kind !== 'clock' && layer.kind !== 'weather' ? undefined : boundedNumber($event, Number(($event.target as HTMLInputElement).min), Number(($event.target as HTMLInputElement).max)) })" />
+					<span>{{ label }}</span><input type="number" :min="key === 'width' ? (layer.kind === 'clock' ? 4 : 1) : 0" :max="key === 'width' && layer.kind === 'clock' ? 25 : 100" step="any" :placeholder="key === 'width' && !canvasPosition ? 'Original size' : undefined" :value="layer[key]" @change="emit('patch', { [key]: ($event.target as HTMLInputElement).value === '' && key === 'width' && !canvasPosition ? undefined : boundedNumber($event, Number(($event.target as HTMLInputElement).min), Number(($event.target as HTMLInputElement).max)) })" />
 				</label>
-				<label v-if="layer.kind === 'weather' || layer.kind === 'shape'"><span>Height (%)</span><input type="number" min="1" max="100" step="any" :placeholder="layer.kind === 'shape' ? 'Keep proportions' : undefined" :value="layer.height" @change="emit('patch', { height: layer.kind === 'shape' && ($event.target as HTMLInputElement).value === '' ? undefined : boundedNumber($event, 1, 100) })" /></label>
+				<label v-if="layer.kind === 'weather' || layer.kind === 'shape' || layer.kind === 'custom'"><span>Height (%)</span><input type="number" min="1" max="100" step="any" :placeholder="layer.kind === 'shape' ? 'Keep proportions' : undefined" :value="layer.height" @change="emit('patch', { height: layer.kind === 'shape' && ($event.target as HTMLInputElement).value === '' ? undefined : boundedNumber($event, 1, 100) })" /></label>
 				<label v-if="!layer.attachment" class="graphics-checkbox" title="Align within source picture"><input type="checkbox" aria-label="Align within source picture" :checked="layer.withinSource" @change="emit('patch', { withinSource: ($event.target as HTMLInputElement).checked })" /> <span aria-hidden="true">Align</span></label>
 			</div>
-			<div v-if="layer.kind !== 'clock' && layer.kind !== 'weather'" class="graphics-property-row">
+			<div v-if="!canvasPosition" class="graphics-property-row">
 				<label><span>Rotation (°)</span><input type="number" min="-180" max="180" step="any" :value="layer.rotation ?? 0" @change="emit('patch', { rotation: boundedNumber($event, -180, 180) })" /></label>
 				<template v-if="layer.kind === 'shape'">
 					<label v-for="[key, label] in [['skewX', 'Skew X (°)'], ['skewY', 'Skew Y (°)']] as const" :key="key">

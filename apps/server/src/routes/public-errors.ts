@@ -3,6 +3,7 @@ import { DatabaseWriteQueueFullError } from '../repository/writer.js';
 import { MidRollPresetError } from '../repository/mid-roll-presets.js';
 import { MediaServerPersistenceError } from '../repository/media-servers.js';
 import { WeatherSourceError } from '../repository/weather-sources.js';
+import { CustomGraphicsError } from '../repository/custom-graphics.js';
 import { ExternalResolverError } from '../repository/external-resolvers.js';
 import { ExternalResolverExecutionError } from '../media/external-resolver-runtime.js';
 import { EncodingProfileError } from '../repository/encoding-profiles.js';
@@ -108,6 +109,7 @@ export function publicError(error: unknown, requestId: string): PublicError {
 		|| error instanceof EncodingProfileError
 		|| error instanceof ExternalResolverError
 		|| error instanceof WeatherSourceError
+		|| error instanceof CustomGraphicsError
 		|| error instanceof GuideTemplateError
 		|| error instanceof MidRollPresetError
 		|| error instanceof MediaServerPersistenceError

@@ -1,4 +1,5 @@
 import type { GraphicsWeather } from './weather.js';
+import type { CustomGraphicsCanvas } from './custom-canvas.js';
 import type { EtvGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import type { GraphicsSize } from '@moirai/shared';
 import type { GraphicsClock } from './clock.js';
@@ -104,11 +105,12 @@ export function resumeRtspGraphics(
 	clock?: Pick<GraphicsClock, 'resume'>,
 	weather?: Pick<GraphicsWeather, 'resume'>,
 	finish?: number,
+	custom?: Pick<CustomGraphicsCanvas, 'resume'>,
 ): RtspGraphicsLayer[] {
 	const elapsed = Math.max(0, resumedAt - published.start);
 	const windowFinish = Math.min(finish ?? Infinity, published.finish ?? Infinity);
 	return published.layers.flatMap(layer => {
-		const resumed = resumePlayoutGraphic(layer, published.start, elapsed, clock, weather, published.sizes, windowFinish);
+		const resumed = resumePlayoutGraphic(layer, published.start, elapsed, clock, weather, published.sizes, windowFinish, custom);
 		return resumed ? [resumed] : [];
 	});
 }
@@ -122,9 +124,14 @@ export function resumePlayoutGraphic(
 	weather?: Pick<GraphicsWeather, 'resume'>,
 	sizes?: ReadonlyMap<string, GraphicsSize>,
 	finish?: number,
+	custom?: Pick<CustomGraphicsCanvas, 'resume'>,
 	refreshWindow = false,
 ): RtspGraphicsLayer | null | undefined {
 	if (layer.kind === 'canvas') {
+		const customLayer = custom?.resume(layer, elapsed, finish);
+		if (customLayer !== undefined) {
+			return customLayer;
+		}
 		const weatherLayer = weather?.resume(layer, elapsed, finish, refreshWindow);
 		if (weatherLayer !== undefined) {
 			return weatherLayer;

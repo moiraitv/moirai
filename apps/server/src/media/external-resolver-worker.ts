@@ -9,9 +9,17 @@ interface WeatherMessage {
 	timeoutMs: number;
 }
 
+/** A networkless graphics script receives only JSON values supplied by the parent. */
+interface GraphicsMessage {
+	type: 'graphics';
+	script: string;
+	input: string;
+	timeoutMs: number;
+}
+
 /** Resolver initialization and HTTP responses from the trusted parent process. */
 type Message = { type: 'start'; input: string; script: string; timeoutMs: number }
-	| { type: 'http'; id: number; response: { status: number; text: string } | null } | WeatherMessage;
+	| { type: 'http'; id: number; response: { status: number; text: string } | null } | WeatherMessage | GraphicsMessage;
 
 /** Isolate a single invocation. Only plain values can cross the HTTP bridge. */
 async function run(message: Extract<Message, { type: 'start' }>): Promise<void> {
@@ -164,11 +172,54 @@ ${message.script}
 	process.send?.({ type: 'result', output });
 }
 
+/** Evaluate one synchronous renderer, then rasterize its bounded SVG in this disposable helper. */
+async function runGraphics(message: GraphicsMessage): Promise<void> {
+	// The source worker uses Node's type stripping, while esbuild bundles the production import.
+	const { customSvgLimits, rasterCustomSvg } = import.meta.url.endsWith('.ts')
+		? await import(new URL('../graphics/custom-svg.ts', import.meta.url).href) as typeof import('../graphics/custom-svg.js')
+		: await import('../graphics/custom-svg.js');
+	const runtime = (await getQuickJS()).newRuntime();
+	runtime.setMemoryLimit(24 * 1024 * 1024);
+	runtime.setMaxStackSize(256 * 1024);
+	runtime.setInterruptHandler(shouldInterruptAfterDeadline(Date.now() + message.timeoutMs));
+	const vm = runtime.newContext();
+	const invoke = vm.unwrapResult(vm.evalCode(`(() => {
+		const parse = JSON.parse;
+		return (render, input) => {
+			const [context, response] = parse(input);
+			const svg = render(context, response);
+			return typeof svg === 'string' && svg.length <= ${customSvgLimits.bytes} ? svg : '';
+		};
+	})()`));
+	const render = vm.unwrapResult(vm.evalCode(`"use strict";\n${message.script}\n;render`));
+	const input = vm.newString(message.input);
+	const result = vm.unwrapResult(vm.callFunction(invoke, vm.undefined, render, input));
+	const svg = vm.getString(result);
+	result.dispose();
+	input.dispose();
+	render.dispose();
+	invoke.dispose();
+	vm.dispose();
+	runtime.dispose();
+
+	try {
+		const png = await rasterCustomSvg(svg);
+		process.send?.({ type: 'result', output: png.toString('base64') });
+	}
+	catch (error) {
+		const timedOut = error instanceof Error && /timeout|timed out/iu.test(error.message);
+		process.send?.({ type: timedOut ? 'render-timeout' : 'invalid-svg' });
+	}
+}
+
 process.once('message', (message: Message) => {
 	if (message.type === 'start') {
 		void run(message).catch(() => process.send?.({ type: 'failed' }));
 	}
 	else if (message.type === 'weather') {
 		void runWeather(message).catch(() => process.send?.({ type: 'failed' }));
+	}
+	else if (message.type === 'graphics') {
+		void runGraphics(message).catch(() => process.send?.({ type: 'failed' }));
 	}
 });

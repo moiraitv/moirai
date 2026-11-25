@@ -1,7 +1,8 @@
 import type { GraphicsWeather } from '../graphics/weather.js';
+import type { CustomGraphicsCanvas } from '../graphics/custom-canvas.js';
 import type { WeatherDemand, WeatherDemandCoordinator } from '../weather/demand.js';
 import type { GraphicsClock } from '../graphics/clock.js';
-import { ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS } from '@moirai/ersatztv-contract';
+import { ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS, type EtvCanvasGraphicsLayer } from '@moirai/ersatztv-contract';
 import { resumeRtspGraphics, type PublishedRtspGraphics, type RtspGraphicsLayer } from '../graphics/rtsp-playout.js';
 import { GraphicsSnapshots, type GraphicsSnapshotRetries } from '../graphics/snapshots.js';
 import { graphicsPreparationBudget, preparePlayoutGraphicsLabels } from '../graphics/segments.js';
@@ -87,6 +88,7 @@ export class PlayoutSynchronizer {
 
 	/** Weather sources are opened once for the committed playout lifecycle. */
 	graphicsWeather: GraphicsWeather | undefined;
+	customGraphics: CustomGraphicsCanvas | undefined;
 	/** Look up already measured external dimensions without waiting for upstream. */
 	externalGraphicsGeometry: ExternalMediaService['graphicsGeometry'] | undefined;
 	/** Schedule-driven cache shared by all channels. */
@@ -188,7 +190,7 @@ export class PlayoutSynchronizer {
 				const deadline = Number.isFinite(finish) ? finish + ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS : 0;
 				// Let the worker open the files after the callback response, even on a late tune.
 				published.usedUntil = Math.max(published.usedUntil ?? 0, deadline, now + 2 * ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS);
-				return resumeRtspGraphics(published, startedAt, this.graphicsClock, this.graphicsWeather, finish);
+				return resumeRtspGraphics(published, startedAt, this.graphicsClock, this.graphicsWeather, finish, this.customGraphics);
 			}
 		}
 		return undefined;
@@ -312,6 +314,7 @@ export class PlayoutSynchronizer {
 	async removeChannel(channelId: string): Promise<void> {
 		await this.active.get(channelId)?.catch(() => undefined);
 		this.weatherDemand?.replace(channelId, []);
+		this.customGraphics?.replace(channelId, []);
 		if (this.consumerActive(channelId)) {
 			return;
 		}
@@ -527,7 +530,7 @@ export class PlayoutSynchronizer {
 				});
 			}
 			const publication = await this.channelFiles(channel, guide, fallback, selections, streams, documents ?? undefined, graphics, weatherAvailable);
-			const { files: generated, usedGraphics, rtspGraphics, weatherDemands } = publication;
+			const { files: generated, usedGraphics, rtspGraphics, weatherDemands, customCanvases } = publication;
 			if (inputsChanged()) {
 				this.pending.add(channelId);
 				return resolvedFolder;
@@ -556,6 +559,7 @@ export class PlayoutSynchronizer {
 
 			for (const [filename, content] of generated) {
 				const destination = path.join(resolvedFolder, filename);
+				const canvases = customCanvases.get(filename);
 				try {
 					const existing = await lstat(destination);
 					if (existing.isFile() && !existing.isSymbolicLink()) {
@@ -566,6 +570,9 @@ export class PlayoutSynchronizer {
 							&& !existing.isSymbolicLink()
 							&& await readFile(destination, 'utf8') === content;
 					if (unchanged) {
+						if (canvases) {
+							this.customGraphics?.retain(canvases);
+						}
 						continue;
 					}
 				}
@@ -579,6 +586,9 @@ export class PlayoutSynchronizer {
 						await unlink(temporary);
 						this.pending.add(channelId);
 						return resolvedFolder;
+					}
+					if (canvases) {
+						this.customGraphics?.retain(canvases);
 					}
 					await rename(temporary, destination);
 				}
@@ -595,6 +605,7 @@ export class PlayoutSynchronizer {
 			}
 			this.finishRtspPublication(channelId, rtspGraphics);
 			this.weatherDemand?.replace(channelId, channel.enabled ? weatherDemands : []);
+			this.customGraphics?.replace(channelId, channel.enabled ? [...customCanvases.values()].flat() : []);
 			if (weatherChanged()) {
 				this.pending.add(channelId);
 			}
@@ -699,10 +710,11 @@ export class PlayoutSynchronizer {
 		prepared?: PreparedPlayoutDocuments,
 		graphics?: PlayoutPreparation['graphics'],
 		weatherAvailable: (source: string) => boolean = source => source === MOCK_WEATHER_SOURCE,
-	): Promise<{ files: Map<string, string>; usedGraphics: Map<string, number>; rtspGraphics: Map<string, PublishedRtspGraphics>; weatherDemands: WeatherDemand[] }> {
+	): Promise<{ files: Map<string, string>; usedGraphics: Map<string, number>; rtspGraphics: Map<string, PublishedRtspGraphics>; weatherDemands: WeatherDemand[]; customCanvases: Map<string, EtvCanvasGraphicsLayer[]> }> {
 		let usedGraphics = new Map<string, number>();
 		let rtspGraphics = new Map<string, PublishedRtspGraphics>();
 		let weatherDemands: WeatherDemand[] = [];
+		let customCanvases = new Map<string, EtvCanvasGraphicsLayer[]>();
 		const files = new Map<string, string>();
 		const input: Parameters<typeof buildEtvPlayoutFiles> = [[channel], guide,
 			new Map([[channel.id, fallback]]), subtitles, streams?.audio, streams?.video,
@@ -730,11 +742,13 @@ export class PlayoutSynchronizer {
 					this.externalGraphicsGeometry,
 					this.remoteMedia,
 					prepared?.remoteVideoGeometry ?? streams?.remoteVideoGeometry,
+					this.customGraphics,
 				);
 				generated = result.files;
 				usedGraphics = result.used;
 				rtspGraphics = result.rtspGraphics;
 				weatherDemands = result.weatherDemands;
+				customCanvases = result.customCanvases;
 				for (const file of usedGraphics.keys()) {
 					retries.warmed.delete(path.basename(file));
 				}
@@ -760,6 +774,7 @@ export class PlayoutSynchronizer {
 
 			files.set(filename, content);
 		}
-		return { files, usedGraphics, rtspGraphics, weatherDemands };
+		return { files, usedGraphics, rtspGraphics, weatherDemands,
+			customCanvases: new Map([...customCanvases].map(([file, canvases]) => [path.posix.basename(file), canvases])) };
 	}
 }

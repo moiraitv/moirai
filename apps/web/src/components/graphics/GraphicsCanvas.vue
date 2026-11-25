@@ -3,9 +3,9 @@ import { Context, Liquid } from 'liquidjs';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import sampleStill from '../../../../server/assets/graphics-preview.jpg';
 import { useChannelsStore } from '../../stores/channels';
-import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsTextStyle } from '@moirai/shared';
+import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsLayoutSize, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsTextStyle } from '@moirai/shared';
 
-const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean; animateWeather?: boolean }>();
+const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean; animateWeather?: boolean; customPreviews?: ReadonlyMap<string, string> }>();
 const emit = defineEmits<{ select: [id: string]; patch: [id: string, changes: Record<string, unknown>] }>();
 const stage = ref<HTMLElement>();
 const channelsStore = useChannelsStore();
@@ -29,7 +29,7 @@ for (const tag of ['include', 'render', 'layout']) {
 /** Use the same deterministic zone as the sample video renderer. */
 const clockFormatter = graphicsTimeFormatter('UTC', true);
 /** A common editing coordinate system for the sample frame. */
-const frameSize = { width: 1920, height: 1080 };
+const frameSize = graphicsLayoutSize;
 /** The same posters and transparent loops used by the on-air renderer. */
 const weatherArt = import.meta.glob<string>('../../../../server/assets/weather/*.{png,webp}', { eager: true, import: 'default', query: '?url' });
 /** Handles are positioned on the untransformed layer and projected through its matrix. */
@@ -57,7 +57,9 @@ const visibleHandles = computed(() => {
 	if (!value) {
 		return [];
 	}
-	return handles.filter(handle => selectedLayer.value?.kind === 'shape' || ((selectedLayer.value?.kind === 'weather' ? handle.id !== 'rotate' : handle.id.length !== 1 && (selectedLayer.value?.kind !== 'clock' || handle.id !== 'rotate')))).flatMap(handle => {
+	const kind = selectedLayer.value?.kind;
+	return handles.filter(handle => kind === 'shape' || (kind === 'weather' || kind === 'custom' ? handle.id !== 'rotate'
+		: handle.id.length !== 1 && (kind !== 'clock' || handle.id !== 'rotate'))).flatMap(handle => {
 		const { left, top } = handlePosition(handle, value);
 		const outside = handle.id !== 'rotate' && (left < 0 || top < 0 || left > frameSize.width || top > frameSize.height);
 		// Keep an active handle mounted so it retains pointer capture during the drag.
@@ -247,7 +249,7 @@ function updateGesture(x: number, y: number): void {
 		const localY = (a * dy - b * dx) / determinant;
 		const horizontal = layer.anchor.endsWith('left') || layer.anchor.endsWith('right') ? 1 : 2;
 		const vertical = layer.anchor.startsWith('top') || layer.anchor.startsWith('bottom') ? 1 : 2;
-		const frameHeight = layer.kind === 'weather' || layer.kind === 'shape' ? layer.height : undefined;
+		const frameHeight = layer.kind === 'weather' || layer.kind === 'shape' || layer.kind === 'custom' ? layer.height : undefined;
 		if (frameHeight !== undefined) {
 			active.changes = {
 				width: axis.x ? limit((layer.width ?? size.width / 19.2) + axis.x * localX * horizontal / 19.2, 1, 100) : layer.width,
@@ -381,6 +383,10 @@ function textStyle(style: GraphicsTextStyle) {
 			<img v-else-if="layer.kind === 'clock'" :src="`data:image/svg+xml,${encodeURIComponent(graphicsClockSvg(layer.badge, sampleClock))}`" :alt="sampleClock" draggable="false" style="width: 100%" />
 			<!-- eslint-disable-next-line vue/no-v-html -- Shared markup escapes all weather text and uses only bundled image URLs. -->
 			<span v-else-if="layer.kind === 'weather'" class="graphics-weather-preview" aria-hidden="true" v-html="weatherMarkup(layer)" />
+			<template v-else-if="layer.kind === 'custom'">
+				<img v-if="customPreviews?.has(layer.id)" :src="customPreviews.get(layer.id)" class="graphics-custom-preview" alt="" draggable="false" />
+				<span v-else class="graphics-custom-placeholder" aria-hidden="true">Custom Layer</span>
+			</template>
 			<span v-else :data-graphics-source="layer.id" class="graphics-layer-text" :style="{ ...textScale(layer), fontSize: unit(layer.style.size), lineHeight: 1.15 }"><span v-for="(run, part) in sampleRuns(layer)" :key="part" :style="textStyle(run.style)">{{ run.text }}</span></span>
 		</component>
 		<template v-if="!frame && !thumbnail && !disabled && selectedLayer && selectedGeometry">

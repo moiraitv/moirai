@@ -679,7 +679,7 @@ describe('channel graphics', () => {
 		}
 	});
 
-	it('publishes visible attachments without preparing hidden clock or weather overlays', async () => {
+	it('publishes visible attachments without preparing hidden clock, weather, or custom overlays', async () => {
 		const state = await fixture();
 		try {
 			const start = Date.now() + 60_000;
@@ -705,10 +705,13 @@ describe('channel graphics', () => {
 			const weather = parseGraphics(graphicsExamples[6]!.yaml).layers.find(layer => layer.kind === 'weather');
 			const otherLayers = parseGraphics(JSON.stringify({ version: 1, layers: [
 				{ ...clock, hidden: true }, { ...weather, hidden: true },
+				{ id: randomUUID(), kind: 'custom', customLayerId: randomUUID(), hidden: true, width: 30, height: 15,
+					anchor: 'center', horizontalMargin: 0, verticalMargin: 0, withinSource: false, opacity: 100, timing: { mode: 'always' } },
 			] })).layers;
 			const clockLayer = vi.fn(async () => null);
 			const weatherLayer = vi.fn(async () => null);
 			const weatherAvailable = vi.fn(() => true);
+			const customLayer = vi.fn(async () => null);
 			const publish = (layers: GraphicsLayer[]) => decorateGraphics(
 				state.root,
 				new Map([[preset, { document: { version: 1, layers }, assets }]]),
@@ -723,6 +726,10 @@ describe('channel graphics', () => {
 				contexts,
 				{ layer: weatherLayer },
 				weatherAvailable,
+				undefined,
+				undefined,
+				undefined,
+				{ layer: customLayer, resume: vi.fn() },
 			);
 
 			const shown = await publish([target, attached]);
@@ -737,8 +744,9 @@ describe('channel graphics', () => {
 			expect(JSON.parse(hidden.files.get('day.json')!).items[0].graphics).toBeUndefined();
 			for (const result of [mixed, hidden]) {
 				expect(result.weatherDemands).toEqual([]);
+				expect(result.customCanvases.size).toBe(0);
 			}
-			for (const prepare of [clockLayer, weatherLayer, weatherAvailable]) {
+			for (const prepare of [clockLayer, weatherLayer, weatherAvailable, customLayer]) {
 				expect(prepare).not.toHaveBeenCalled();
 			}
 		}

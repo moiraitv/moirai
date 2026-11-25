@@ -60,12 +60,12 @@ export function resolveGraphicsGeometry(layers: readonly GraphicsLayer[], sizes:
 		}
 		visited.add(layer.id);
 		const source = sizes.get(layer.id);
-		if (layer.kind !== 'weather' && (!source?.width || !source.height)) {
+		if (layer.kind !== 'weather' && layer.kind !== 'custom' && (!source?.width || !source.height)) {
 			return undefined;
 		}
 
 		const width = layer.width === undefined ? source!.width : Math.round(Math.fround(Math.fround(Math.fround(layer.width) / 100) * Math.fround(frame.width)));
-		const frameHeight = layer.kind === 'weather' || layer.kind === 'shape' ? layer.height : undefined;
+		const frameHeight = layer.kind === 'weather' || layer.kind === 'custom' || layer.kind === 'shape' ? layer.height : undefined;
 		const height = frameHeight !== undefined ? Math.round(frameHeight * frame.height / 100)
 			: layer.width === undefined ? source!.height : Math.round(Math.fround(width * Math.fround(source!.height / source!.width)));
 		if (width < 1 || height < 1) {

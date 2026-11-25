@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { asc, eq, sql } from 'drizzle-orm';
 import { graphicsAssignmentSchema, MOCK_WEATHER_SOURCE, type GraphicsAssignment, type GraphicsAsset, type GraphicsDocument, type GraphicsPreset, type TimelineSegment } from '@moirai/shared';
 import type { MoiraiDatabase } from '../db/index.js';
-import { channels, graphicsAssets, graphicsPresets, weatherSources } from '../db/schema.js';
+import { channels, customGraphicsLayers, graphicsAssets, graphicsPresets, weatherSources } from '../db/schema.js';
 import { parseGraphics } from '../graphics/document.js';
 import { exampleGraphicsAssets, graphicsExamples } from '../graphics/examples.js';
 
@@ -205,11 +205,21 @@ export class GraphicsRepository {
 		}
 		this.db.transaction(tx => {
 			this.validateWeatherSources(document, tx);
+			this.validateCustomLayers(document, tx);
 			tx.insert(graphicsPresets).values({ id: presetId, ...draft, nameKey }).onConflictDoUpdate({
 				target: graphicsPresets.id, set: { ...draft, nameKey },
 			}).run();
 		});
 		return { id: presetId, ...draft, protected: false };
+	}
+
+	/** Validate all Custom Layer references in one read at the save or restore boundary. */
+	validateCustomLayers(document: GraphicsDocument, database: Pick<MoiraiDatabase, 'select'> = this.db): void {
+		const ids = new Set(document.layers.flatMap(layer => layer.kind === 'custom' ? [layer.customLayerId] : []));
+		if (ids.size && database.select({ id: customGraphicsLayers.id }).from(customGraphicsLayers)
+			.where(sql`${customGraphicsLayers.id} IN (SELECT value FROM json_each(${JSON.stringify([...ids])}))`).all().length !== ids.size) {
+			throw new GraphicsError(400, 'A preset references a missing Custom Layer.');
+		}
 	}
 
 	/** Ensure all authored weather layers reference existing sources. */

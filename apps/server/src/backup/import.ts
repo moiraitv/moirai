@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
-import { canonicalIdentityKey, SAMPLE_WEATHER_NAME, weatherSourceConfigSchema, backupSettingsSchema, playbackSettingsSchema, CHANNEL_LOGO_MAX_BYTES, GUIDE_ARTWORK_MAX_BYTES, FALLBACK_FILLER_MAX_BYTES } from '@moirai/shared';
+import { canonicalIdentityKey, SAMPLE_WEATHER_NAME, weatherSourceConfigSchema, customGraphicsConfigSchema, backupSettingsSchema, playbackSettingsSchema, CHANNEL_LOGO_MAX_BYTES, GUIDE_ARTWORK_MAX_BYTES, FALLBACK_FILLER_MAX_BYTES } from '@moirai/shared';
 import { backupAiPreferences } from '../ai/settings.js';
 import { validateChannelLogo } from '../artwork/channel-logo-store.js';
 import { normalizeGuideArtwork } from '../artwork/guide-artwork-store.js';
@@ -51,18 +51,21 @@ async function importTable(sqlite: Database.Database, table: string, filename: s
 					z.uuid().parse(row[name]);
 				}
 			}
-			if (table === 'weather_sources') {
+			if (table === 'weather_sources' || table === 'custom_graphics_layers') {
+				const invalid = table === 'weather_sources' ? 'Invalid weather source configuration' : 'Invalid Custom Layer configuration';
 				let config: unknown;
 				try {
 					config = JSON.parse(String(row.config));
 				}
 				catch {
-					throw new BackupContentError('Invalid weather source configuration');
+					throw new BackupContentError(invalid);
 				}
-				const result = weatherSourceConfigSchema.safeParse(config);
-				if (!result.success || row.credentials !== null || row.name_key === canonicalIdentityKey(SAMPLE_WEATHER_NAME)
+				const schema = table === 'weather_sources' ? weatherSourceConfigSchema : customGraphicsConfigSchema;
+				const result = schema.safeParse(config);
+				if (!result.success || row.credentials !== null
+					|| (table === 'weather_sources' && row.name_key === canonicalIdentityKey(SAMPLE_WEATHER_NAME))
 					|| row.name_key !== canonicalIdentityKey(result.data.name)) {
-					throw new BackupContentError('Invalid weather source configuration');
+					throw new BackupContentError(invalid);
 				}
 				row.config = JSON.stringify(result.data);
 			}

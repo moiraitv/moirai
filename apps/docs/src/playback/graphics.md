@@ -9,7 +9,7 @@ contextual: true
 
 Graphics presets add watermarks, animated logos, now-playing information, clocks, or weather forecasts over video. Build a preset from one or more layers, arrange them in the visual editor, and reuse it wherever you need the same design. Channels provide a base assignment; schedules, Templates, Programs, slots, and Filler presets can add, replace, or disable inherited graphics.
 
-Open **Graphics** in the sidebar. The built-in collection includes protected examples with looping sample-channel previews. Preview an example to inspect its layers, or duplicate it to make an editable copy. Examples work with bundled media and sample schedule data before you have configured a channel.
+Open **Graphics** in the sidebar and select **Graphics Presets**. The built-in collection includes protected examples with looping sample-channel previews. Preview an example to inspect its layers, or duplicate it to make an editable copy. Examples work with bundled media and sample schedule data before you have configured a channel.
 
 ![Graphics preset cards showing different overlays on the sample channel](/screenshots/graphics-presets.png)
 
@@ -17,11 +17,10 @@ Open **Graphics** in the sidebar. The built-in collection includes protected exa
 
 A layer is one element of the design: an image or video, a shape, a block of text, a live clock, or a weather display. Combine layers to build the complete graphic, such as text above a translucent shape with a logo beside it.
 
-The **Layers** list shows the frontmost layer at the top. Select a row to see its settings and, when the layer is visible, its handles in the preview. It's helpful to give layers short names such as “Title,” “Background,” and “Logo” to make the design easier to edit.
 
 Click the eye at the right of a layer to hide its artwork, or click the slashed eye to show it again. You can still select and edit a hidden layer in the list. The draft preview updates immediately. Click **Save** to apply the visibility change to the preset gallery and on-air graphics.
 
-![Graphics preset editor with the preview beside the layer list and settings](/screenshots/graphics-editor.png)
+![Graphics preset editor with the Programme Subtitle layer hidden in the list](/screenshots/graphics-editor.png)
 
 ### Common settings
 
@@ -131,6 +130,36 @@ In the Graphics gallery, the two presets **Current Conditions** and **Seven-Day 
 Choose **Hide**, **Weather Unavailable**, or **Show Last Known** under **When Data Is Unavailable**. A fallback can take effect when the configured refresh interval or the provider’s expiry passes. **Show Last Known** can keep a cached reading on screen (an **As of** label appears once the reading’s age reaches the data source’s **Refresh interval**). **Hide** applies to the Weather layer. The bezel, badges, and captions follow their own timing and opacity. If the source is missing or needs credentials, check the warning in the channel editor under **On-screen graphics**.
 
 Weather is cached and reused so long as it is fresh for the requested video frame. Moirai prepares still images for on-air and upcoming weather layers ahead of tune-in when readings and layout are ready. For faster tuning, the weather artwork may start as a still image and begin moving once its animation is ready. If rendering falls behind, the artwork can hold a frame briefly before continuing. If weather shows as unavailable, look for **Weather unavailable during playout** in Logs to see which cutoff or missing reading caused the fallback.
+
+## Custom layers
+
+Open **Graphics → Custom Layers** and choose **New Custom Layer**. Name the layer, edit its JavaScript, and choose **Test Layer** to preview the draft with sample channel and program data. After saving, open a preset and choose **Add layer → Add Custom** to select the saved layer. Each preset placement has its own size, position, opacity, and timing. Editing the shared script updates every preset that uses it. Remove those references before deleting the shared layer.
+
+![Custom Layer editor with a rendered sample next to Test Layer](/screenshots/graphics-custom-layer.png)
+
+Your script must define a synchronous `render(context, response)` function that returns one SVG string. The context includes the [channel and schedule values](#channel-and-schedule-placeholders), `refreshAt` in Unix milliseconds, `timeZone` as the broadcast time zone, and `refreshLocalTime` as a display label such as `09:30 PST`. The label uses the configured broadcast time zone and the offset in effect at `refreshAt`. During playback the channel and program values come from the original playout item. Escape dynamic text before putting it in SVG markup.
+
+```js
+function render(context, response) {
+	const label = String(context.channel.name)
+		.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+	return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 100">'
+		+ '<rect width="640" height="100" rx="12" fill="#103C36"/>'
+		+ '<text x="24" y="65" font-size="44" fill="white">' + label + '</text></svg>';
+}
+```
+
+Use static shapes, paths, text, gradients, and local clip paths. Use SVG presentation attributes such as `fill` and `font-size`. Moirai converts the SVG to a transparent image and fits it inside the layer box while preserving its proportions.
+
+**Security consideration.** Moirai runs the script in a QuickJS sandbox inside a disposable worker. The native SVG decoder runs in that worker with the Moirai service account’s system permissions. Review scripts you copy from elsewhere before testing or saving them.
+
+To use live data, enter one **Endpoint URL**. Moirai passes the successful GET response as `{ status, text }` or passes `null` if the endpoint is blank. Use HTTPS for a public service. Turn on **Allow LAN access** for a private endpoint. Enter private authentication values under **Request headers (JSON)**. After a backup restore, re-enter headers marked **Needs credentials**.
+
+Choose **Interval** to refresh at a regular cadence. The default is 60 seconds, and you can set it from 15 seconds to 60 minutes. Choose **On appearance** to keep one image for each scheduled appearance. An always-visible layer counts as one appearance per playout item. Moirai prepares upcoming images when the channel's schedule is ready, including at startup and while nobody is watching.
+
+If an update is still in progress, tuning or playback can use the last available image from the same program item. An **Interval** layer switches when the replacement is ready to display. An **On appearance** layer that starts with the previous image keeps it for that appearance. Buffered video can show the change a little later.
+
+Under **When a refresh fails**, choose **Hide** or **Keep last image**. The second option can keep a matching image from the same item for up to two minutes past its refresh deadline or the end of its previous appearance. Check **On-screen graphics** in the channel editor for a refresh warning.
 
 ## Media layers
 

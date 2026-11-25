@@ -77,7 +77,9 @@ export interface WeatherAppearance {
 }
 
 /** Resolve the current or next visible interval across item and wall-clock boundaries. */
-export function weatherAppearance(demand: WeatherDemand, after: number): WeatherAppearance | undefined {
+export function weatherAppearance(demand: Pick<WeatherDemand, 'start' | 'finish'> & {
+	layer: Pick<GraphicsLayer, 'timing' | 'opacity'>;
+}, after: number): WeatherAppearance | undefined {
 	const { start, finish, layer } = demand;
 	const { timing } = layer;
 	if (!layer.opacity || finish <= after) {

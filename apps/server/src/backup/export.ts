@@ -37,7 +37,7 @@ async function exportTables(config: BackupPaths, staging: string): Promise<Pick<
 					if (table === 'media_servers') {
 						row.access_token = '';
 					}
-					if (table === 'weather_sources') {
+					if (table === 'weather_sources' || table === 'custom_graphics_layers') {
 						row.credentials = null;
 					}
 					const record = `${JSON.stringify(row)}\n`;

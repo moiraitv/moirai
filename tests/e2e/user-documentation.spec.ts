@@ -2218,6 +2218,25 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 	await capture(page, 'graphics-editor.png');
 });
 
+test('captures the Custom Layer editor with a tested sample', { tag: '@docs-screenshot' }, async ({ page }) => {
+	await authenticateAdministrator(page);
+	await page.setViewportSize({ width: 1440, height: 1000 });
+	await page.goto('/graphics/custom-layers');
+	await page.getByRole('button', { name: 'New Custom Layer' }).click();
+	const editor = page.getByRole('dialog', { name: 'New Custom Layer' });
+	await editor.getByRole('textbox', { name: 'Name' }).fill('Mountain Resort ID');
+	await editor.getByRole('textbox', { name: 'JavaScript' }).fill(`function render(context, response) {
+	const label = context.channel.name.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+	return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 68">'
+		+ '<rect width="360" height="68" rx="10" fill="#103C36"/>'
+		+ '<text x="16" y="46" fill="white" font-size="32">' + label + '</text></svg>';
+}`);
+	await editor.getByRole('button', { name: 'Test Layer' }).click();
+	await expect(editor.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeVisible({ timeout: 15_000 });
+	await expect(editor.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeInViewport();
+	await capture(page, 'graphics-custom-layer.png');
+});
+
 test('captures weather graphics and Data Sources', { tag: '@docs-screenshot' }, async ({ page }) => {
 	await authenticateAdministrator(page);
 	await page.route('**/api/v1/data-sources/weather', route => route.fulfill({ json: [

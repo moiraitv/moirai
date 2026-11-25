@@ -1,6 +1,8 @@
 import { registerDataSourceRoutes } from './data-sources.js';
 import type { WeatherRegistry } from '../weather/registry.js';
 import { registerGraphicsRoutes } from './graphics.js';
+import { registerCustomGraphicsRoutes } from './custom-graphics.js';
+import type { CustomGraphicsRuntime } from '../graphics/custom-runtime.js';
 import { registerBackupRoutes } from './backups.js';
 import type { BackupService } from '../backup/service.js';
 import { registerGuideArtworkRoutes } from './guide-artwork.js';
@@ -56,6 +58,7 @@ export interface HttpRouteDependencies {
 	config: AppConfig;
 	aiSettings: AiSettingsService;
 	weatherRegistry: WeatherRegistry;
+	customGraphics: CustomGraphicsRuntime;
 	playout: PlayoutSynchronizer;
 	authentication: AuthenticationService;
 	repository: Repository;
@@ -92,6 +95,7 @@ export function registerHttpRoutes(
 	registerEncodingProfileRoutes(app, dependencies);
 	registerFillerPresetRoutes(app, dependencies);
 	registerGraphicsRoutes(app, dependencies);
+	registerCustomGraphicsRoutes(app, dependencies.customGraphics);
 	registerDataSourceRoutes(app, dependencies.weatherRegistry);
 	registerMidRollPresetRoutes(app, dependencies);
 	registerLibraryRoutes(app, dependencies);

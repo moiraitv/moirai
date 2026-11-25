@@ -36,6 +36,8 @@ const componentOpenLease = { durationMs: 5_000, entries: 128 } as const;
 const maxRasterDimension = 4096;
 /** Limit the first wait for a poster at a new reading or fade level. */
 const posterWaitMs = 1_500;
+/** Bound the combined and per-pose waits for decorative artwork. */
+const motionWait = { windowMs: 500, totalMs: 60, poseMs: 30 } as const;
 /** Bound foreground-independent projections and spread retry work for a failed prefetch. */
 const posterPrefetch = { candidates: 32, retryMs: 30_000 } as const;
 /** Retain a small working set for one deterministic sample. */
@@ -185,6 +187,8 @@ class LiveWeatherFrames {
 	private appearance = 0;
 	private openingStill = false;
 	private phaseOffset: number | undefined;
+	private motionWindow = -1;
+	private remainingMotionWait: number = motionWait.totalMs;
 
 	constructor(private readonly rasters: WeatherRasters, private readonly signal: AbortSignal) {}
 
@@ -206,7 +210,7 @@ class LiveWeatherFrames {
 		next: (WeatherPose & { elapsed: number; fullOpacity: boolean }) | undefined,
 		paint: PaintWeather,
 		elapsed: number,
-		motionWaitMs: number,
+		fullOpacity: boolean,
 		loopFrames: number,
 		firstMotionFrame: number,
 	): Promise<Buffer | undefined> {
@@ -226,7 +230,7 @@ class LiveWeatherFrames {
 			}
 		}
 		if (nominalFrame !== null) {
-			pose = { ...pose, frame: this.openingStill ? motionWaitMs > 0 && this.last ? firstMotionFrame : null
+			pose = { ...pose, frame: this.openingStill ? fullOpacity && this.last ? firstMotionFrame : null
 				: (nominalFrame + (this.phaseOffset ?? 0) + loopFrames) % loopFrames };
 		}
 		const motionKey = pose.frame === null ? undefined : posterKey + ':' + pose.frame;
@@ -250,9 +254,16 @@ class LiveWeatherFrames {
 			this.missedPoster = false;
 		}
 
-		// Use the normal per-frame deadline while waiting for the first motion pose.
+		// Keep motion optional even when several consecutive rasters miss their deadlines.
+		const window = Math.floor(elapsed / motionWait.windowMs);
+		if (window !== this.motionWindow) {
+			this.motionWindow = window;
+			this.remainingMotionWait = motionWait.totalMs;
+		}
+		const motionWaitMs = fullOpacity ? Math.min(motionWait.poseMs, this.remainingMotionWait) : 0;
 		if (previous && !readyPose && motionKey !== undefined && motionWaitMs >= 1) {
-			const deadline = performance.now() + motionWaitMs;
+			const began = performance.now();
+			const deadline = began + motionWaitMs;
 			const waiting = this.motion;
 			if (!this.openingStill && waiting?.posterKey === posterKey && waiting.key !== motionKey) {
 				const late = await waitForRaster(waiting.result, motionWaitMs, this.signal);
@@ -273,6 +284,7 @@ class LiveWeatherFrames {
 					}
 				}
 			}
+			this.remainingMotionWait -= performance.now() - began;
 		}
 
 		// Once the adjacent pose appears, let its phase advance from this output frame.
@@ -518,8 +530,10 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 		yield pngChunk('IHDR', header);
 		yield pngChunk('acTL', animation);
 		const sequence = { next: 0 };
-		let held = settings.windowFinish !== undefined ? selectWindow(settings, start, finish) : undefined;
-		let retained = held !== undefined;
+		let held = component ? selectWindow(settings, start, finish) : undefined;
+		// A paired opening can legitimately have no data. Retry after one readings interval.
+		const retainUntil = settings.windowFinish === undefined ? start + readingsFrameMs : held?.recheckAt ?? start + readingsFrameMs;
+		let retained = component !== undefined;
 		let wasUnavailable = false;
 		let priorAppearance = NaN;
 		let revision = coordinator?.revision;
@@ -545,7 +559,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 					if (priorAppearance !== appearance.origin) {
 						live?.startAppearance();
 					}
-					retained &&= held !== undefined && held.recheckAt > at && revision === coordinator?.revision;
+					retained &&= Math.min(retainUntil, held?.recheckAt ?? retainUntil) > at && revision === coordinator?.revision;
 					if (!retained && (priorAppearance !== appearance.origin || held && held.recheckAt <= at || layer.timing.mode === 'always' || revision !== coordinator?.revision)) {
 						held = undefined;
 						revision = coordinator?.revision;
@@ -554,7 +568,9 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 					if (held && held.nextProjectionAt <= at) {
 						held = select(settings, at, held.cached);
 					}
-					held ??= select(settings, at);
+					if (!retained) {
+						held ??= select(settings, at);
+					}
 					const unavailable = !held && !sample && layer.weather.source !== MOCK_WEATHER_SOURCE;
 					if (unavailable && !wasUnavailable && component !== 'artwork') {
 						coordinator?.reportUnavailable?.(layer.weather, at);
@@ -605,7 +621,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 							const nextFade = nextAt < finish ? weatherOpacity(appearance, nextAt) : 0;
 							const next = pose.frame !== null && nextFade > 0
 								? { ...weatherPose(nextAt, origin, nextFade, layer.opacity, loopFrames), elapsed: nextAt - start, fullOpacity: nextFade === 1 } : undefined;
-							png = await live.paint(viewKey, pose, next, paint, at - start, fade === 1 ? span.step / 2 : 0, loopFrames, artworkStep / weatherLoopFrameMs);
+							png = await live.paint(viewKey, pose, next, paint, at - start, fade === 1, loopFrames, artworkStep / weatherLoopFrameMs);
 						}
 					}
 				}

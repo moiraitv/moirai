@@ -1,10 +1,11 @@
 import type { GraphicsWeather } from './weather.js';
+import type { CustomGraphicsCanvas } from './custom-canvas.js';
 import { weatherAppearance, type WeatherDemand } from '../weather/demand.js';
 import type { ExternalMediaService } from '../media/external-media-service.js';
 import type { DisplayedVideoGeometry } from '../media/video-geometry.js';
 import { GraphicsClockSizeError, type GraphicsClock } from './clock.js';
 import { graphicsContextKey } from './context.js';
-import { validateEtvDocument, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
+import { validateEtvDocument, type EtvCanvasGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { emptyGraphicsContext, graphicsRenderLayers, hasGraphicsTransform, MOCK_WEATHER_SOURCE, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
 import { graphicsDimensions } from './dimensions.js';
 import type { PreparedGraphicsPresets } from '../repository/graphics.js';
@@ -31,6 +32,7 @@ interface DecoratedPlayout {
 	rtspSizes: Map<string, GraphicsSize>;
 	rtspGraphics: Map<string, PublishedRtspGraphics>;
 	weatherDemands: WeatherDemand[];
+	customCanvases: Map<string, EtvCanvasGraphicsLayer[]>;
 }
 
 /** Return the remaining graphics preparation budget, including any live promotion. */
@@ -86,6 +88,7 @@ export async function decorateGraphics(
 	externalGeometry?: ExternalMediaService['graphicsGeometry'],
 	remote?: RemoteMediaPublishOptions,
 	remoteVideoGeometry?: RemoteVideoGeometry,
+	custom?: Pick<CustomGraphicsCanvas, 'layer' | 'resume'>,
 ): Promise<DecoratedPlayout> {
 	const started = performance.now();
 	let issue: string | undefined;
@@ -94,6 +97,7 @@ export async function decorateGraphics(
 	const output = new Map<string, string>();
 	const weatherDemands: WeatherDemand[] = [];
 	const weatherIntervals = new Map<string, number>();
+	const customCanvases = new Map<string, EtvCanvasGraphicsLayer[]>();
 	const used = new Map<string, number>();
 	const rtspAssets = new Set<string>();
 	const now = Date.now();
@@ -102,8 +106,9 @@ export async function decorateGraphics(
 	let scheduleOnly: Map<string, GraphicsContext> | undefined;
 
 	const documents = [...files].map(([filename, json]) => ({ filename, document: JSON.parse(json) as PlayoutDocument }));
-	const candidates = documents.flatMap(({ document }) => document.items).filter(item => Date.parse(item.finish) > now);
-	for (const item of candidates) {
+	const candidates = documents.flatMap(({ filename, document }) => document.items
+		.filter(item => Date.parse(item.finish) > now).map(item => ({ filename, item })));
+	for (const { filename, item } of candidates) {
 		// Physical parts and daily clips append their identifiers to the original segment ID.
 		const suffix = /:\d{4}-\d{2}-\d{2}(?::(\d+))?$/u.exec(item.id);
 		const segmentId = externalPlayoutSegmentId(item.id) ?? item.id.slice(0, suffix?.index);
@@ -138,6 +143,46 @@ export async function decorateGraphics(
 			const sourcePlacement = nativeSize || (channel.video.scalingMode === 'scale_and_pad' && layers.some(layer => layer.withinSource));
 			for (const layer of layers) {
 				if (layer.hidden || (layer.kind === 'text' && !assignment.text)) {
+					continue;
+				}
+				if (layer.kind === 'custom') {
+					if (!layer.opacity) {
+						continue;
+					}
+					if (!preparedContext) {
+						issue ??= 'Custom Layer program context is still being prepared.';
+						continue;
+					}
+					try {
+						let canvasPrimary = primary ?? (indexedGeometry ? { geometry: indexedGeometry } : undefined);
+						if (!canvasPrimary && segment.programId && segment.externalSourceType
+							&& (nativeSize || layer.withinSource && channel.video.scalingMode === 'scale_and_pad')) {
+							const key = `${segment.externalSourceType}:${segment.programId}`;
+							if (!externalDimensions.has(key)) {
+								externalDimensions.set(key, externalGeometry?.(segment.programId, segment.externalSourceType));
+							}
+							const geometry = externalDimensions.get(key);
+							canvasPrimary = geometry && { geometry };
+							if (!geometry && nativeSize) {
+								issue ??= 'The Custom Layer is waiting for the external feed’s video dimensions.';
+								continue;
+							}
+						}
+						const canvas = custom && await prepareWithinBudget(started, live, () =>
+							custom.layer(layer, channel, preparedContext, Date.parse(item.start), Date.parse(item.finish), canvasPrimary, probe));
+						if (canvas) {
+							(item.graphics ??= []).push(canvas);
+							const canvases = customCanvases.get(filename) ?? [];
+							canvases.push(canvas);
+							customCanvases.set(filename, canvases);
+						}
+						else if (!canvas && canvas !== null) {
+							issue ??= 'A Custom Layer is still being prepared.';
+						}
+					}
+					catch {
+						issue ??= 'A Custom Layer could not be prepared. Check its placement in Graphics.';
+					}
 					continue;
 				}
 				if (layer.kind === 'weather') {
@@ -287,7 +332,8 @@ export async function decorateGraphics(
 	const rtspGraphics = new Map<string, PublishedRtspGraphics>();
 	const publication = { rtsp: rtspGraphics, sizes: rtspSizes, subtitleMode: channel.subtitleMode, ...(remote && { remote }),
 		...(clock?.resume && { clock: { resume: clock.resume } }),
-		...(weather?.resume && { weather: { resume: weather.resume } }) };
+		...(weather?.resume && { weather: { resume: weather.resume } }),
+		...(custom && { custom: { resume: custom.resume } }) };
 	for (const { filename, document } of documents) {
 		const items = document.items.flatMap(item => {
 			const result = publishGraphicsChunks(item, publication, weatherIntervals.get(item.id));
@@ -300,5 +346,5 @@ export async function decorateGraphics(
 		validateEtvDocument('playout', published);
 		output.set(filename, `${JSON.stringify(published, null, 2)}\n`);
 	}
-	return { files: output, used, rtspSizes, rtspGraphics, weatherDemands, ...(issue ? { issue } : {}) };
+	return { files: output, used, rtspSizes, rtspGraphics, weatherDemands, customCanvases, ...(issue ? { issue } : {}) };
 }

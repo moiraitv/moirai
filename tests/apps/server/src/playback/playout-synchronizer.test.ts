@@ -27,7 +27,7 @@ function loggerFixture(): FastifyBaseLogger {
 }
 
 function publicationFixture(files = new Map<string, string>(), usedGraphics = new Map<string, number>()) {
-	return { files, usedGraphics, rtspGraphics: new Map(), weatherDemands: [] };
+	return { files, usedGraphics, rtspGraphics: new Map(), weatherDemands: [], customCanvases: new Map() };
 }
 
 function documentsFixture(files = new Map<string, string>()) {
@@ -360,7 +360,7 @@ describe('playout synchronizer', () => {
 			if (documentReads <= 3) {
 				workers.invalidateReads(event);
 			}
-			return { files: args[4], used: new Map(), rtspSizes: new Map(), rtspGraphics: new Map(), weatherDemands: [] };
+			return { files: args[4], used: new Map(), rtspSizes: new Map(), rtspGraphics: new Map(), weatherDemands: [], customCanvases: new Map() };
 		}) : undefined;
 		const read = vi.spyOn(workers, 'playoutRead').mockImplementation(async request => {
 			if (request.kind === 'playout-preparation') {

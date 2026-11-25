@@ -9,6 +9,7 @@ import type { GraphicsClock } from './clock.js';
 import { planGraphicsChunks, weatherRefreshRanges, type GraphicsPlayoutRange } from './fade-budget.js';
 import { resumePlayoutGraphic, type PublishedRtspGraphics, type RtspGraphicsLayer } from './rtsp-playout.js';
 import type { GraphicsWeather } from './weather.js';
+import type { CustomGraphicsCanvas } from './custom-canvas.js';
 
 /** Source offsets that may appear on a validated primary or separate track source. */
 interface PlayoutSource {
@@ -45,6 +46,7 @@ interface ChunkPublication {
 	sizes: ReadonlyMap<string, GraphicsSize>;
 	clock?: Pick<GraphicsClock, 'resume'>;
 	weather?: Pick<GraphicsWeather, 'resume'>;
+	custom?: Pick<CustomGraphicsCanvas, 'resume'>;
 	remote?: RemoteMediaPublishOptions;
 	subtitleMode: Channel['subtitleMode'];
 }
@@ -107,7 +109,7 @@ function makeChunk(item: GraphicsPlayoutItem, originalStart: number, range: Grap
 	}
 
 	chunk.graphics = published.layers.flatMap(layer => {
-		const resumed = resumePlayoutGraphic(layer, published.start, start, context.clock, context.weather, context.sizes, range.finish, refreshWindow);
+		const resumed = resumePlayoutGraphic(layer, published.start, start, context.clock, context.weather, context.sizes, range.finish, context.custom, refreshWindow);
 		if (resumed === undefined && layer.kind === 'canvas') {
 			throw new Error('An overlay canvas could not continue in a generated chunk');
 		}

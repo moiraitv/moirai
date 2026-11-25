@@ -151,6 +151,8 @@ export const graphicsDocumentSchema = z.object({
 	layers: z.array(z.discriminatedUnion('kind', [
 		z.object({ ...common, kind: z.literal('weather'), width: percent.min(1), height: percent.min(1),
 			weather: weatherPresentationSchema }).strict(),
+		z.object({ ...common, kind: z.literal('custom'), width: percent.min(1), height: percent.min(1),
+			customLayerId: z.uuid() }).strict(),
 		z.object({ ...common, kind: z.literal('media'), assetId: z.uuid() }).strict(),
 		z.object({ ...common, kind: z.literal('shape'), height: percent.min(1).optional(), shape }).strict(),
 		z.object({
@@ -175,7 +177,7 @@ export const graphicsDocumentSchema = z.object({
 
 		const chain = new Set([layer.id]);
 		for (let link = layer.attachment; link; link = byId.get(link.layerId)?.attachment) {
-			if (chain.has(link.layerId) || !byId.has(link.layerId) || ['clock', 'weather'].includes(byId.get(link.layerId)?.kind ?? '')) {
+			if (chain.has(link.layerId) || !byId.has(link.layerId) || ['clock', 'weather', 'custom'].includes(byId.get(link.layerId)?.kind ?? '')) {
 				context.addIssue({ code: 'custom', path: ['layers', index, 'attachment', 'layerId'], message: 'Attach to an existing media, text, or shape layer without creating a cycle' });
 				break;
 			}
@@ -188,6 +190,9 @@ export const graphicsDocumentSchema = z.object({
 
 		if (layer.kind === 'weather' && (layer.rotation !== undefined || layer.attachment)) {
 			context.addIssue({ code: 'custom', path: ['layers', index], message: 'Weather layers use frame or source placement without rotation' });
+		}
+		if (layer.kind === 'custom' && (layer.rotation !== undefined || layer.attachment)) {
+			context.addIssue({ code: 'custom', path: ['layers', index], message: 'Custom layers use frame or source placement without rotation' });
 		}
 
 		const timing = layer.timing;
@@ -210,6 +215,9 @@ export const graphicsClockSize = { width: 384, height: 108 } as const;
 
 /** A deterministic UTC timeline used in the sample gallery. */
 export const graphicsSampleStart = Date.parse('2026-01-01T14:27:36Z');
+
+/** Design frame and maximum raster dimensions for the editable graphics canvas. */
+export const graphicsLayoutSize = { width: 1920, height: 1080 } as const;
 
 /** Format a programme or clock instant using an explicit broadcast time zone. */
 export function graphicsTimeFormatter(timeZone: string, seconds = false): Intl.DateTimeFormat {
@@ -392,6 +400,18 @@ export const graphicsPreviewContextSchema = z.object({
 
 /** Public response for the editable graphics preview. */
 export type GraphicsPreviewContext = z.infer<typeof graphicsPreviewContextSchema>;
+
+/** Fit one saved Custom Layer to the layout canvas using already resolved, path-free values. */
+export const customGraphicsLayoutPreviewSchema = z.object({
+	width: z.number().int().min(1).max(graphicsLayoutSize.width),
+	height: z.number().int().min(1).max(graphicsLayoutSize.height),
+	elapsedMs: milliseconds,
+	context: graphicsContextSchema.optional(),
+	at: z.iso.datetime().optional(),
+}).strict();
+
+/** Inputs for the isolated Custom Layer layout render. */
+export type CustomGraphicsLayoutPreview = z.infer<typeof customGraphicsLayoutPreviewSchema>;
 
 /** A complete text style used by a base layer or one named run. */
 export type GraphicsTextStyle = z.infer<typeof style>;

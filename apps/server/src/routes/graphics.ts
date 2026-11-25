@@ -13,7 +13,7 @@ import { GRAPHICS_UPLOAD_LIMIT, graphicsAssetPath, graphicsFolder, removeGraphic
 import { getGraphicsSampleClip } from '../graphics/sample-clip.js';
 import { parseGraphics } from '../graphics/document.js';
 import { GraphicsPreviewBusyError, GraphicsPreviewMediaUnavailable, renderGraphicsPreview } from '../graphics/preview.js';
-import { needsGraphicsContext } from '../graphics/render.js';
+import { needsCustomGraphicsContext, needsGraphicsContext } from '../graphics/render.js';
 import { GraphicsPreviewFailure, previewFailure } from '../graphics/preview-diagnostics.js';
 import { storageFailureMessage } from '../operations/storage-errors.js';
 
@@ -54,8 +54,8 @@ const mediaTypes = {
 } as const;
 
 /** Register graphics administration, asset management, and isolated preview operations. */
-export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<HttpRouteDependencies, 'repository' | 'config' | 'events' | 'playout' | 'schedulingWorkers' | 'externalMedia'>): void {
-	const { repository, config, events, playout, schedulingWorkers, externalMedia } = dependencies;
+export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<HttpRouteDependencies, 'repository' | 'config' | 'events' | 'playout' | 'schedulingWorkers' | 'externalMedia' | 'customGraphics'>): void {
+	const { repository, config, events, playout, schedulingWorkers, externalMedia, customGraphics } = dependencies;
 	const tags = ['Graphics'];
 	let uploading = false;
 
@@ -301,7 +301,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 				try {
 					const { body } = await schedulingWorkers.read({
 						kind: 'graphics-context', channelId, elapsedMs, timeZone: config.timeZone, publicUrl: config.publicUrl,
-						guideDays: config.guideDays, render: true, includeContext: graphicsRenderLayers(document.layers).some(needsGraphicsContext),
+						guideDays: config.guideDays, render: true, includeContext: graphicsRenderLayers(document.layers).some(layer => needsGraphicsContext(layer) || needsCustomGraphicsContext(layer)),
 					}, signal);
 					position = (JSON.parse(body) as GraphicsPreviewPosition | null) ?? undefined;
 				}
@@ -317,7 +317,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 			}
 			const png = await renderGraphicsPreview(config, repository, document, position?.channel ?? null, elapsedMs, showWallClockLayers, warning => {
 				reply.header('X-Moirai-Graphics-Warning', warning);
-			}, position, { service: externalMedia, signal });
+			}, position, { service: externalMedia, signal }, customGraphics);
 			return reply.type('image/png').send(png);
 		}
 		catch (error) {
@@ -349,5 +349,8 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 		operationId: 'readChannelGraphicsIssue', tags, summary: 'Read the latest channel graphics preparation warning', params: idParamsSchema,
 		response: { 200: responseContent('Graphics status', 'application/json', z.object({ issue: z.string().nullable() })) },
 		errors: [400, 500, 503],
-	}) }, async (request) => ({ issue: playout.graphicsIssues.get(parseId(request)) ?? null }));
+	}) }, async (request) => {
+		const id = parseId(request);
+		return { issue: playout.customGraphics?.issue(id) ?? playout.graphicsIssues.get(id) ?? null };
+	});
 }

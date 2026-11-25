@@ -1625,6 +1625,41 @@ it.each([false, true])('decodes separate readings and artwork across a condition
 	}
 }, 20_000);
 
+it.each([false, true])('shares unavailable opening weather and picks up recovered conditions (seekable window %s)', async seekable => {
+	const duration = 4 * weatherLoopFrameMs;
+	const finish = start + 2 * duration;
+	let snapshot: WeatherSnapshot | undefined;
+	const canvas = await openGraphicsWeather({ revision: 0, warm: () => {}, read: () => snapshot && {
+		snapshot, stale: false, refreshMinutes: config.refreshMinutes, recheckAt: snapshot.current!.expires,
+	} });
+	const render = useFastWeatherRasters();
+	try {
+		const video = channelCreateSchema.parse({ number: '1', name: 'Weather', video: { width: 160, height: 90 } }).video;
+		const { canvases } = (await canvas.layers({ ...layer, timing: { mode: 'always' } }, start, finish, video, undefined, 'ffprobe'))!;
+		const inputs = seekable ? canvases.map(input => canvas.resume(input, 0, finish, true)!) : canvases;
+		const consume = async (index: number, offset: number) => {
+			const response = await fetch(inputs[index]!.source.uri, {
+				headers: { 'x-etv-offset-ms': String(offset), 'x-etv-duration-ms': String(duration) }, signal: AbortSignal.timeout(5_000),
+			});
+			expect(response.ok).toBe(true);
+			await response.arrayBuffer();
+		};
+		await consume(0, 0);
+		snapshot = observations(start);
+		await consume(1, 0);
+		expect(render).not.toHaveBeenCalled();
+
+		await consume(0, duration);
+		await consume(1, duration);
+		expect(render.mock.calls.filter(call => call[5] === null).map(call => [call[7]?.component, call[1].tiles[0]?.readings?.condition]))
+			.toEqual([['readings', 'rain'], ['artwork', 'rain']]);
+	}
+	finally {
+		render.mockRestore();
+		await canvas.close();
+	}
+});
+
 it.each(['sunrise', 'sunset'] as const)('switches Custom weather artwork at local %s in a held playout window', async event => {
 	const location = { latitude: 47.469, longitude: -115.795 };
 	const zone = 'America/Los_Angeles';

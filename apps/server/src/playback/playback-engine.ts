@@ -477,7 +477,13 @@ export class PlaybackEngine {
 				throw new PlaybackUnavailableError('Playback engine is stopping');
 			}
 
-			await this.launchSession(channel, settings.idleTimeoutSeconds, client, recentClients);
+			const releaseOpening = this.playout.customGraphics?.prepareOpening(channel.id);
+			try {
+				await this.launchSession(channel, settings.idleTimeoutSeconds, client, recentClients);
+			}
+			finally {
+				releaseOpening?.();
+			}
 		}
 		finally {
 			this.reservations.delete(channel.id);

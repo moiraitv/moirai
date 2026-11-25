@@ -908,6 +908,14 @@ export const graphicsPresets = sqliteTable('graphics_presets', {
 	yaml: text('yaml').notNull(),
 });
 
+/** Named script definitions and their origin-bound write-only request headers. */
+export const customGraphicsLayers = sqliteTable('custom_graphics_layers', {
+	id: text('id').primaryKey(),
+	nameKey: text('name_key').notNull().unique(),
+	config: text('config', { mode: 'json' }).$type<import('@moirai/shared').CustomGraphicsConfig>().notNull(),
+	credentials: text('credentials', { mode: 'json' }).$type<Record<string, string>>(),
+});
+
 /** Managed graphics files addressable by stable IDs. */
 export const graphicsAssets = sqliteTable('graphics_assets', {
 	id: text('id').primaryKey(),

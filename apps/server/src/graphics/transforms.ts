@@ -115,7 +115,7 @@ export function transformedGraphics(root: string, layers: readonly GraphicsLayer
 
 	/** Prepare an unscaled source and retain its intrinsic dimensions for dependent layers. */
 	async function load(layer: GraphicsLayer) {
-		if (layer.kind === 'clock' || layer.kind === 'weather') {
+		if (layer.kind === 'clock' || layer.kind === 'weather' || layer.kind === 'custom') {
 			return null;
 		}
 		if (layer.kind === 'shape') {

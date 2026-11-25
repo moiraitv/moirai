@@ -79,6 +79,47 @@ async function exportFixture(value: Awaited<ReturnType<typeof fixture>>, kind: '
 	}
 }
 
+it('restores shared Custom Layer definitions and preset references while excluding request headers', async () => {
+	const value = await fixture();
+	try {
+		const id = value.repository.customGraphics.save({
+			config: {
+				name: 'Scoreboard', refresh: { mode: 'interval', seconds: 60 }, onFailure: 'last-known',
+				endpoint: { url: 'https://scores.example/data', allowLan: false, requiresHeaders: false },
+				script: 'function render() { return \'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>\'; }',
+			},
+			headers: { Authorization: 'PRIVATE_SCORE_HEADER' },
+		});
+		const presets = ['First', 'Second'].map((name, index) => value.repository.graphics.save({ name, yaml: 'version: 1\nlayers: ' + JSON.stringify([{
+			kind: 'custom', id: randomUUID(), customLayerId: id, anchor: 'top_left', width: 24, height: 10,
+			horizontalMargin: index * 10, verticalMargin: 0, opacity: 100, withinSource: false, timing: { mode: 'always' },
+		}]) }));
+		const original = value.repository.customGraphics.all()[0]!;
+		expect(original.credentials).toEqual({ Authorization: 'PRIVATE_SCORE_HEADER' });
+		const backup = await exportFixture(value);
+		const staging = path.join(value.root, 'custom-layer-restore');
+		const manifest = await extractArchive(path.join(value.config.backupDir, backupFilename(backup)), staging);
+		expect(await readFile(path.join(staging, 'tables', 'custom_graphics_layers.ndjson'), 'utf8')).not.toContain('PRIVATE_SCORE_HEADER');
+		await prepareDatabase(value.config, staging, manifest);
+
+		const restored = createDatabase(path.join(staging, 'restored.sqlite'), value.config.migrationsDir);
+		try {
+			const repository = new Repository(restored.db);
+			expect(repository.customGraphics.all()).toEqual([{ ...original, credentials: null }]);
+			for (const preset of presets) {
+				expect(repository.graphics.get(preset.id)).toEqual(preset);
+			}
+			expect(() => repository.customGraphics.delete(id)).toThrow(/First, Second/);
+		}
+		finally {
+			restored.close();
+		}
+	}
+	finally {
+		value.database.close();
+	}
+});
+
 it('round trips resolver scripts, enabled state, Program assignments, and the configured HLS input URL', async () => {
 	const value = await fixture();
 	try {

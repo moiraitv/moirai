@@ -2054,8 +2054,8 @@ older windows gain it at their normal scheduling refresh boundary.
 
 Graphics presets store versioned YAML with ordered media, shape, text, clock, and weather layers.
 An optional `hidden: true` on any layer suppresses its artwork in the editor, rendered previews, and
-playout. Hidden attachment targets retain their bounds for visible dependents. Hidden weather
-layers create no render demand. Live clocks
+playout. Hidden attachment targets retain their bounds for visible dependents. Hidden weather and
+Custom Layers create no render demand. Live clocks
 use bounded, signed loopback alpha streams positioned as Next canvas regions. Clock previews and
 streams share a 1024 × 288 pixel badge limit. They advance from the scheduled item time plus the
 playback offset. Clock layers that have yet to be prepared are deferred when the graphics budget
@@ -2145,6 +2145,41 @@ Live feeds use a current frame and finite external files seek to the committed o
 authenticated editable-preview context uses the same committed position resolver and exposes
 path-free Liquid values without running Next.
 
+Custom Layers are named Graphics resources with stable preset references and independent
+placement. The SQLite writer validates references and blocks deletion while a saved preset uses
+the definition. Backups retain definitions and omit origin-bound request headers. Restored
+definitions that need headers remain unavailable until reconfigured. Explicit preview and draft
+testing run a networkless QuickJS script with path-free graphics context and optional response
+text from one bounded GET. The host formats the refresh time in the configured broadcast time zone
+before passing it into the sandbox. The HTTP broker uses the same origin, LAN, and DNS rules as Custom
+Weather. Static SVG is validated in the disposable worker and rasterized to transparent PNG,
+with markup, dimensions, execution, and response size limits. QuickJS isolates the guest
+JavaScript. Native SVG decoding runs outside QuickJS in the same worker under the Moirai service
+account's OS permissions.
+The editable canvas queues single-layer PNG renders at committed placement sizes and keeps the
+last image visible during resizing. Layout requests reuse the editor's path-free preview values,
+cancel superseded work, and use a separate bounded slot from full-frame preview and live playout.
+
+Playout hydrates context for assigned Custom Layers in the existing batched preparation window.
+Signed loopback canvases retain original appearance timing across seeks and RTSP joins. A
+background coordinator shares GET responses by definition revision, resolves pixels for each
+committed item and context, and bounds render concurrency and cached bytes. Each publication starts
+warming current and upcoming Custom Layers, including at boot. Idle channels use one of the two
+render slots and keep upcoming images warm within at least a 60-second window. Opening and
+full-opacity rasters use the bounded poster cache. A tune can join or promote that work before the
+worker starts. The first visible frame can wait up to 1.5 seconds for the image and fitted pixels.
+Prepared contexts expire after a short lease unless a publication can
+expose them. Future contexts use at most three quarters of the cache, leaving room for imminent
+items. The layout editor and full-frame preview use the same sample time for Custom Layers. Interval
+updates continue at their configured cadence with the channel active or idle. The canvas uses the
+last compatible image at the current opacity until a replacement fits the requested frame. When an
+appearance opens with a prior image, joins reuse that selection for the rest of the appearance.
+The prior and replacement images count toward the cache limits, with live demand prioritized over
+idle entries. On refresh failure, the canvas
+hides or holds an eligible recent image for up to two minutes. Preview and playout preserve
+placement through the built-in 4K profile with separate SVG input and canvas limits. Explicit
+previews use their own admission slot and gallery sample clips omit Custom Layers.
+
 Weather layers use frame- or source-relative regions with independent width and height. Browser
 and server center and proportionally fit the selected readings, artwork, and visible footer to the
 limiting layer edges. Unselected readings and empty rows consume no space. Selected readings
@@ -2171,8 +2206,9 @@ Always-visible current conditions in regions up to 720p and forecasts in regions
 two native Next canvas inputs. The current conditions illustration loops in a fixed slot and can
 switch artwork while its input remains open. A forecast groups all illustrations in one artwork
 canvas and samples the authored fades at the same times as the readings canvas. Readings use a
-two-frame-per-second freshness check during the hold. The illustration cache keys on its artwork
-and placement,
+two-frame-per-second freshness check during the hold. The two inputs share their opening projection,
+including an unavailable reading. They retry a missing opening after one readings interval and
+can advance independently from there. The illustration cache keys on its artwork and placement,
 so a changed reading alone does not invalidate its animation poses. Both canvases
 use the channel's existing overlay filter path. Timed current conditions and regions above the
 split limits use a shared canvas.
@@ -2217,8 +2253,8 @@ available. Regions up to 720p use eight poses per second for current conditions 
 to four days. Longer forecasts or regions up to 1080p use four poses per second. An opening frame
 uses a ready pose or a still from the first frame of the loop. A cold opening holds that still
 until the next pose at the chosen cadence is ready, then advances the decorative phase from the
-pose it actually displayed. Full-opacity motion can wait for up to half a frame interval.
-After motion starts, a ready late pose can advance the held frame while the next pose
+pose it actually displayed. Full-opacity motion waits use the existing per-pose and rolling
+budgets. After motion starts, a ready late pose can advance the held frame while the next pose
 is still rendering.
 Larger regions use static artwork. Raster dimensions are capped at 4,096 pixels per axis and
 centered in the authored weather box. Timed overlays sample each fade and hold at their original
@@ -2235,7 +2271,9 @@ channel's selected pipeline, including VAAPI or Quick Sync where the filter grap
 Up to six renders can run, including up to four animation poses. At most eight distinct
 posters can wait for admission. A newly needed poster can wait up to 1.5 seconds. After a miss,
 the renderer skips further waits for those readings until a matching frame is ready. The renderer
-prepares full-opacity posters with known dimensions for committed appearances on air or within two
+allows 30 ms per decorative pose and 60 ms of total motion waits per half second of video.
+When a pose misses this budget, the renderer holds usable pixels and lets later poses catch up.
+It prepares full-opacity posters with known dimensions for committed appearances on air or within two
 minutes. It uses one spare raster slot at a time and pauses new poster preparation during tune
 startup. Unused prewarmed posters can occupy up to 4 MiB of the existing poster cache.
 
