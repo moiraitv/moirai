@@ -2211,6 +2211,10 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 		slider.dispatchEvent(new Event('input', { bubbles: true }));
 	});
 	await expect(editor.getByRole('slider', { name: 'Elapsed time (6.0 s)' })).toBeVisible();
+	const visibility = editor.getByRole('button', { name: /Visibility of layer \d+ \(Programme Subtitle\)/ });
+	await visibility.click();
+	await expect(visibility).toHaveAttribute('aria-pressed', 'false');
+	await page.mouse.move(1, 1);
 	await capture(page, 'graphics-editor.png');
 });
 

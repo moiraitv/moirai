@@ -54,6 +54,7 @@ test('opens Graphics below Filler and edits a protected example through visual a
 		await expect(control).toBeVisible();
 		await expect(control).toBeDisabled();
 	}
+	await expect(editor.getByRole('button', { name: 'Visibility of layer 1 (Watermark)', exact: true })).toBeDisabled();
 	await editor.getByRole('button', { name: 'Duplicate', exact: true }).click();
 	await expect(editor.getByRole('button', { name: 'Visual' })).toHaveAttribute('aria-pressed', 'true');
 	await expect(editor.getByLabel('Layer name')).toHaveValue('Watermark');
@@ -650,7 +651,7 @@ test('scrolls the layer list and selected layer settings independently', async (
 	const list = editor.getByRole('region', { name: 'Layer list' });
 	const settings = editor.getByRole('region', { name: 'Layer settings' });
 	const parameters = editor.getByRole('region', { name: 'Preset parameters' });
-	const last = list.getByRole('button', { name: /Now Playing Background/ });
+	const last = list.getByRole('button', { name: /Now Playing Background$/ });
 	await expect(last).not.toBeInViewport();
 	await last.click();
 	await expect(settings.getByLabel('Layer name')).toHaveValue('Now Playing Background');
@@ -690,10 +691,71 @@ test('adds, duplicates, and removes layers from the list footer', async ({ page 
 	await editor.getByRole('button', { name: 'Visual', exact: true }).click();
 
 	await tools.getByRole('button', { name: 'Remove layer', exact: true }).click();
-	await expect(list.getByRole('button')).toHaveCount(2);
+	await expect(list.getByRole('button', { name: /^\d+\./ })).toHaveCount(2);
 	await tools.getByRole('button', { name: 'Confirm remove layer' }).click();
-	await expect(list.getByRole('button')).toHaveCount(1);
+	await expect(list.getByRole('button', { name: /^\d+\./ })).toHaveCount(1);
 	await expect(list.getByRole('button', { name: '1. Station ID', exact: true })).toBeVisible();
+});
+
+test('saves layer visibility and keeps an attachment in place while its target is hidden', async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
+	const targetId = randomUUID();
+	const name = `Hidden layer preset ${randomUUID()}`;
+	const placement = { anchor: 'center', horizontalMargin: 0, verticalMargin: 0, opacity: 100,
+		withinSource: false, timing: { mode: 'always' } };
+	const response = await page.request.post('/api/v1/graphics/presets', {
+		headers: { 'x-moirai-csrf': csrf },
+		data: { name, yaml: JSON.stringify({ version: 1, layers: [
+			{ ...placement, id: targetId, name: 'Anchor', kind: 'text', text: 'Station ID', style: { size: 64, color: '#ffffff' } },
+			{ ...placement, id: randomUUID(), name: 'Badge', kind: 'shape',
+				shape: { primitive: 'rectangle', width: 80, height: 40, fill: '#ffffff', stroke: '#000000', strokeWidth: 0, radius: 0 },
+				attachment: { layerId: targetId, anchor: 'center_right', offsetX: 5, offsetY: 0 } },
+		] }) },
+	});
+	expect(response.ok()).toBe(true);
+	const { id } = await response.json();
+	await page.goto(`/graphics/${id}`);
+	const editor = page.getByRole('dialog');
+	const anchorToggle = editor.getByRole('button', { name: 'Visibility of layer 2 (Anchor)', exact: true });
+	const anchor = editor.getByRole('button', { name: 'Select layer 2: Anchor', exact: true });
+	const badge = editor.getByRole('button', { name: 'Select layer 1: Badge', exact: true });
+	const row = editor.getByRole('button', { name: '1. Badge', exact: true });
+	await expect(row).toHaveAttribute('aria-pressed', 'true');
+	await expect(badge).toBeVisible();
+	await expect(anchor).toBeVisible();
+	await expect(badge).not.toHaveCSS('pointer-events', 'none');
+	const position = await badge.boundingBox();
+	await anchorToggle.press('Space');
+	await expect(anchorToggle).toHaveAttribute('aria-pressed', 'false');
+	await expect(anchorToggle).toBeFocused();
+	await expect(row).toHaveAttribute('aria-pressed', 'true');
+	await expect(anchor).toBeHidden();
+	await expect.poll(() => badge.boundingBox()).toEqual(position);
+
+	await editor.getByRole('button', { name: '2. Anchor', exact: true }).click();
+	await expect(editor.getByLabel('Layer name')).toHaveValue('Anchor');
+	await expect(editor.getByRole('button', { name: /Resize layer/ })).toHaveCount(0);
+	await editor.getByRole('button', { name: 'Reset', exact: true }).click();
+	await editor.getByRole('button', { name: 'Confirm Reset', exact: true }).click();
+	await expect(anchorToggle).toHaveAttribute('aria-pressed', 'true');
+	await expect(anchor).toBeVisible();
+
+	await anchorToggle.click();
+	const saved = page.waitForResponse(reply => reply.url().endsWith(`/api/v1/graphics/presets/${id}`) && reply.request().method() === 'PUT');
+	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	const savedResponse = await saved;
+	expect(savedResponse.ok()).toBe(true);
+	expect(parse((await savedResponse.json()).yaml).layers[0].hidden).toBe(true);
+	await expect(editor.getByRole('button', { name: 'Reset', exact: true })).toBeDisabled();
+	await page.reload();
+	await expect(anchorToggle).toHaveAttribute('aria-pressed', 'false');
+	await expect(anchor).toBeHidden();
+
+	await anchorToggle.press('Enter');
+	await expect(anchor).toBeVisible();
+	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
+	const source = await editor.getByRole('textbox', { name: 'Graphics YAML' }).inputValue();
+	expect(parse(source).layers[0]).not.toHaveProperty('hidden');
 });
 
 test('adds, moves, and removes shape gradient stops in the visual editor', async ({ page }) => {

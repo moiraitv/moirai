@@ -2052,7 +2052,10 @@ and can render text from filler-specific assignments. Indexed schedule fallback 
 graphics assignments as other filler media. New committed windows retain filler provenance;
 older windows gain it at their normal scheduling refresh boundary.
 
-Graphics presets store versioned YAML with ordered media, shape, text, clock, and weather layers. Live clocks
+Graphics presets store versioned YAML with ordered media, shape, text, clock, and weather layers.
+An optional `hidden: true` on any layer suppresses its artwork in the editor, rendered previews, and
+playout. Hidden attachment targets retain their bounds for visible dependents. Hidden weather
+layers create no render demand. Live clocks
 use bounded, signed loopback alpha streams positioned as Next canvas regions. Clock previews and
 streams share a 1024 × 288 pixel badge limit. They advance from the scheduled item time plus the
 playback offset. Clock layers that have yet to be prepared are deferred when the graphics budget

@@ -3,7 +3,7 @@ import { Context, Liquid } from 'liquidjs';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import sampleStill from '../../../../server/assets/graphics-preview.jpg';
 import { useChannelsStore } from '../../stores/channels';
-import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsTextStyle } from '@moirai/shared';
+import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsTextStyle } from '@moirai/shared';
 
 const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean; animateWeather?: boolean }>();
 const emit = defineEmits<{ select: [id: string]; patch: [id: string, changes: Record<string, unknown>] }>();
@@ -39,16 +39,19 @@ const handles = [
 	{ id: 'sw', x: -1, y: 1 }, { id: 'w', x: -1, y: 0 }, { id: 'rotate', x: 0, y: -1 },
 ];
 const displayed = computed(() => props.layers.map(layer => gesture.value?.layer.id === layer.id ? { ...layer, ...gesture.value.changes } as GraphicsLayer : layer));
+const renderLayers = computed(() => graphicsRenderLayers(displayed.value));
+// Hidden text and media targets still need an element to measure their intrinsic size.
+const canvasLayers = computed(() => renderLayers.value.filter(layer => !layer.hidden || layer.kind === 'text' || layer.kind === 'media'));
 const geometry = computed(() => resolveGraphicsGeometry(
-	displayed.value,
-	new Map(displayed.value.flatMap(layer => {
+	renderLayers.value,
+	new Map(renderLayers.value.flatMap(layer => {
 		const size = layer.kind === 'shape' ? layer.shape : layer.kind === 'clock' ? graphicsClockSize : sizes.value.get(layer.id);
 		return size ? [[layer.id, size] as const] : [];
 	})),
 	frameSize,
 ));
-const selectedLayer = computed(() => displayed.value.find(layer => layer.id === props.selected));
-const selectedGeometry = computed(() => props.selected ? geometry.value.get(props.selected) : undefined);
+const selectedLayer = computed(() => displayed.value.find(layer => layer.id === props.selected && !layer.hidden));
+const selectedGeometry = computed(() => selectedLayer.value ? geometry.value.get(selectedLayer.value.id) : undefined);
 const visibleHandles = computed(() => {
 	const value = selectedGeometry.value;
 	if (!value) {
@@ -70,7 +73,7 @@ const visibleHandles = computed(() => {
 });
 let observer: ResizeObserver | undefined;
 const fontFaces = new Map<string, FontFace>();
-const fontIds = computed(() => new Set(props.layers.flatMap(layer => layer.kind === 'text'
+const fontIds = computed(() => new Set(renderLayers.value.flatMap(layer => layer.kind === 'text'
 	? [layer.style, ...Object.values(layer.styles ?? {})].flatMap(style => style.fontId ? [style.fontId] : [])
 	: [])));
 
@@ -195,7 +198,7 @@ function point(event: PointerEvent): [number, number] {
 
 /** Capture one editing gesture without changing the saved draft. */
 function start(event: PointerEvent, layer: GraphicsLayer, handle = 'move'): void {
-	if (props.thumbnail) {
+	if (props.thumbnail || layer.hidden) {
 		return;
 	}
 	emit('select', layer.id);
@@ -365,13 +368,13 @@ function textStyle(style: GraphicsTextStyle) {
 		<div v-if="!frame && !thumbnail" class="graphics-safe-area" aria-hidden="true"></div>
 		<img v-if="frame" class="graphics-rendered-frame" :src="frame" alt="Frame rendered by Next" />
 		<component
-			:is="thumbnail ? 'div' : 'button'" v-for="(layer, index) in displayed" v-show="!frame" :key="layer.id" :type="thumbnail ? undefined : 'button'"
-			class="graphics-canvas-layer" :class="{ selected: layer.id === selected, 'scaled-media': layer.kind === 'media' }" :style="layout(layer)"
-			:aria-label="thumbnail ? undefined : `Select layer ${displayed.length - index}${layer.name ? `: ${layer.name}` : ''}`" @click="!thumbnail && emit('select', layer.id)"
+			:is="thumbnail || layer.hidden ? 'div' : 'button'" v-for="layer in canvasLayers" v-show="!frame" :key="layer.id" :type="thumbnail || layer.hidden ? undefined : 'button'"
+			class="graphics-canvas-layer" :class="{ selected: layer.id === selected && !layer.hidden, 'scaled-media': layer.kind === 'media', 'is-hidden': layer.hidden }" :style="layout(layer)"
+			:aria-hidden="layer.hidden || undefined" :aria-label="thumbnail || layer.hidden ? undefined : `Select layer ${displayed.length - displayed.indexOf(layer)}${layer.name ? `: ${layer.name}` : ''}`" @click="!thumbnail && !layer.hidden && emit('select', layer.id)"
 			@pointerdown="start($event, layer)"
 		>
 			<template v-if="layer.kind === 'media'">
-				<video v-if="assets.find(asset => asset.id === layer.assetId)?.kind === 'video'" :data-graphics-source="layer.id" :src="`/api/v1/graphics/assets/${layer.assetId}`" muted :autoplay="!thumbnail" :loop="!thumbnail" :preload="thumbnail ? 'metadata' : undefined" playsinline @loadedmetadata="measure" />
+				<video v-if="assets.find(asset => asset.id === layer.assetId)?.kind === 'video'" :data-graphics-source="layer.id" :src="`/api/v1/graphics/assets/${layer.assetId}`" muted :autoplay="!thumbnail && !layer.hidden" :loop="!thumbnail && !layer.hidden" :preload="thumbnail || layer.hidden ? 'metadata' : undefined" playsinline @loadedmetadata="measure" />
 				<img v-else :data-graphics-source="layer.id" :src="mediaImageUrl(layer.assetId)" alt="" draggable="false" :loading="thumbnail ? 'lazy' : undefined" @load="measure" />
 			</template>
 			<img v-else-if="layer.kind === 'shape'" :src="`data:image/svg+xml,${encodeURIComponent(graphicsShapeSvg(layer.shape, layer.height === undefined ? undefined : geometry.get(layer.id)?.size))}`" alt="" draggable="false" style="width: 100%" />

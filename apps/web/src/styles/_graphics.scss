@@ -410,6 +410,11 @@
 	cursor: grab;
 	touch-action: none;
 
+	&.is-hidden {
+		visibility: hidden;
+		pointer-events: none;
+	}
+
 	&.selected {
 		outline: 2px solid var(--color-accent);
 		outline-offset: -2px;
@@ -527,15 +532,41 @@
 }
 
 .graphics-layer-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	width: 100%;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
 	min-height: 36px;
-	padding: 3px 8px;
 	border: 1px solid var(--color-line);
 	border-radius: var(--radius-control);
 	background: var(--color-raised);
+
+	&:hover {
+		background: var(--color-hover);
+	}
+
+	&.is-selected {
+		border-color: var(--color-accent);
+		background: var(--color-selected);
+		box-shadow: inset 3px 0 var(--color-accent);
+	}
+}
+
+.graphics-layer-select,
+.graphics-layer-visibility {
+	min-width: 0;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+
+	&:focus-visible {
+		outline-offset: calc(-1 * var(--focus-width));
+	}
+}
+
+.graphics-layer-select {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 3px 8px;
 	color: var(--color-text);
 	text-align: left;
 	line-height: 1.2;
@@ -544,18 +575,22 @@
 	svg {
 		flex: 0 0 auto;
 	}
+}
 
-	&:hover {
+.graphics-layer-visibility {
+	display: grid;
+	width: 36px;
+	place-items: center;
+	padding: 0;
+	color: var(--color-secondary);
+
+	&:not(:disabled):hover {
+		color: var(--color-text);
 		background: var(--color-hover);
 	}
 
-	&:focus-visible {
-		outline-offset: calc(-1 * var(--focus-width));
-	}
-
-	&[aria-pressed='true'] {
-		border-color: var(--color-accent);
-		background: var(--color-selected);
+	&:disabled {
+		opacity: 0.6;
 	}
 }
 
@@ -995,6 +1030,10 @@
 	.graphics-anchor-grid {
 		grid-template-columns: repeat(3, 44px);
 	}
+
+	.graphics-layer-visibility {
+		width: 44px;
+	}
 }
 
 @media (max-width: 360px) {
@@ -1060,10 +1099,6 @@
 	inset: 8%;
 	border: 1px dashed rgba(255, 255, 255, 0.55);
 	box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.22);
-}
-
-.graphics-layer-row[aria-pressed='true'] {
-	box-shadow: inset 3px 0 var(--color-accent);
 }
 
 .graphics-layer-icon {

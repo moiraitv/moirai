@@ -85,7 +85,7 @@ for (const [name, layers] of [
 		const weather = list.getByRole('button', { name: new RegExp(`${name}$`) });
 		const caption = list.getByRole('button', { name: /Location Badge Text$/ });
 		const bezel = list.getByRole('button', { name: /Weather Bezel$/ });
-		await expect(list.getByRole('button')).toHaveText([name, ...layers, 'Location Badge Text', 'Location Badge Accent', 'Location Badge', 'Weather Bezel']
+		await expect(list.getByRole('button', { name: /^\d+\./ })).toHaveText([name, ...layers, 'Location Badge Text', 'Location Badge Accent', 'Location Badge', 'Weather Bezel']
 			.map(layer => new RegExp(`\\. ${layer}`)));
 		await expect(editor.getByLabel('Layout style')).toHaveValue('broadcast');
 		const height = editor.getByLabel('Height (%)', { exact: true });

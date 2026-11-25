@@ -57,6 +57,7 @@ export const MAX_GRAPHICS_LAYERS = 8;
 const common = {
 	id: z.uuid(),
 	name: z.string().trim().min(1).max(MAX_GRAPHICS_LAYER_NAME_LENGTH).optional(),
+	hidden: z.boolean().optional(),
 	anchor: z.enum(graphicsAnchors),
 	rotation: z.number().min(-180).max(180).optional(),
 	attachment: z.object({
@@ -182,7 +183,7 @@ export const graphicsDocumentSchema = z.object({
 		}
 
 		if (layer.kind === 'clock' && (layer.timing.mode !== 'always' || layer.rotation !== undefined || layer.attachment)) {
-			context.addIssue({ code: 'custom', path: ['layers', index], message: 'Clock layers are always on and use frame or source placement without rotation' });
+			context.addIssue({ code: 'custom', path: ['layers', index], message: 'Clock layers require always timing and use frame or source placement without rotation' });
 		}
 
 		if (layer.kind === 'weather' && (layer.rotation !== undefined || layer.attachment)) {

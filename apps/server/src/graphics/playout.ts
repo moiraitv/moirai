@@ -5,7 +5,7 @@ import type { DisplayedVideoGeometry } from '../media/video-geometry.js';
 import { GraphicsClockSizeError, type GraphicsClock } from './clock.js';
 import { graphicsContextKey } from './context.js';
 import { validateEtvDocument, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
-import { emptyGraphicsContext, hasGraphicsTransform, MOCK_WEATHER_SOURCE, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
+import { emptyGraphicsContext, graphicsRenderLayers, hasGraphicsTransform, MOCK_WEATHER_SOURCE, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
 import { graphicsDimensions } from './dimensions.js';
 import type { PreparedGraphicsPresets } from '../repository/graphics.js';
 import { graphicsAssignmentsForSegment, graphicsPreparationBudget, isGraphicsEligible, type GraphicsSegment } from './segments.js';
@@ -90,6 +90,7 @@ export async function decorateGraphics(
 	const started = performance.now();
 	let issue: string | undefined;
 	const segmentById = new Map(segments.map(segment => [segment.id, segment]));
+	const renderPresets = new Map([...presets].map(([id, { document, assets }]) => [id, { layers: graphicsRenderLayers(document.layers), assets }]));
 	const output = new Map<string, string>();
 	const weatherDemands: WeatherDemand[] = [];
 	const used = new Map<string, number>();
@@ -113,16 +114,19 @@ export async function decorateGraphics(
 		const preparedContext = contexts?.get(graphicsContextKey(segment, Date.parse(item.start)));
 		const duration = Date.parse(item.finish) - Date.parse(item.start);
 		for (const assignment of graphicsAssignmentsForSegment(channel, segment)) {
-			const preset = presets.get(assignment.id);
+			const preset = renderPresets.get(assignment.id);
 			if (!preset) {
 				issue ??= 'An assigned graphics preset or its assets are unavailable';
 				continue;
 			}
-			const needsLabels = assignment.text && preset.document.layers.some(needsGraphicsContext);
+			if (!preset.layers.length) {
+				continue;
+			}
+			const needsLabels = assignment.text && preset.layers.some(needsGraphicsContext);
 			const context = preparedContext ?? (needsLabels && !contexts
 				? (scheduleOnly ??= graphicsContexts(channel, segments, timeZone)).get(segment.id) : undefined) ?? emptyGraphicsContext(channel);
 			const labelsDelayed = needsLabels && contexts !== undefined && !preparedContext;
-			const layers = labelsDelayed ? preset.document.layers.filter(layer => !needsGraphicsContext(layer)) : preset.document.layers;
+			const layers = labelsDelayed ? preset.layers.filter(layer => !needsGraphicsContext(layer)) : preset.layers;
 			if (labelsDelayed) {
 				issue ??= 'Graphics guide labels are still being prepared';
 			}
@@ -132,7 +136,7 @@ export async function decorateGraphics(
 			const nativeSize = channel.video.width == null || channel.video.height == null;
 			const sourcePlacement = nativeSize || (channel.video.scalingMode === 'scale_and_pad' && layers.some(layer => layer.withinSource));
 			for (const layer of layers) {
-				if (layer.kind === 'text' && !assignment.text) {
+				if (layer.hidden || (layer.kind === 'text' && !assignment.text)) {
 					continue;
 				}
 				if (layer.kind === 'weather') {

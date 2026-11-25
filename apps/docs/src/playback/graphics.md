@@ -17,7 +17,9 @@ Open **Graphics** in the sidebar. The built-in collection includes protected exa
 
 A layer is one element of the design: an image or video, a shape, a block of text, a live clock, or a weather display. Combine layers to build the complete graphic, such as text above a translucent shape with a logo beside it.
 
-The **Layers** list shows the frontmost layer at the top, and you select a row to see its settings and handles in the preview. It's helpful to give layers short names such as “Title,” “Background,” and “Logo” to make the design easier to edit.
+The **Layers** list shows the frontmost layer at the top. Select a row to see its settings and, when the layer is visible, its handles in the preview. It's helpful to give layers short names such as “Title,” “Background,” and “Logo” to make the design easier to edit.
+
+Click the eye at the right of a layer to hide its artwork, or click the slashed eye to show it again. You can still select and edit a hidden layer in the list. The draft preview updates immediately. Click **Save** to apply the visibility change to the preset gallery and on-air graphics.
 
 ![Graphics preset editor with the preview beside the layer list and settings](/screenshots/graphics-editor.png)
 
@@ -28,6 +30,7 @@ The **Layout** group controls placement and appearance. YAML field names are inc
 | Setting | YAML field | Purpose and values |
 | --- | --- | --- |
 | Layer name | `name` | Optional editor label, up to 80 characters. It does not appear in the video. |
+| Eye toggle | `hidden` | Set `true` to hide the layer. Omit the field or set `false` to show it according to its timing. |
 | Anchor | `anchor` | The point on the layer used to align it with the frame, source picture, or another layer. Choose one of the nine positions below. |
 | Horizontal and vertical margins | `horizontalMargin`, `verticalMargin` | Inset from the chosen frame or source anchor, from 0–100%. For example, `4` leaves a 4% margin. Attached layers use offsets instead. |
 | Width | `width` | Set the size to 1–100% of the output width. Leave blank to use the original width where available. Clock layers require 4–25%. |
@@ -36,7 +39,7 @@ The **Layout** group controls placement and appearance. YAML field names are inc
 | Align | `withinSource` | Enable **Align within source picture** to place the layer inside the active picture when the output has padding, such as letterbox bars. Use `true` in YAML. |
 | Rotation | `rotation` | Clockwise rotation around the object’s center, from −180° to 180°. Omitted means 0°. Available for media, shapes, and text. |
 | Anchor to | `attachment` | Place the layer relative to another layer rather than the frame or source. Available for media, shapes, and text. |
-| Visibility and timing | `timing` | Keep the layer visible, show it once per item, or repeat it. Clock layers are always on. |
+| Visibility and timing | `timing` | Keep a shown layer visible, show it once per item, or repeat it. Clock layers use `always` timing. |
 
 The nine anchors are `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, and `bottom_right`.
 
@@ -66,7 +69,7 @@ The text is vertically centered on the shape’s bounds, with a gutter equal to 
 | `offsetX` | Horizontal offset, −100 to 100% of the target width. Positive moves right. | `offsetX: 4` |
 | `offsetY` | Vertical offset, −100 to 100% of the target height. Positive moves down. | `offsetY: 0` |
 
-Attachments use the target’s rectangular bounds after scaling, skew, and rotation, including parts outside the picture. A target retains its bounds while faded out. Layers can form attachment chains in any draw order, but cannot refer to themselves, missing layers, or create a cycle. Media, shapes, and text can be attachment targets. Reassign dependent layers before removing a target. If a target has no measurable content, such as empty text, its attached layers are omitted for that item and a warning explains why.
+Attachments use the target’s rectangular bounds after scaling, skew, and rotation, including parts outside the picture. A target retains its bounds while hidden or faded out. Layers can form attachment chains in any draw order, but cannot refer to themselves, missing layers, or create a cycle. Media, shapes, and text can be attachment targets. Reassign dependent layers before removing a target. If a target has no measurable content, such as empty text, its attached layers are omitted for that item and a warning explains why.
 
 ### Visibility and timing
 
@@ -324,7 +327,7 @@ Choose its anchor, margins, width, and overall opacity under **Layout**. Clock w
 | Background color | `badge.background` | Six-digit hex badge color, for example `'#0B1F35'`. |
 | Background opacity | `badge.backgroundOpacity` | Badge transparency from 0–100%, for example `90`. This leaves digit opacity unchanged. |
 
-Clock layers are always on and use frame or source placement. They cannot rotate, attach to another layer, or serve as an attachment target. In YAML, use `timing: { mode: always }` and omit `rotation` and `attachment`.
+A shown clock runs continuously and uses frame or source placement. Clock layers cannot rotate, attach to another layer, or serve as an attachment target. In YAML, use `timing: { mode: always }` and omit `rotation` and `attachment`.
 
 Gallery clocks use a deterministic sample time that advances in the looping clip. A selected-channel preview derives the displayed time from the chosen schedule position.
 
@@ -387,7 +390,7 @@ A document contains `version: 1` and a `layers` list. YAML lists layers from bac
 | `id` | Required unique UUID for each layer in the preset | `id: 2cd52ff4-16dc-4349-9000-166b643d1031` |
 | `kind` | Required layer type: `media`, `shape`, `text`, `clock`, or `weather` | `kind: text` |
 
-Every layer also requires `anchor`, `horizontalMargin`, `verticalMargin`, `opacity`, `withinSource`, and `timing`. `name`, `rotation`, `attachment`, and percentage `width` are optional, with the clock restrictions described above. Media requires `assetId`; shape requires `shape`; text requires `text` and `style`; clock requires `width` and `badge`. Shape geometry requires all fields except `gradient`, `skewX`, and `skewY`. Both gradient modes require `start` and `end` stops and accept optional intermediate `stops`. Linear also requires `angle`, and radial requires `mode: radial`. Each text style requires size and color; bold, italic, and font are optional.
+Every layer also requires `anchor`, `horizontalMargin`, `verticalMargin`, `opacity`, `withinSource`, and `timing`. `name`, `hidden`, `rotation`, `attachment`, and percentage `width` are optional, with the clock restrictions described above. Media requires `assetId`; shape requires `shape`; text requires `text` and `style`; clock requires `width` and `badge`. Shape geometry requires all fields except `gradient`, `skewX`, and `skewY`. Both gradient modes require `start` and `end` stops and accept optional intermediate `stops`. Linear also requires `angle`, and radial requires `mode: radial`. Each text style requires size and color; bold, italic, and font are optional.
 
 Duplicate an example and switch to YAML for a complete working definition. The following example puts styled text over a rounded navy background, using a layer attachment to maintain the gutter:
 

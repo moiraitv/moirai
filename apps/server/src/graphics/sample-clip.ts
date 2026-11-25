@@ -15,7 +15,7 @@ const clipLimit = 32;
 export async function getGraphicsSampleClip(config: AppConfig, repository: Repository, preset: GraphicsPreset): Promise<Buffer> {
 	const folder = path.join(graphicsFolder(config.dataDir), 'sample-clips');
 	const document = parseGraphics(preset.yaml);
-	const weatherRevision = document.layers.some(layer => layer.kind === 'weather') ? [weatherGraphicRevision] : [];
+	const weatherRevision = document.layers.some(layer => !layer.hidden && layer.kind === 'weather') ? [weatherGraphicRevision] : [];
 	const key = createHash('sha256').update(JSON.stringify([8, config.timeZone, preset.yaml, ...weatherRevision])).digest('hex');
 	const file = path.join(folder, `${key}.mp4`);
 	try {

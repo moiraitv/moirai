@@ -14,7 +14,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import Database from 'better-sqlite3';
-import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsSampleStart, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, remotePlaybackReference, resolveGraphicsGeometry, sampleWeatherView, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, weatherGraphicLayout, XMLTV_EPG_DAYS, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
+import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsSampleStart, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, remotePlaybackReference, resolveGraphicsGeometry, sampleWeatherView, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, weatherGraphicLayout, XMLTV_EPG_DAYS, type GraphicsLayer, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
 import { ETV_PLAYOUT_VERSION, toEtvPlayout } from '@moirai/ersatztv-contract';
 import { Temporal } from '@js-temporal/polyfill';
 import { applyNextMigration, readMigrationJournal } from '@server/db/migrations.js';
@@ -571,6 +571,15 @@ describe('channel graphics', () => {
 		expect(() => parseGraphics(graphicsExamples[0]!.yaml.replace('opacity: 70', 'opacity: 170'))).toThrow(/Line \d+, layers\.0\.opacity/);
 	});
 
+	it('accepts optional boolean visibility in existing version 1 layers', () => {
+		const [clock] = parseGraphics(graphicsExamples[4]!.yaml).layers;
+		const parseLayer = (hidden: unknown) => parseGraphics(JSON.stringify({ version: 1, layers: [{ ...clock, hidden }] })).layers[0];
+		expect(parseLayer(undefined)).not.toHaveProperty('hidden');
+		expect(parseLayer(false)).toHaveProperty('hidden', false);
+		expect(parseLayer(true)).toHaveProperty('hidden', true);
+		expect(() => parseLayer('true')).toThrow(/layers\.0\.hidden/);
+	});
+
 	it('accepts existing gradients and validates positioned stops', () => {
 		const [layer] = shapedFixture.layers;
 		if (layer?.kind !== 'shape') {
@@ -664,6 +673,74 @@ describe('channel graphics', () => {
 			const first = JSON.parse(delayed.files.get('day.json')!).items[0];
 			expect(first.source.path).toBe(primary.playbackPath);
 			expect(first.graphics.map((layer: { location: string }) => layer.location)).toEqual(['bottom_right']);
+		}
+		finally {
+			await state.close();
+		}
+	});
+
+	it('publishes visible attachments without preparing hidden clock or weather overlays', async () => {
+		const state = await fixture();
+		try {
+			const start = Date.now() + 60_000;
+			const span = segment(start, start + 5_000);
+			const preset = randomUUID();
+			const channel = await state.repository.createChannel(channelCreateSchema.parse({ number: '7', name: 'Test TV' }));
+			channel.graphicsPresetId = preset;
+			const files = new Map([['day.json', JSON.stringify({ version: ETV_PLAYOUT_VERSION, items: [{
+				id: `${span.id}:${span.start.slice(0, 10)}`, start: span.start, finish: span.finish,
+				source: { source_type: 'local', path: span.playbackPath },
+			}] })]]);
+			const snapshots = await GraphicsSnapshots.open(path.join(state.root, 'snapshots'));
+			const contexts = new Map([[graphicsContextKey(span, start), sampleGraphicsContext]]);
+			const assets = new Map();
+			const [shape, text] = shapedFixture.layers;
+			const target = { ...text!, hidden: false, withinSource: false };
+			const attached: GraphicsLayer = { ...shape!, attachment: { layerId: target.id, anchor: 'center_right', offsetX: 4, offsetY: 0 } };
+			await prepareGraphicsLayer(state.root, target, assets, sampleGraphicsContext, 5_000, snapshots, channel.video);
+			const prepareAttachment = transformedGraphics(state.root, [target, attached], assets, sampleGraphicsContext, snapshots, channel.video, undefined, channel.ffmpegPath, 'ffprobe');
+			await prepareAttachment(attached, 5_000);
+
+			const [clock] = parseGraphics(graphicsExamples[4]!.yaml).layers;
+			const weather = parseGraphics(graphicsExamples[6]!.yaml).layers.find(layer => layer.kind === 'weather');
+			const otherLayers = parseGraphics(JSON.stringify({ version: 1, layers: [
+				{ ...clock, hidden: true }, { ...weather, hidden: true },
+			] })).layers;
+			const clockLayer = vi.fn(async () => null);
+			const weatherLayer = vi.fn(async () => null);
+			const weatherAvailable = vi.fn(() => true);
+			const publish = (layers: GraphicsLayer[]) => decorateGraphics(
+				state.root,
+				new Map([[preset, { document: { version: 1, layers }, assets }]]),
+				channel,
+				[span],
+				files,
+				() => false,
+				snapshots,
+				undefined,
+				'UTC',
+				{ layer: clockLayer },
+				contexts,
+				{ layer: weatherLayer },
+				weatherAvailable,
+			);
+
+			const shown = await publish([target, attached]);
+			expect(shown.issue).toBeUndefined();
+			const shownLayers = JSON.parse(shown.files.get('day.json')!).items[0].graphics;
+			expect(shownLayers).toHaveLength(2);
+			const mixed = await publish([{ ...target, hidden: true }, ...otherLayers, attached]);
+			expect(mixed.issue).toBeUndefined();
+			expect(JSON.parse(mixed.files.get('day.json')!).items[0].graphics).toEqual([shownLayers[1]]);
+			const hidden = await publish([{ ...target, hidden: true }, ...otherLayers, { ...attached, hidden: true }]);
+			expect(hidden.issue).toBeUndefined();
+			expect(JSON.parse(hidden.files.get('day.json')!).items[0].graphics).toBeUndefined();
+			for (const result of [mixed, hidden]) {
+				expect(result.weatherDemands).toEqual([]);
+			}
+			for (const prepare of [clockLayer, weatherLayer, weatherAvailable]) {
+				expect(prepare).not.toHaveBeenCalled();
+			}
 		}
 		finally {
 			await state.close();
@@ -1289,6 +1366,28 @@ it.skipIf(!engine || !existsSync(engine))('renders a rotated animated overlay an
 		}] }, null, 5000, false, warning => warnings.push(warning));
 		expect(withMissingTarget.equals(blank)).toBe(true);
 		expect(warnings).toEqual([expect.stringContaining('no measurable bounds')]);
+	}
+	finally {
+		await state.close();
+	}
+}, 30_000);
+
+it.skipIf(!engine || !existsSync(engine))('omits hidden artwork from rendered previews and preserves its attachment bounds', async () => {
+	const state = await fixture();
+	try {
+		const config = loadConfig({ dataDir: state.root, playbackEnginePath: engine! });
+		const [shape, text] = shapedFixture.layers;
+		const [clock] = parseGraphics(graphicsExamples[4]!.yaml).layers;
+		const [wallClockText] = parseGraphics(graphicsExamples[2]!.yaml).layers;
+		const attached: GraphicsLayer = { ...text!, attachment: { layerId: shape!.id, anchor: 'center_left', offsetX: 4, offsetY: 0 } };
+		const render = (layers: GraphicsLayer[]) => renderGraphicsPreview(config, state.repository, { version: 1, layers }, null, 5000, true);
+		const blank = await render([]);
+		const transparentTarget = await render([{ ...shape!, opacity: 0 }, attached]);
+		const hidden: GraphicsLayer[] = [{ ...shape!, hidden: true }, { ...clock!, hidden: true }, { ...wallClockText!, hidden: true }];
+		const mixed = await render([...hidden, attached]);
+		expect(mixed.equals(transparentTarget)).toBe(true);
+		expect(mixed.equals(blank)).toBe(false);
+		expect((await render([...hidden, { ...attached, hidden: true }])).equals(blank)).toBe(true);
 	}
 	finally {
 		await state.close();

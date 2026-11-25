@@ -2,7 +2,7 @@ import { prepareGraphicsContexts } from './context.js';
 import type { GraphicsListingWindow } from './guide-listings.js';
 import { needsGraphicsContext } from './render.js';
 import type { Repository } from '../repository/index.js';
-import type { Channel, GraphicsAssignment, GraphicsContext, TimelineSegment } from '@moirai/shared';
+import { graphicsRenderLayers, type Channel, type GraphicsAssignment, type GraphicsContext, type TimelineSegment } from '@moirai/shared';
 import type { GraphicsAssignments, GraphicsRepository, PreparedGraphicsPresets } from '../repository/graphics.js';
 
 /** Optional graphics work yields quickly when a viewer is waiting. */
@@ -125,7 +125,7 @@ export async function preparePlayoutGraphicsLabels(
 
 	const now = Date.now();
 	const textPresets = new Set([...graphics.presets].flatMap(([id, preset]) =>
-		preset.document.layers.some(needsGraphicsContext) ? [id] : []));
+		graphicsRenderLayers(preset.document.layers).some(needsGraphicsContext) ? [id] : []));
 	const targetIds = new Set(graphics.segments.filter(segment => Date.parse(segment.finish) > now
 		&& graphicsAssignmentsForSegment(channel, segment).some(preset => preset.text && textPresets.has(preset.id)))
 		.map(segment => segment.id));

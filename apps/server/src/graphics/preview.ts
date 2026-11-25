@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Temporal } from '@js-temporal/polyfill';
-import { channelCreateSchema, graphicsSampleStart, hasGraphicsTransform, type Channel, type GraphicsDocument, type GraphicsLayer } from '@moirai/shared';
+import { channelCreateSchema, graphicsRenderLayers, graphicsSampleStart, hasGraphicsTransform, type Channel, type GraphicsDocument, type GraphicsLayer } from '@moirai/shared';
 import { toEtvChannelConfig, toEtvPlayout, type EtvLocalPlayoutItem, validateEtvDocument } from '@moirai/ersatztv-contract';
 import type { AppConfig } from '../config.js';
 import type { Repository } from '../repository/index.js';
@@ -104,11 +104,14 @@ export async function renderGraphicsSampleClip(config: AppConfig, repository: Re
 	if (previewActive || sampleActive) {
 		throw new GraphicsPreviewBusyError();
 	}
-	const visible = document.layers.filter(({ timing }) => timing.mode !== 'periodic' || timing.clock === 'wall' || timing.phase < (timing.cutoff ?? Infinity));
+	const visible = document.layers.filter(({ hidden, timing }) => !hidden && (timing.mode !== 'periodic' || timing.clock === 'wall' || timing.phase < (timing.cutoff ?? Infinity)));
 	const firstPhase = Math.min(...visible.flatMap(({ timing }) => timing.mode === 'always' ? [] : [timing.phase]));
 	const leadIn = Number.isFinite(firstPhase) ? Math.max(0, firstPhase - 500) : 0;
 	const layers = document.layers.map((layer): GraphicsLayer => {
 		const { timing } = layer;
+		if (layer.hidden) {
+			return layer;
+		}
 		if (!visible.includes(layer)) {
 			return { ...layer, opacity: 0, timing: { mode: 'always' } };
 		}
@@ -139,16 +142,18 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 	let activeLayer: PreviewLayerDiagnostic | undefined;
 	try {
 		const assets = repository.graphics.validateAssets(document);
+		const renderLayers = graphicsRenderLayers(document.layers);
+		const visibleLayers = renderLayers.filter(layer => !layer.hidden);
 		stage = 'source';
 		let context = sampleGraphicsContext;
-		const hasClock = document.layers.some(layer => layer.kind === 'clock');
+		const hasClock = visibleLayers.some(layer => layer.kind === 'clock');
 		let startMs = hasClock ? graphicsSampleStart : Date.parse('2026-01-01T14:00:00Z');
 		let virtualStart = startMs + elapsedMs;
 		const renderDuration = clip ? 6_000 : 4_000;
 		const ffmpeg = channel?.ffmpegPath ?? 'ffmpeg';
 		let media: EtvLocalPlayoutItem[] = [];
 		if (channel) {
-			const needsLabels = document.layers.some(needsGraphicsContext);
+			const needsLabels = renderLayers.some(needsGraphicsContext);
 			const selected = position ?? await resolveGraphicsPreviewPosition(
 				repository,
 				channel,
@@ -209,8 +214,8 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		const snapshots = await GraphicsSnapshots.open(path.join(folder, 'graphics'));
 		const normalization = channelCreateSchema.parse({ number: '1', name: context.channel.name });
 		// Scale the weather and its decorations together to bound sample raster work.
-		const scaledWeatherSample = document.layers.some(layer => layer.kind === 'weather')
-			&& document.layers.every(layer => layer.kind === 'weather' ? layer.weather.layout !== undefined && layer.weather.layout !== 'adaptive'
+		const scaledWeatherSample = visibleLayers.some(layer => layer.kind === 'weather')
+			&& renderLayers.every(layer => layer.kind === 'weather' ? layer.weather.layout !== undefined && layer.weather.layout !== 'adaptive'
 				: (layer.kind === 'shape' || layer.kind === 'text') && layer.width !== undefined);
 		const video = channel?.video ?? (scaledWeatherSample ? { ...normalization.video, ...sampleClipSize } : normalization.video);
 		const ffprobe = channel?.ffprobePath ?? config.ffprobePath;
@@ -230,7 +235,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		stage = 'layers';
 		const transformed = transformedGraphics(
 			graphicsFolder(config.dataDir),
-			document.layers,
+			renderLayers,
 			assets,
 			context,
 			snapshots,
@@ -240,6 +245,9 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 			ffprobe,
 		);
 		for (const [index, layer] of document.layers.entries()) {
+			if (layer.hidden) {
+				continue;
+			}
 			activeLayer = { number: document.layers.length - index, kind: layer.kind };
 			if (layer.kind === 'clock') {
 				const zone = channel ? config.timeZone : 'UTC';

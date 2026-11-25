@@ -5,7 +5,7 @@ import { open } from 'node:fs/promises';
 import { MediaPreviewError, parseMediaRange } from '../media/media-preview.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { graphicsAssetSchema, graphicsDraftSchema, graphicsPresetSchema, graphicsPreviewContextQuerySchema, graphicsPreviewContextSchema, graphicsPreviewSchema } from '@moirai/shared';
+import { graphicsAssetSchema, graphicsDraftSchema, graphicsPresetSchema, graphicsPreviewContextQuerySchema, graphicsPreviewContextSchema, graphicsPreviewSchema, graphicsRenderLayers } from '@moirai/shared';
 import type { HttpRouteDependencies } from './index.js';
 import { apiOperation, emptyResponseSchema, idParamsSchema, responseContent } from './contracts.js';
 import { parseId } from './params.js';
@@ -112,6 +112,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 			schema: apiOperation({
 				operationId: update ? 'updateGraphicsPreset' : 'createGraphicsPreset', tags,
 				summary: update ? 'Replace an editable graphics preset' : 'Create a graphics preset',
+				description: 'A layer in the preset YAML can set hidden: true to omit its artwork from previews and playback while retaining its attachment bounds.',
 				...(update ? { params: idParamsSchema } : {}), body: graphicsDraftSchema,
 				response: { [update ? 200 : 201]: responseContent('Graphics preset', 'application/json', graphicsPresetSchema) },
 				errors: [400, 404, 409, 500, 503],
@@ -300,7 +301,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 				try {
 					const { body } = await schedulingWorkers.read({
 						kind: 'graphics-context', channelId, elapsedMs, timeZone: config.timeZone, publicUrl: config.publicUrl,
-						guideDays: config.guideDays, render: true, includeContext: document.layers.some(needsGraphicsContext),
+						guideDays: config.guideDays, render: true, includeContext: graphicsRenderLayers(document.layers).some(needsGraphicsContext),
 					}, signal);
 					position = (JSON.parse(body) as GraphicsPreviewPosition | null) ?? undefined;
 				}

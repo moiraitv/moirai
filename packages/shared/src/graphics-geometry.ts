@@ -19,6 +19,21 @@ export interface GraphicsGeometry {
 	matrix: [number, number, number, number];
 }
 
+/** Keep visible layers and any hidden layers needed to resolve their attachment bounds. */
+export function graphicsRenderLayers(layers: readonly GraphicsLayer[]): GraphicsLayer[] {
+	const byId = new Map(layers.map(layer => [layer.id, layer]));
+	const needed = new Set<string>();
+	for (const layer of layers) {
+		if (layer.hidden) {
+			continue;
+		}
+		for (let entry: GraphicsLayer | undefined = layer; entry && !needed.has(entry.id); entry = entry.attachment && byId.get(entry.attachment.layerId)) {
+			needed.add(entry.id);
+		}
+	}
+	return layers.filter(layer => needed.has(layer.id));
+}
+
 /** Whether the layer requires Moirai to resolve its placement before playout. */
 export function hasGraphicsTransform(layer: GraphicsLayer): boolean {
 	return Boolean(layer.attachment || layer.rotation || (layer.kind === 'shape' && (layer.height !== undefined || layer.shape.skewX || layer.shape.skewY)));

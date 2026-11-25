@@ -26,6 +26,7 @@ const visible = ref(false);
 const foreground = ref(true);
 const reducedMotion = ref(false);
 const optedIn = ref(false);
+const hasVisibleLayers = computed(() => props.layers.some(layer => !layer.hidden));
 const canPlay = computed(() => props.enabled && visible.value && foreground.value && (!reducedMotion.value || optedIn.value));
 let observer: IntersectionObserver | undefined;
 let motionPreference: MediaQueryList | undefined;
@@ -76,7 +77,7 @@ async function loadSample(): Promise<void> {
 
 /** Queue one request per card, including when the operator retries a failed clip. */
 function queueSample(): void {
-	if (!canPlay.value || !props.layers.length || loading.value || source.value) {
+	if (!canPlay.value || !hasVisibleLayers.value || loading.value || source.value) {
 		return;
 	}
 	loading.value = true;
@@ -143,7 +144,7 @@ onBeforeUnmount(() => {
 		</button>
 		<template v-else>
 			<GraphicsCanvas :layers="layers" :assets="assets" :elapsed-ms="elapsedMs" thumbnail />
-			<button v-if="layers.length && (error || reducedMotion || optedIn)" ref="playButton" type="button" class="button secondary graphics-sample-play" :aria-disabled="loading" @click="!loading && play()">
+			<button v-if="hasVisibleLayers && (error || reducedMotion || optedIn)" ref="playButton" type="button" class="button secondary graphics-sample-play" :aria-disabled="loading" @click="!loading && play()">
 				<Play :size="15" aria-hidden="true" /><span aria-live="polite">{{ loading ? 'Preparing sample…' : 'Play sample' }}</span>
 			</button>
 		</template>

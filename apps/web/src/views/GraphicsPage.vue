@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
-import { ArrowDown, ArrowUp, Clock3, CloudSun, Copy, Eye, Image, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
+import { ArrowDown, ArrowUp, Clock3, CloudSun, Copy, Eye, EyeOff, Image, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
 import { emptyGraphicsContext, graphicsDraftSchema, graphicsExampleIds, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
 import { isMap, isSeq } from 'yaml';
 import { ApiError, api, request } from '../api';
@@ -41,7 +41,8 @@ const router = useRouter();
 const presets = ref<GraphicsPreset[]>([]);
 const cards = computed(() => presets.value.map(preset => {
 	const layers = readGraphicsDraft(preset.yaml).data?.layers ?? [];
-	const timed = layers.find(layer => layer.timing.mode === 'once' || (layer.timing.mode === 'periodic' && layer.timing.clock === 'content'))?.timing;
+	const timed = layers.find(layer => !layer.hidden
+		&& (layer.timing.mode === 'once' || (layer.timing.mode === 'periodic' && layer.timing.clock === 'content')))?.timing;
 	const elapsedMs = timed && timed.mode !== 'always' ? timed.phase + timed.fade + timed.hold / 2 : 5000;
 	return { preset, layers, elapsedMs };
 }));
@@ -146,10 +147,11 @@ const protectedPreset = computed(() => Boolean(active.value?.protected));
 const dirty = computed(() => !protectedPreset.value && (name.value !== baseline.value.name || source.value !== baseline.value.source));
 const draft = computed(() => readGraphicsDraft(source.value));
 const layers = computed(() => draft.value.data?.layers ?? []);
+const visibleLayers = computed(() => layers.value.filter(layer => !layer.hidden));
 /** Present the layer stack front to back while the draft stays in draw order. */
 const layerStack = computed(() => layers.value.slice().reverse());
-const hasWallClockLayers = computed(() => layers.value.some(layer => layer.timing.mode === 'periodic' && layer.timing.clock === 'wall'));
-const previewLimit = computed(() => Math.min(86_400_000, layers.value.reduce((limit, layer) => {
+const hasWallClockLayers = computed(() => visibleLayers.value.some(layer => layer.timing.mode === 'periodic' && layer.timing.clock === 'wall'));
+const previewLimit = computed(() => Math.min(86_400_000, visibleLayers.value.reduce((limit, layer) => {
 	const timing = layer.timing;
 	if (timing.mode === 'always') {
 		return limit;
@@ -166,6 +168,17 @@ const valid = computed(() => Boolean(draft.value.data) && graphicsDraftSchema.sa
 		: layer.kind !== 'text' || [layer.style, ...Object.values(layer.styles ?? {})].every(style => !style.fontId || assets.value.some(asset => asset.id === style.fontId && asset.kind === 'font'))));
 let previewRequest: AbortController | undefined;
 let opener: HTMLElement | null = null;
+
+/** Use the authored name or the layer's default display name in both row controls. */
+function layerLabel(layer: GraphicsLayer): string {
+	if (layer.name) {
+		return layer.name;
+	}
+	if (layer.kind === 'media') {
+		return assets.value.find(asset => asset.id === layer.assetId)?.name ?? 'Missing media';
+	}
+	return { text: 'Text', shape: 'Shape', clock: 'Clock', weather: 'Weather' }[layer.kind];
+}
 
 /** Let Escape close the nonmodal values inspector before the preset editor. */
 function dismissValues(event: KeyboardEvent): void {
@@ -549,6 +562,11 @@ watch(name, () => {
 		clearFrame();
 	}
 }, { flush: 'sync' });
+watch(previewLimit, limit => {
+	if (elapsed.value > limit) {
+		elapsed.value = limit;
+	}
+});
 watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, index]) => {
 	const row = list?.children[index];
 	if (list && row) {
@@ -661,13 +679,20 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 								<div class="graphics-layer-stack">
 									<div ref="layerList" class="graphics-layer-list" role="region" aria-label="Layer list">
 										<p v-if="!layers.length" class="graphics-empty-layers">Use + to add your first layer.</p>
-										<button v-for="(layer, index) in layerStack" :key="layer.id" type="button" class="graphics-layer-row" :aria-pressed="layer.id === currentLayer?.id" @click="selected = layer.id">
-											<span class="graphics-layer-icon" :data-kind="layer.kind"><component :is="layer.kind === 'text' ? Type : layer.kind === 'shape' ? Shapes : layer.kind === 'clock' ? Clock3 : layer.kind === 'weather' ? CloudSun : Image" :size="18" aria-hidden="true" /></span>
-											<span class="graphics-layer-copy">
-												<strong>{{ index + 1 }}. {{ layer.name ?? (layer.kind === 'text' ? 'Text' : layer.kind === 'shape' ? 'Shape' : layer.kind === 'clock' ? 'Clock' : layer.kind === 'weather' ? 'Weather' : assets.find(asset => asset.id === layer.assetId)?.name ?? 'Missing media') }}</strong>
-												<small aria-hidden="true">{{ layer.kind === 'text' ? (layer.text.includes('{{') ? 'Liquid template' : 'Styled text') : layer.kind === 'shape' ? 'Vector shape' : layer.kind === 'clock' ? 'Broadcast time' : layer.kind === 'weather' ? (layer.weather.presentation.mode === 'current' ? 'Current conditions' : 'Daily forecast') : 'Managed media' }}</small>
-											</span>
-										</button>
+										<div v-for="(layer, index) in layerStack" :key="layer.id" class="graphics-layer-row" :class="{ 'is-selected': layer.id === currentLayer?.id }">
+											<button type="button" class="graphics-layer-select" :aria-pressed="layer.id === currentLayer?.id" @click="selected = layer.id">
+												<span class="graphics-layer-icon" :data-kind="layer.kind"><component :is="layer.kind === 'text' ? Type : layer.kind === 'shape' ? Shapes : layer.kind === 'clock' ? Clock3 : layer.kind === 'weather' ? CloudSun : Image" :size="18" aria-hidden="true" /></span>
+												<span class="graphics-layer-copy">
+													<strong>{{ index + 1 }}. {{ layerLabel(layer) }}</strong>
+													<small aria-hidden="true">{{ layer.kind === 'text' ? (layer.text.includes('{{') ? 'Liquid template' : 'Styled text') : layer.kind === 'shape' ? 'Vector shape' : layer.kind === 'clock' ? 'Broadcast time' : layer.kind === 'weather' ? (layer.weather.presentation.mode === 'current' ? 'Current conditions' : 'Daily forecast') : 'Managed media' }}</small>
+												</span>
+											</button>
+											<button
+												type="button" class="graphics-layer-visibility" :disabled="protectedPreset || busy" :aria-label="`Visibility of layer ${index + 1} (${layerLabel(layer)})`" :aria-pressed="!layer.hidden" :title="layer.hidden ? 'Show layer' : 'Hide layer'"
+												@click="patchLayer({ hidden: layer.hidden ? undefined : true }, layer.id)">
+												<component :is="layer.hidden ? EyeOff : Eye" :size="18" aria-hidden="true" />
+											</button>
+										</div>
 									</div>
 									<div class="graphics-layer-tools" role="group" aria-label="Layer actions">
 										<GraphicsLayerAddMenu :disabled="protectedPreset || layerLimitReached" @add="addLayer" />

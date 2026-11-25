@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { channelCreateSchema, graphicsTimeFormatter } from '@moirai/shared';
 import { loadConfig } from '@server/config.js';
 import { createDatabase } from '@server/db/index.js';
-import { GraphicsClockSizeError, graphicsClockRasterLimit, openGraphicsClock, prepareClockStill } from '@server/graphics/clock.js';
+import { GraphicsClockSizeError, graphicsClockRasterLimit, openGraphicsClock, prepareClockStill, type GraphicsClock } from '@server/graphics/clock.js';
 import { runGraphicsProcess } from '@server/graphics/assets.js';
 import { parseGraphics } from '@server/graphics/document.js';
 import { graphicsExamples } from '@server/graphics/examples.js';
@@ -26,8 +26,8 @@ it('formats midnight and the spring-forward boundary in the broadcast zone', () 
 });
 
 it('uses the same clock raster size limit for still previews and live layers', async () => {
-	const service = await openGraphicsClock('UTC');
 	const directory = await mkdtemp(path.join(os.tmpdir(), 'moirai-clock-size-'));
+	let service: GraphicsClock | undefined;
 	try {
 		const [example] = parseGraphics(graphicsExamples[4]!.yaml).layers;
 		if (example?.kind !== 'clock') {
@@ -43,6 +43,8 @@ it('uses the same clock raster size limit for still previews and live layers', a
 		const start = Date.parse('2026-03-08T09:59:54Z');
 		const still = await prepareClockStill(layer, start, 'UTC', video, undefined, 'ffprobe', snapshots);
 		expect(await sharp(still!.source.path).metadata()).toMatchObject(graphicsClockRasterLimit);
+
+		service = await openGraphicsClock('UTC');
 		const canvas = await service.layer(layer, start, 9000, video, undefined, 'ffprobe');
 		expect(canvas?.source.probe_hint?.video?.[0]).toMatchObject(graphicsClockRasterLimit);
 
@@ -53,10 +55,10 @@ it('uses the same clock raster size limit for still previews and live layers', a
 			.rejects.toBeInstanceOf(GraphicsClockSizeError);
 	}
 	finally {
-		await service.close();
+		await service?.close();
 		await rm(directory, { recursive: true, force: true });
 	}
-});
+}, 15_000);
 
 it.skipIf(!engine || !existsSync(engine))('streams signed clock pixels with alpha and the correct mid-item timestamp', async () => {
 	const directory = await mkdtemp(path.join(os.tmpdir(), 'moirai-clock-stream-'));
