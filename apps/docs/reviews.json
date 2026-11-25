@@ -522,6 +522,24 @@
           "reviewedAt": "2026-11-20T21:35:40.063Z"
         }
       }
+    },
+    "settings.data-sources": {
+      "digest": "529758225b872c6bb2fcd0f33d4429602c50895ba7f5b1df284f8162c6b3d306",
+      "reviewedAt": "2026-11-25T19:10:33.957Z",
+      "components": {
+        "text": {
+          "digest": "7881390520fff90a0dc005d3cbed1d09539fe18f098a5d1b5624e7ecf4ab257c",
+          "reviewedAt": "2026-11-25T19:10:33.957Z"
+        },
+        "screenshots": {
+          "digest": "59d72a585dbdef48d2d07d3d2f83fbd8102c8f83d8616a47c964874030dbf861",
+          "reviewedAt": "2026-11-25T19:10:33.957Z"
+        },
+        "icons": {
+          "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "reviewedAt": "2026-11-25T19:10:33.957Z"
+        }
+      }
     }
   }
 }

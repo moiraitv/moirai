@@ -193,19 +193,19 @@ describe('playout synchronizer', () => {
 			const published = async () => JSON.parse(await readFile(output, 'utf8')).items[0].graphics;
 			await vi.waitFor(() => expect(events.publish).toHaveBeenCalledWith({ type: 'playback.changed',
 				data: { channelId: channel.id, reason: 'playout-synced' } }));
-			expect(await published()).toHaveLength(1);
+			expect(await published()).toHaveLength(2);
 			expect(synchronizer.graphicsIssues.get(channel.id)).toContain('weather source is missing or needs credentials');
 
 			available = true;
 			coordinator.invalidate(source);
 			await synchronizer.reconcileWeatherAvailability(source);
-			expect(await published()).toHaveLength(2);
+			expect(await published()).toHaveLength(4);
 			expect(synchronizer.graphicsIssues.has(channel.id)).toBe(false);
 
 			available = false;
 			coordinator.invalidate(source);
 			await synchronizer.reconcileWeatherAvailability(source);
-			expect(await published()).toHaveLength(1);
+			expect(await published()).toHaveLength(2);
 			expect(synchronizer.graphicsIssues.get(channel.id)).toContain('Settings → Data Sources');
 			expect(fetch).not.toHaveBeenCalled();
 
@@ -215,7 +215,7 @@ describe('playout synchronizer', () => {
 			segment.finish = new Date(Date.parse(segment.start) + 6_000).toISOString();
 			coordinator.invalidate(source);
 			await synchronizer.syncChannel(channel.id, true);
-			expect(await published()).toHaveLength(2);
+			expect(await published()).toHaveLength(4);
 			expect(fetch).not.toHaveBeenCalled();
 		}
 		finally {

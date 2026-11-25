@@ -169,7 +169,7 @@ function weatherMarkup(layer: Extract<GraphicsLayer, { kind: 'weather' }>): stri
 	const sample = sampleWeatherView(layer.weather, graphicsSampleStart + props.elapsedMs, false, channelsStore.timeZone);
 	return weatherGraphicSvg(layer.weather, sample, size.width, size.height, name => {
 		const asset = '../../../../server/assets/weather/' + name;
-		return (props.animateWeather ? weatherArt[asset + '.webp'] : undefined) ?? weatherArt[asset + '.png'];
+		return (props.animateWeather ? weatherArt[asset + '.webp'] : undefined) ?? weatherArt[asset + '-poster.png'] ?? weatherArt[asset + '.png'];
 	});
 }
 

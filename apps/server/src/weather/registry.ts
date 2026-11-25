@@ -1,5 +1,5 @@
 import {
-	MOCK_WEATHER_SOURCE, weatherSourceSaveSchema, weatherSourceTestResultSchema, type WeatherSnapshot, type WeatherSourceDetail, 
+	MOCK_WEATHER_SOURCE, weatherDate, weatherSourceSaveSchema, weatherSourceTestResultSchema, withWeatherSolar, type WeatherSnapshot, type WeatherSourceDetail,
 	type WeatherSourceSummary, type WeatherSourceTestResult,
 } from '@moirai/shared';
 import type { z } from 'zod';
@@ -8,6 +8,7 @@ import { fetchCustomWeather } from './custom.js';
 import { NOAA_RETRY_MS, NoaaWeather } from './noaa.js';
 import { OpenMeteo } from './open-meteo.js';
 import { OpenWeatherMap } from './openweathermap.js';
+import { solarDay } from './solar.js';
 import { validateWeatherKey, WeatherKit, WeatherProviderError, type WeatherLocation } from './weatherkit.js';
 
 /** Capture the provider and its scheduling policies for one refresh sequence. */
@@ -110,7 +111,14 @@ export class WeatherRegistry {
 			const operation = AbortSignal.any([signal, this.lifetime.signal, timeout]);
 			try {
 				const result = await source.fetch(draft.location, operation);
-				return weatherSourceTestResultSchema.parse({ zone: result.zone, current: result.current?.value, daily: result.daily?.value,
+				let current = result.current?.value;
+				let daily = result.daily?.value;
+				if (result.localSolar) {
+					const day = weatherDate(result.fetchedAt, result.zone);
+					current = current && withWeatherSolar(current, solarDay(day, result.zone, draft.location));
+					daily = daily?.map(reading => withWeatherSolar(reading, solarDay(reading.date, result.zone, draft.location)));
+				}
+				return weatherSourceTestResultSchema.parse({ zone: result.zone, current, daily,
 					warnings: result.warnings?.length ? result.warnings : undefined });
 			}
 			catch (error) {

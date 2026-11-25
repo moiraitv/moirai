@@ -78,7 +78,7 @@ export const weatherRefreshMinutesSchema = z.number().int().min(2).max(60).defau
 export interface WeatherReadings {
 	condition: WeatherCondition | null;
 	conditionLabel: string | null;
-	daylight: boolean;
+	daylight?: boolean | undefined;
 	temperature?: number | undefined;
 	feelsLike?: number | undefined;
 	/** Relative humidity as a fraction of saturation. */
@@ -112,6 +112,16 @@ export interface WeatherDay extends WeatherReadings {
 	date: string;
 }
 
+/** Location-local solar events and the lighting state at the start of that date. */
+export interface WeatherSolarDay {
+	sunrise?: number | undefined;
+	sunset?: number | undefined;
+	daylightAtStart: boolean;
+}
+
+/** Resolve offline solar data for a location-local calendar date. */
+export type WeatherSolarLookup = (date: string) => WeatherSolarDay;
+
 /** Validity and attribution for an independently expiring weather product. */
 export interface WeatherProduct<T> {
 	value: T;
@@ -135,6 +145,8 @@ export function weatherLastKnownUntil(product: Pick<WeatherProduct<unknown>, 'as
 export interface WeatherSnapshot {
 	zone: string;
 	fetchedAt: number;
+	/** Fill missing Custom solar fields and lighting at the requested location. */
+	localSolar?: true;
 	retryAfterMs?: number;
 	/** Sanitized status codes for products unavailable in an otherwise usable response. */
 	productStatus?: Partial<Record<'current' | 'daily', number | undefined>> | undefined;
@@ -148,7 +160,7 @@ export interface WeatherSnapshot {
 /** Display-ready values for one current conditions or forecast tile. */
 export interface WeatherTile {
 	heading?: string;
-	readings: WeatherReadings | null;
+	readings: (WeatherReadings & { daylight: boolean }) | null;
 }
 
 /** Content needed by the common browser and playout graphic. */
@@ -186,8 +198,44 @@ function differentTimeZones(location: string, server: string): boolean {
 		!== new Intl.DateTimeFormat('en-US', { timeZone: server }).resolvedOptions().timeZone;
 }
 
+/** Treat the middle twelve hours of the broadcast day as daylight for missing Custom hints. */
+export const broadcastDaylightHours = { start: 6, end: 18 } as const;
+
+/** Report whether a Custom product can switch artwork independently of a provider refresh. */
+export function usesLocalDaylight(snapshot: WeatherSnapshot, mode: WeatherView['mode']): boolean {
+	return Boolean(snapshot.localSolar && (mode === 'current'
+		? snapshot.current && snapshot.current.value.daylight === undefined
+		: snapshot.daily?.value.some(day => day.daylight === undefined)));
+}
+
+/** Classify a timestamp by the broadcast clock, including its current daylight-saving offset. */
+function daylightOnBroadcastClock(instant: number, timeZone: string): boolean {
+	const hour = Number(new Intl.DateTimeFormat('en', { timeZone, hour: 'numeric', hourCycle: 'h23' }).format(instant));
+	return hour >= broadcastDaylightHours.start && hour < broadcastDaylightHours.end;
+}
+
+/** Choose the lighting after the last solar event, or the state carried in from midnight. */
+function daylightAt(instant: number, solar: WeatherSolarDay): boolean {
+	const rise = solar.sunrise !== undefined && solar.sunrise <= instant ? solar.sunrise : -Infinity;
+	const set = solar.sunset !== undefined && solar.sunset <= instant ? solar.sunset : -Infinity;
+	return rise === set ? solar.daylightAtStart : rise > set;
+}
+
+/** Supply missing solar times while retaining the provider's own readings. */
+export function withWeatherSolar<T extends WeatherReadings>(reading: T, solar?: WeatherSolarDay): Omit<T, 'sunrise' | 'sunset'> & Pick<WeatherReadings, 'sunrise' | 'sunset'> {
+	return solar ? { ...reading, sunrise: reading.sunrise ?? solar.sunrise, sunset: reading.sunset ?? solar.sunset } : reading;
+}
+
 /** Project readings in the location's time zone and label fallbacks at the configured age. */
-export function weatherView(settings: WeatherPresentation, snapshot: WeatherSnapshot, instant: number, stale = false, serverTimeZone?: string, refreshMinutes = DEFAULT_WEATHER_REFRESH_MINUTES): WeatherView | null {
+export function weatherView(
+	settings: WeatherPresentation,
+	snapshot: WeatherSnapshot,
+	instant: number,
+	stale = false,
+	serverTimeZone?: string,
+	refreshMinutes = DEFAULT_WEATHER_REFRESH_MINUTES,
+	solarForDate?: WeatherSolarLookup,
+): WeatherView | null {
 	const mode = settings.presentation.mode;
 	const product = mode === 'current' ? snapshot.current : snapshot.daily;
 	if (!product) {
@@ -197,12 +245,18 @@ export function weatherView(settings: WeatherPresentation, snapshot: WeatherSnap
 	const today = weatherDate(instant, snapshot.zone);
 	const daily = snapshot.daily;
 	const days = daily && (daily.expires > instant || stale && weatherLastKnownUntil(daily, snapshot.fetchedAt) > instant) ? daily.value : [];
+	const todaySolar = solarForDate?.(today);
+	const defaultDaylight = !usesLocalDaylight(snapshot, mode)
+		|| (todaySolar ? daylightAt(instant, todaySolar) : daylightOnBroadcastClock(instant, serverTimeZone ?? 'UTC'));
 	let tiles: WeatherTile[];
 	if (settings.presentation.mode === 'current') {
 		const day = days.find(day => day.date === today);
 		const current = snapshot.current!.value;
-		tiles = [{ readings: { ...current, ...(day?.sunrise !== undefined && { sunrise: day.sunrise }), ...(day?.sunset !== undefined && { sunset: day.sunset }),
-			...(day?.sunrise !== undefined && day.sunset !== undefined && { daylight: instant >= day.sunrise && instant < day.sunset }) } }];
+		const daylight = !snapshot.localSolar && day?.sunrise !== undefined && day.sunset !== undefined
+			? instant >= day.sunrise && instant < day.sunset : current.daylight ?? defaultDaylight;
+		const readings = { ...current, daylight, ...(day?.sunrise !== undefined && { sunrise: day.sunrise }),
+			...(day?.sunset !== undefined && { sunset: day.sunset }) };
+		tiles = [{ readings: withWeatherSolar(readings, todaySolar) }];
 	}
 	else {
 		const { start, end } = settings.presentation;
@@ -210,7 +264,10 @@ export function weatherView(settings: WeatherPresentation, snapshot: WeatherSnap
 		tiles = Array.from({ length: end - start + 1 }, (_, index) => {
 			const offset = start + index;
 			const date = new Date(Date.parse(today + 'T00:00:00Z') + offset * 86_400_000);
-			return { heading: offset === 0 ? 'Today' : dayFormatter.format(date), readings: days.find(day => day.date === date.toISOString().slice(0, 10)) ?? null };
+			const dateKey = date.toISOString().slice(0, 10);
+			const day = days.find(day => day.date === dateKey);
+			const readings = day ? withWeatherSolar({ ...day, daylight: day.daylight ?? defaultDaylight }, offset === 0 ? todaySolar : solarForDate?.(dateKey)) : null;
+			return { heading: offset === 0 ? 'Today' : dayFormatter.format(date), readings };
 		});
 		if (tiles.every(tile => !tile.readings)) {
 			return null;

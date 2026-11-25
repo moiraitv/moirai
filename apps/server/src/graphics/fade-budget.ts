@@ -25,6 +25,34 @@ interface GraphicsChunkPlan {
 	omitted: boolean;
 }
 
+/**
+ * Add stable weather boundaries to seekable passes without cutting an authored fade or creating
+ * fragments shorter than an HLS segment. Leave the original fade plan as the bounded fallback.
+ */
+export function weatherRefreshRanges(origin: number, plan: GraphicsChunkPlan, interval: number): GraphicsPlayoutRange[] {
+	if (!Number.isSafeInteger(interval) || interval < MIN_SEEKABLE_CHUNK_MS) {
+		return plan.ranges;
+	}
+	const timings = plan.layers.flatMap(layer => layer.kind === 'media' && layer.timing ? [layer.timing] : []);
+	const ranges: GraphicsPlayoutRange[] = [];
+	for (const range of plan.ranges) {
+		let start = range.start;
+		const first = origin + (Math.floor((start - origin) / interval) + 1) * interval;
+		for (let cut = first; cut <= range.finish - MIN_SEEKABLE_CHUNK_MS; cut += interval) {
+			if (cut - start < MIN_SEEKABLE_CHUNK_MS || timings.some(timing => rampStart(timing, origin, cut) !== cut)) {
+				continue;
+			}
+			if (ranges.length >= MAX_PLAYOUT_CHUNKS - plan.ranges.length) {
+				return plan.ranges;
+			}
+			ranges.push({ start, finish: cut });
+			start = cut;
+		}
+		ranges.push({ start, finish: range.finish });
+	}
+	return ranges.length > plan.ranges.length ? ranges : plan.ranges;
+}
+
 /** A live input has a longer minimum and only a dynamic callback can rebase ramps at tune time. */
 interface GraphicsChunkOptions {
 	live: boolean;

@@ -12,6 +12,7 @@ export interface WeatherDemand {
 	finish: number;
 	layer: WeatherLayer;
 	size?: GraphicsSize;
+	components?: true;
 }
 
 /** One committed canvas and the full-opacity frame to prepare. */
@@ -285,6 +286,12 @@ export class WeatherDemandCoordinator {
 		const now = this.now();
 		return [...this.channels].filter(([, items]) => items.some(({ finish, layer }) => finish > now
 			&& layer.weather.source === id)).map(([channel]) => channel);
+	}
+
+	/** Read the configured refresh window independently of cached provider data. */
+	refreshInterval(source: string): number | undefined {
+		const minutes = this.settings.active(source)?.refreshMinutes;
+		return minutes === undefined ? undefined : minutes * 60_000;
 	}
 
 	/** Start checking only committed demand, including channels without a worker. */

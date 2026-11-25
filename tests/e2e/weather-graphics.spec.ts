@@ -68,7 +68,7 @@ test('animates weather in the editor and switches to a poster for reduced motion
 		return changes;
 	}).toBeGreaterThan(1);
 	await page.emulateMedia({ reducedMotion: 'reduce' });
-	await expect(artwork).toHaveAttribute('href', /rain-day[^/]*\.png$/u);
+	await expect(artwork).toHaveAttribute('href', /rain-day-poster[^/]*\.png$/u);
 });
 
 for (const [name, layers] of [

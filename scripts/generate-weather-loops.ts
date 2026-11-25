@@ -6,6 +6,8 @@ import { weatherArtworkFrames, weatherLoopFrames, weatherLoopFrameMs } from '../
 import { createAirflow } from './weather-airflow.js';
 import { ease, samplePhoto, turn, weatherLoopMotion } from './weather-loop-motion.js';
 
+/** Keep authored cutouts, encoded loops, and their extracted stills together. */
+const artworkFolder = new URL('../apps/server/assets/weather/', import.meta.url);
 /** Keep each source frame close to the native size of the supplied photo cutouts. */
 const size = 256;
 /** Start fading the unlit storm cloud just below its main body. */
@@ -171,10 +173,16 @@ function weatherParticles(frame: Buffer, condition: WeatherCondition, daylight: 
 	}
 }
 
-/** Bundle one looping alpha WebP per day/night condition, leaving the original poster intact. */
+/** Extract the displayed still after WebP compression so its decoded pixels match pose zero. */
+async function writePoster(name: string, webp: Buffer): Promise<void> {
+	const png = await sharp(webp, { page: 0 }).ensureAlpha().png().toBuffer();
+	await writeFile(new URL(name + '-poster.png', artworkFolder), png);
+}
+
+/** Bundle a transparent loop and its still from one original day or night cutout. */
 async function generateLoop(condition: WeatherCondition, daylight: boolean): Promise<void> {
 	const name = weatherArtwork(condition, daylight);
-	const filename = new URL('../apps/server/assets/weather/' + name + '.png', import.meta.url);
+	const filename = new URL(name + '.png', artworkFolder);
 	const source = await sharp(await readFile(filename)).resize(size, size).ensureAlpha().raw().toBuffer();
 	const unlitStorm = condition === 'thunderstorms' ? stormCloud(source, daylight) : undefined;
 	const airflow = createAirflow(condition, source, size, weatherSeed(condition));
@@ -204,18 +212,28 @@ async function generateLoop(condition: WeatherCondition, daylight: boolean): Pro
 	const webp = await sharp(Buffer.concat(frames), {
 		raw: { width: size, height: size * frames.length, channels: 4, pageHeight: size },
 	}).webp({ quality: 88, alphaQuality: 95, loop: 0, delay: frames.map(() => weatherLoopFrameMs) }).toBuffer();
-	await writeFile(new URL(name + '.webp', filename), webp);
+	await writeFile(new URL(name + '.webp', artworkFolder), webp);
+	await writePoster(name, webp);
 	process.stdout.write(`Built ${name}.webp (${Math.round(webp.length / 1024)} KiB)\n`);
 }
 
+/** Extract stills from existing loops without re-encoding their motion. */
+const postersOnly = process.argv.includes('--posters-only');
 /** Optional family names let artwork edits rebuild only their day and night cutouts. */
-const requested = process.argv.slice(2);
+const requested = process.argv.slice(2).filter(argument => argument !== '--posters-only');
 /** Generate every family when the command has no arguments. */
 const selected = weatherConditions.filter(condition => !requested.length || requested.includes(condition));
 if (requested.some(condition => !selected.some(candidate => candidate === condition))) {
 	throw new Error(`Use one or more bundled conditions: ${weatherConditions.join(', ')}`);
 }
 for (const condition of selected) {
-	await generateLoop(condition, true);
-	await generateLoop(condition, false);
+	for (const daylight of [true, false]) {
+		if (postersOnly) {
+			const name = weatherArtwork(condition, daylight);
+			await writePoster(name, await readFile(new URL(name + '.webp', artworkFolder)));
+		}
+		else {
+			await generateLoop(condition, daylight);
+		}
+	}
 }

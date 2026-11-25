@@ -122,9 +122,10 @@ export function resumePlayoutGraphic(
 	weather?: Pick<GraphicsWeather, 'resume'>,
 	sizes?: ReadonlyMap<string, GraphicsSize>,
 	finish?: number,
+	refreshWindow = false,
 ): RtspGraphicsLayer | null | undefined {
 	if (layer.kind === 'canvas') {
-		const weatherLayer = weather?.resume(layer, elapsed, finish);
+		const weatherLayer = weather?.resume(layer, elapsed, finish, refreshWindow);
 		if (weatherLayer !== undefined) {
 			return weatherLayer;
 		}

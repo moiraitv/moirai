@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import sensible from '@fastify/sensible';
 import { toEtvChannelConfig, toEtvPlayout, type EtvPlayoutItem } from '@moirai/ersatztv-contract';
-import { channelCreateSchema, MOCK_WEATHER_SOURCE, type Channel, type GraphicsLayer } from '@moirai/shared';
+import { channelCreateSchema, DEFAULT_WEATHER_REFRESH_MINUTES, MOCK_WEATHER_SOURCE, type Channel, type GraphicsLayer } from '@moirai/shared';
 import Fastify from 'fastify';
 import { validatorCompiler } from 'fastify-type-provider-zod';
 import { runGraphicsProcess } from '@server/graphics/assets.js';
@@ -26,6 +26,8 @@ import { externalFailedItem } from '@server/playback/external-media-recovery.js'
 import type { Repository } from '@server/repository/index.js';
 import { responseSerializerCompiler } from '@server/routes/contracts.js';
 import { registerExternalMediaWorkerRoutes } from '@server/routes/external-media.js';
+import * as weatherArt from '@server/graphics/weather-art.js';
+import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 
 const splitModes = ['local', 'http-file', 'rtsp-live'] as const;
@@ -251,6 +253,41 @@ it('keeps the original signed RTSP item if its continuation cannot be signed', a
 	}
 });
 
+it.each(['local', 'http-file', 'hls-live', 'rtsp-live'] as const)('publishes independent current conditions for %s at safe boundaries', async mode => {
+	const interval = DEFAULT_WEATHER_REFRESH_MINUTES * 60_000;
+	const tail = 12_000;
+	const setup = await fixture(mode, [{ ...weatherOnce(0), timing: { mode: 'always' } }], interval + tail);
+	let weather: Awaited<ReturnType<typeof openGraphicsWeather>> | undefined;
+	try {
+		weather = await openGraphicsWeather();
+		const result = await setup.publish(weather);
+		const seekable = mode === 'local' || mode === 'http-file';
+		expect(result.issue).toBeUndefined();
+		expect(result.items).toHaveLength(seekable ? 2 : 1);
+		for (const item of result.items) {
+			expect(item.graphics).toMatchObject([
+				{ kind: 'canvas', source: { probe_hint: { video: [{ frame_rate: '2/1' }] } } },
+				{ kind: 'canvas', source: { probe_hint: { video: [{ frame_rate: '8/1' }] } } },
+			]);
+		}
+		const [first, next] = result.items;
+		if (seekable) {
+			expect(first!.finish).toBe(next!.start);
+			expect(Date.parse(next!.start)).toBe(setup.start + interval);
+			expect(first!.source).toMatchObject({ in_point_ms: 2_000, out_point_ms: interval + 2_000 });
+			expect(next!.source).toMatchObject({ in_point_ms: interval + 2_000, out_point_ms: interval + tail + 2_000 });
+		}
+		else {
+			expect(Date.parse(first!.finish)).toBe(setup.finish);
+		}
+		expect((await setup.publish(weather)).files).toEqual(result.files);
+	}
+	finally {
+		await weather?.close();
+		await setup.cleanup();
+	}
+});
+
 it('keeps both 30-second weather layers on a single full-day live item', async () => {
 	const layers = [0, 15_000].map((phase, index): GraphicsLayer => ({
 		id: randomUUID(), kind: 'weather', anchor: 'top_center', horizontalMargin: 0, verticalMargin: 0, opacity: 100, withinSource: false,
@@ -265,14 +302,102 @@ it('keeps both 30-second weather layers on a single full-day live item', async (
 		const { issue, items, weatherDemands } = await setup.publish(weather);
 		expect(issue).toBeUndefined();
 		expect(items).toHaveLength(1);
-		expect(items[0]?.graphics?.map(layer => layer.kind)).toEqual(['canvas', 'canvas']);
-		expect(weatherDemands).toHaveLength(2);
+		expect(items[0]?.graphics?.map(layer => layer.kind)).toEqual(['canvas', 'canvas', 'canvas']);
+		expect(weatherDemands.map(demand => demand.components ?? false)).toEqual([false, true]);
 	}
 	finally {
 		await weather?.close();
 		await setup.cleanup();
 	}
 });
+
+it.skipIf(!engine || !existsSync(engine))('changes the weather icon over a live HLS input in one Next pipeline', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-weather-live-source-'));
+	const start = Date.parse('2026-11-25T12:00:00Z');
+	const duration = 8_000;
+	const finish = start + duration;
+	const sourceId = randomUUID();
+	const playout = path.join(root, 'playout');
+	const output = path.join(root, 'output');
+	const files = new Map<string, Buffer>();
+	const camera = createServer((request, response) => {
+		const content = files.get(request.url ?? '');
+		if (content) {
+			response.end(content);
+		}
+		else {
+			response.writeHead(404).end();
+		}
+	});
+	const raster = vi.spyOn(weatherArt, 'rasterWeather');
+	let weather: Awaited<ReturnType<typeof openGraphicsWeather>> | undefined;
+	try {
+		await mkdir(playout);
+		await runGraphicsProcess(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=160x90:r=10',
+			'-t', String(duration / 1_000), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-g', '10', '-sc_threshold', '0',
+			'-f', 'hls', '-hls_time', '1', '-hls_playlist_type', 'vod', path.join(root, 'camera.m3u8')], { timeout: 10_000 });
+		const manifest = await readFile(path.join(root, 'camera.m3u8'));
+		files.set('/camera.m3u8', manifest);
+		for (const segment of manifest.toString().split('\n').filter(line => /^camera\d+\.ts$/u.test(line))) {
+			files.set('/' + segment, await readFile(path.join(root, segment)));
+		}
+		camera.listen(0, '127.0.0.1');
+		await once(camera, 'listening');
+		const address = camera.address();
+		expect(typeof address).toBe('object');
+
+		weather = await openGraphicsWeather({
+			revision: 0,
+			warm() {},
+			read: (_settings, at) => ({
+				stale: false, refreshMinutes: DEFAULT_WEATHER_REFRESH_MINUTES, recheckAt: finish,
+				snapshot: { zone: 'UTC', fetchedAt: start, current: { asOf: start, expires: finish, attribution: '',
+					value: { condition: at < start + duration / 2 ? 'rain' : 'snow', conditionLabel: null, daylight: true, temperature: 4 } } },
+			}),
+		});
+		const channel = channelCreateSchema.parse({ number: '7', name: 'Live weather',
+			video: { width: 160, height: 90, accel: null }, audio: { normalizeLoudness: false } });
+		const layer = weatherOnce(0);
+		const { canvases } = (await weather.layers({ ...layer, timing: { mode: 'always' },
+			weather: { ...layer.weather, source: sourceId } }, start, finish, channel.video, undefined, 'ffprobe'))!;
+		const { width, height } = canvases[0]!.source.probe_hint.video[0]!;
+		const png = (background: string) => sharp({ create: { width, height, channels: 4, background } }).png().toBuffer();
+		const [clear, red, green] = await Promise.all([png('#0000'), png('#f00'), png('#0f0')]);
+		raster.mockImplementation(async (...[, view, , , , , , options]) =>
+			options?.component === 'readings' ? clear : view.tiles[0]?.readings?.condition === 'rain' ? red : green);
+		const from = new Date(start).toISOString();
+		const to = new Date(finish).toISOString();
+		const config = toEtvChannelConfig({ ...channel, video: { ...channel.video, accel: null }, id: randomUUID(),
+			createdAt: from, updatedAt: from }, playout);
+		(config.playout as { virtual_start: string }).virtual_start = from;
+		const uri = 'http://127.0.0.1:' + (address as { port: number }).port + '/camera.m3u8';
+		const document = toEtvPlayout([{ id: 'camera', type: 'http', live: true, start: from, finish: to,
+			uri, inPointMs: null, outPointMs: null, silentAudio: true, graphics: canvases }]);
+		await Promise.all([
+			writeFile(path.join(root, 'config.json'), JSON.stringify(config)),
+			writeFile(path.join(playout, `${start}_${finish}.json`), JSON.stringify(document)),
+		]);
+		await runGraphicsProcess(engine!, ['run', path.join(root, 'config.json'), '--output-folder', output,
+			'--number', channel.number, '--troubleshoot'], { timeout: 20_000 });
+		expect(await playlistRuns(output)).toHaveLength(1);
+		const { stdout } = await runGraphicsProcess(ffmpeg, [
+			'-v', 'error', '-i', path.join(output, 'live.m3u8'), '-vf', 'fps=2,crop=2:2:78:44', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+		], { encoding: 'buffer' });
+		const colors = Array.from({ length: stdout.length / 12 }, (_, index) => {
+			const [red, green] = stdout.subarray(index * 12, index * 12 + 2);
+			return red! > green! + 70 ? 'red' : green! > red! + 70 ? 'green' : 'other';
+		});
+		expect(colors.indexOf('red')).toBeGreaterThanOrEqual(0);
+		expect(colors.indexOf('green')).toBeGreaterThan(colors.lastIndexOf('red'));
+	}
+	finally {
+		raster.mockRestore();
+		await weather?.close();
+		camera.closeAllConnections();
+		await new Promise<void>(resolve => camera.close(() => resolve()));
+		await rm(root, { recursive: true, force: true });
+	}
+}, 30_000);
 
 it('omits weather before probing an inactive native-size external item', async () => {
 	const setup = await fixture('hls-live', [weatherOnce(9_000)], 8_000);

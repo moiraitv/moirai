@@ -1,8 +1,8 @@
-import { Body, Observer, SearchRiseSet } from 'astronomy-engine';
-import { Temporal } from '@js-temporal/polyfill';
+import { Observer } from 'astronomy-engine';
 import { z } from 'zod';
 import { weatherDate, type WeatherCondition, type WeatherDay, type WeatherProduct, type WeatherReadings, type WeatherSnapshot, type WeatherSourceConfig } from '@moirai/shared';
 import { boundedBody, canonicalWeatherLocation, retryDelay, WeatherProviderError, weatherProviderStatus, type WeatherLocation } from './weatherkit.js';
+import { solarTimes } from './solar.js';
 
 /** A configured NOAA source, with independent station and forecast overrides. */
 type NoaaConfig = Extract<WeatherSourceConfig, { type: 'noaa' }>;
@@ -101,21 +101,8 @@ function precipitationType(kind: WeatherCondition | null): string | undefined {
 		: kind === 'rain' || kind === 'thunderstorms' || kind === 'hurricane' ? 'Rain' : undefined;
 }
 
-/** Search the full local day, including DST, and omit polar events outside it. */
-function solar(date: string, zone: string, observer: Observer): Pick<WeatherReadings, 'sunrise' | 'sunset'> {
-	const day = Temporal.PlainDate.from(date).toZonedDateTime(zone);
-	const limit = day.add({ days: 1 }).epochMilliseconds;
-	const start = new Date(day.epochMilliseconds);
-	const days = (limit - start.valueOf()) / 86_400_000;
-	const event = (direction: 1 | -1) => {
-		const milliseconds = SearchRiseSet(Body.Sun, observer, direction, start, days)?.date.valueOf();
-		return milliseconds !== undefined && milliseconds < limit ? milliseconds : undefined;
-	};
-	return { sunrise: event(1), sunset: event(-1) };
-}
-
 /** Convert observations without treating missing fields or a failed station as zeros. */
-function currentReadings(observation: z.infer<typeof observationSchema>['properties'], events: ReturnType<typeof solar>, now: number): WeatherReadings {
+function currentReadings(observation: z.infer<typeof observationSchema>['properties'], events: ReturnType<typeof solarTimes>, now: number): WeatherReadings {
 	const label = observation.textDescription?.slice(0, 48) || null;
 	const kind = condition(observation.icon, label ?? '');
 	const { sunrise, sunset } = events;
@@ -158,7 +145,7 @@ function forecastDays(forecast: z.infer<typeof forecastSchema>['properties'], zo
 		const chance = measurement(period.probabilityOfPrecipitation, { percent: 0.01 });
 		days.set(date, {
 			...prior, date,
-			...(!prior && solar(date, zone, observer)),
+			...(!prior && solarTimes(date, zone, observer)),
 			...(period.isDaytime || !prior
 				? { condition: kind, conditionLabel: label, daylight: period.isDaytime, precipitationType: precipitationType(kind) }
 				: { condition: prior.condition, conditionLabel: prior.conditionLabel, daylight: prior.daylight }),
@@ -273,7 +260,7 @@ export class NoaaWeather {
 		const now = Date.now();
 		const seen = observation.status === 'fulfilled' ? observation.value : undefined;
 		const current = seen && product(
-			currentReadings(seen.properties, solar(weatherDate(now, zone), zone, observer), now),
+			currentReadings(seen.properties, solarTimes(weatherDate(now, zone), zone, observer), now),
 			seen.asOf,
 			seen.asOf + 2 * 60 * 60_000,
 			now,

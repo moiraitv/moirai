@@ -2167,6 +2167,15 @@ Existing YAML may retain a weather location name. The displayed location is auth
 text layer. Literal captions use the regular text renderer without preparing Guide context.
 Scalable weather samples render at 640 × 360 for gallery clips and editor stills.
 The renderer composites transparent day and night loops in a bounded signed loopback APNG stream.
+Always-visible current conditions in regions up to 720p and forecasts in regions up to 1080p use
+two native Next canvas inputs. The current conditions illustration loops in a fixed slot and can
+switch artwork while its input remains open. A forecast groups all illustrations in one artwork
+canvas and samples the authored fades at the same times as the readings canvas. Readings use a
+two-frame-per-second freshness check during the hold. The illustration cache keys on its artwork
+and placement,
+so a changed reading alone does not invalidate its animation poses. Both canvases
+use the channel's existing overlay filter path. Timed current conditions and regions above the
+split limits use a shared canvas.
 Clouds and smoke billow in six-second loops. Hurricane bands complete a counterclockwise turn in
 six seconds with radius-dependent shear around the eye. Falling particles and storm flashes repeat
 within the longer cloud loops at three-second intervals. Storm flashes blend an unlit cloud with
@@ -2176,8 +2185,9 @@ wind, and temperature extremes use three-second loops. Providers
 map explicit conditions into fifteen artwork families while retaining their labels. Gallery clips
 render fixture weather to a temporary APNG before encoding so a slow raster cannot replace motion
 with a still in the saved clip. The editable browser canvas plays the bundled loops except when reduced motion is
-enabled. The server-rendered preview uses bundled posters and allows three seconds per raster
-stage within the isolated preview slot.
+enabled. Static previews and reduced-motion artwork use stills extracted losslessly from the
+finished WebP loops. The server-rendered preview allows three seconds per raster stage within
+the isolated preview slot.
 Weather previews label fixture readings even when a configured source or channel is selected.
 Sunrise and sunset use the location's time zone and show its short label at the event time when
 the zone differs from the server's configured time zone.
@@ -2194,22 +2204,35 @@ The weather credit draws the official mark and legal address on the transparent 
 Per-layer YAML can hide either item independently. Both are enabled by default. The channel
 graphics warning identifies sources that are missing or require credentials.
 Live overlays sample committed item timing, including RTSP joins, without waiting on the weather
-provider. Placement in native-size external feeds uses cached RTSP hints or dimensions collected
+provider. Live feeds do not add weather refresh boundaries. For eligible seekable items, stable
+boundaries at the shortest configured refresh interval preserve the primary and track offsets.
+The first open of each new window selects cached readings at encode time and briefly shares the
+projection with the paired input. Normal freshness cutoffs still apply. The existing chunk cap,
+minimum segment size, fade starts, animated media continuity, and subtitle conversion guards can
+leave the original playout intact. Placement in native-size external feeds uses cached RTSP hints or dimensions collected
 through the signed HTTP transport. The shared external probe queue can measure one HTTP source
 during steady playback and cancels the probe when a new tune starts. RTSP metadata collection
 waits until playback is idle. The native overlay can publish during reconciliation after dimensions are
 available. Regions up to 720p use eight poses per second for current conditions and forecasts of up
 to four days. Longer forecasts or regions up to 1080p use four poses per second. An opening frame
-uses a ready pose or its poster. Each subsequent full-opacity frame can wait for motion for up to
-half its frame interval. A timeout leaves later frames with their own waiting budget.
-Ready poses follow the authored phase. A late pose can advance the held frame while the authored
-pose is still rendering.
+uses a ready pose or a still from the first frame of the loop. A cold opening holds that still
+until the next pose at the chosen cadence is ready, then advances the decorative phase from the
+pose it actually displayed. Full-opacity motion can wait for up to half a frame interval.
+After motion starts, a ready late pose can advance the held frame while the next pose
+is still rendering.
 Larger regions use static artwork. Raster dimensions are capped at 4,096 pixels per axis and
 centered in the authored weather box. Timed overlays sample each fade and hold at their original
 boundaries. Items, existing chunks, and RTSP joins omit weather when their playback window contains
 no appearance. Gallery and live APNGs use small transparent hold packets for unchanged frames.
-Live streams share a 24 MiB decoded cache and a 32 MiB encoded cache, with 8 MiB reserved for
-posters. Up to six renders can run, including up to four animation poses. At most eight distinct
+Live streams share a 24 MiB decoded raster cache and a 32 MiB encoded cache, with 8 MiB reserved for
+posters. Once opening posters are ready, idle weather preparation can use the same slot to decode
+one WebP loop. The separate 24 MiB animation cache retains forecast loops at their fitted sizes
+when smaller than the bundled artwork, so several forecast days can share the budget. It can
+also retain source-size loops across viewers and output sizes. New loops can reclaim space from
+artwork out of demand and unused for 15 seconds. Playback reads individual poses on a cache
+miss. Next composites the signed APNG canvas using the
+channel's selected pipeline, including VAAPI or Quick Sync where the filter graph supports it.
+Up to six renders can run, including up to four animation poses. At most eight distinct
 posters can wait for admission. A newly needed poster can wait up to 1.5 seconds. After a miss,
 the renderer skips further waits for those readings until a matching frame is ready. The renderer
 prepares full-opacity posters with known dimensions for committed appearances on air or within two
@@ -2251,8 +2274,12 @@ forecast keeps scalar rain and snow totals distinct from nested hourly rates. Bo
 eight location-local dates and
 solar times, and use the existing per-layer attribution controls. Custom sources access one fixed HTTPS
 or explicitly allowed LAN origin with pinned DNS and same-origin redirects. A memory- and time-bounded
-QuickJS helper receives response text and coordinates, with no network or credentials. The weather
-test is bounded separately from playout and does not populate its cache. Bundled presets use a
+QuickJS helper receives response text and coordinates, with no network or credentials. Custom
+sources use the same offline solar calculation as NOAA to fill missing sunrise and sunset values
+for each location-local date. An omitted daylight flag follows the sun at the frame timestamp,
+including polar daylight and darkness. A held projection reuses its readings across solar events
+and local midnight. The weather test is bounded separately from playout and does not populate its
+weather data cache. Bundled presets use a
 networkless Sample Weather source. Backups retain source IDs and configuration but
 exclude provider keys and Custom headers. Restored sources that depended on credentials need their
 credentials re-entered before playout requests them. A saved preset prevents deletion of its source.

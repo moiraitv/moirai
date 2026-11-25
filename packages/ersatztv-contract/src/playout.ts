@@ -61,7 +61,7 @@ export interface EtvCanvasGraphicsLayer {
 		timeout_us: number;
 		probe_hint: {
 			format_name: 'apng';
-			video: Array<{ codec: 'apng'; width: number; height: number; pix_fmt: 'rgba'; stream_index: 0; frame_rate: '1/1' | '8/1' }>;
+			video: Array<{ codec: 'apng'; width: number; height: number; pix_fmt: 'rgba'; stream_index: 0; frame_rate: '1/1' | '2/1' | '8/1' }>;
 		};
 	};
 }

@@ -133,3 +133,27 @@ it('admits a cold poster while an unrelated background raster is still running',
 		rasters.close();
 	}
 });
+
+it('gives artwork warming the shared prefetch slot while admitting cold posters', async () => {
+	const rasters = new WeatherRasters();
+	const signal = new AbortController().signal;
+	const png = Buffer.from('poster');
+	let release!: () => void;
+	const decode = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	try {
+		const warming = rasters.prefetchArtwork(() => decode);
+		expect(warming).toBeDefined();
+		expect(rasters.prefetch('speculative', signal, async () => png)).toBeUndefined();
+		expect(await rasters.request('poster', 'live', signal, async () => png)).toBe(png);
+
+		release();
+		await warming;
+		expect(await rasters.prefetch('speculative', signal, async () => png)).toBe(png);
+	}
+	finally {
+		release();
+		rasters.close();
+	}
+});

@@ -107,7 +107,7 @@ export class WeatherRasters {
 
 	/** Start one unqueued poster when at least two other live slots can remain free. */
 	prefetch(key: string, signal: AbortSignal, render: () => Promise<Buffer>): Promise<Buffer | undefined> | undefined {
-		if (this.closed || signal.aborted || this.prefetchActive || this.active >= rasterLimit.motion || this.waiting.size
+		if (!this.canPrefetch() || signal.aborted
 			|| this.ready.poster.has(key) || this.jobs.has('poster:' + key)
 			|| this.prefetchedBytes >= prefetchLimits.bytes || this.prefetched.size >= prefetchLimits.entries
 			|| this.bytes.poster >= cacheLimits.poster.bytes || this.ready.poster.size >= cacheLimits.poster.entries) {
@@ -119,6 +119,24 @@ export class WeatherRasters {
 		this.prefetchActive = true;
 		this.start(job);
 		return job.promise;
+	}
+
+	/** Share the poster prefetch slot with an optional decode of source artwork. */
+	prefetchArtwork(decode: () => Promise<void> | undefined): Promise<void> | undefined {
+		const pending = this.canPrefetch() ? decode() : undefined;
+		if (pending) {
+			this.prefetchActive = true;
+			this.active++;
+			return pending.finally(() => {
+				this.prefetchActive = false;
+				this.releaseSlot();
+			});
+		}
+	}
+
+	/** Keep room for live rasters and give already queued posters priority over idle work. */
+	private canPrefetch(): boolean {
+		return !this.closed && !this.prefetchActive && this.active < rasterLimit.motion && this.waiting.size === 0;
 	}
 
 	/** Store a pending promise under the same identity used by live requests. */
@@ -169,16 +187,20 @@ export class WeatherRasters {
 			}
 			this.jobs.delete(job.kind + ':' + job.key);
 			job.complete(this.closed ? undefined : png);
-			this.active--;
 			this.activeMotion -= Number(job.kind === 'motion');
-
-			this.discardAbandoned();
-			const next = this.waiting.values().next().value;
-			if (next) {
-				this.waiting.delete(next);
-				this.start(next);
-			}
+			this.releaseSlot();
 		});
+	}
+
+	/** Return a slot to live work and start the oldest waiting poster, if any. */
+	private releaseSlot(): void {
+		this.active--;
+		this.discardAbandoned();
+		const next = this.waiting.values().next().value;
+		if (next) {
+			this.waiting.delete(next);
+			this.start(next);
+		}
 	}
 
 	/** Evict the least recently used output using actual encoded sizes. */

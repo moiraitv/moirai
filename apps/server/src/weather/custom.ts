@@ -2,7 +2,7 @@ import { addAbortListener } from 'node:events';
 import { z } from 'zod';
 import {
 	weatherEndpoint, weatherParserDaySchema, weatherReadingsSchema,
-	type WeatherProduct, type WeatherReadings, type WeatherSnapshot, type WeatherSourceConfig,
+	type WeatherProduct, type WeatherSnapshot, type WeatherSourceConfig,
 } from '@moirai/shared';
 import { openExternalMedia } from '../media/external-media-http.js';
 import { forkResolverWorker } from '../media/external-resolver-runtime.js';
@@ -56,11 +56,6 @@ function runParser(text: string, script: string, context: string, signal: AbortS
 			}
 		});
 	}).finally(() => child.kill('SIGKILL'));
-}
-
-/** Turn missing parser fields into the same optional data used by Graphics. */
-function readings(value: z.infer<typeof weatherReadingsSchema>): WeatherReadings {
-	return { ...value, daylight: value.daylight ?? true };
 }
 
 /** Honor explicit parser expiry and supply a default when the response omits it. */
@@ -118,10 +113,10 @@ export async function fetchCustomWeather(
 	const [rawCurrent, rawDaily] = await runParser(text, config.script, JSON.stringify({ ...location, zone, now }), signal);
 	const parsedCurrent = parseProduct(rawCurrent, currentResult);
 	const parsedDaily = parseProduct(rawDaily, dailyResult);
-	const current = parsedCurrent && product(readings(parsedCurrent.readings), parsedCurrent, now);
-	const daily = parsedDaily && product(parsedDaily.days.map(day => ({ ...readings(day), date: day.date })), parsedDaily, now);
+	const current = parsedCurrent && product(parsedCurrent.readings, parsedCurrent, now);
+	const daily = parsedDaily && product(parsedDaily.days, parsedDaily, now);
 	if (!current && !daily) {
 		throw new WeatherProviderError(422, 0, 'Custom weather returned no valid products. Check the parser functions and their return values.');
 	}
-	return { zone, fetchedAt: now, current, daily };
+	return { zone, fetchedAt: now, localSolar: true, current, daily };
 }

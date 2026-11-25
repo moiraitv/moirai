@@ -6,7 +6,7 @@ import { MEDIA_STREAM_GRACE_MILLISECONDS } from '../media-servers/stream-url.js'
 import { EMPTY_RTSP_GRAPHICS_REVISION, EXTERNAL_MEDIA_WORKER_PREFIX, externalMediaWorkerUrl, rtspGraphicsPublicationKey } from '../playback/external-media-reference.js';
 import type { RemoteMediaPublishOptions } from '../playback/playout-output.js';
 import type { GraphicsClock } from './clock.js';
-import { planGraphicsChunks, type GraphicsPlayoutRange } from './fade-budget.js';
+import { planGraphicsChunks, weatherRefreshRanges, type GraphicsPlayoutRange } from './fade-budget.js';
 import { resumePlayoutGraphic, type PublishedRtspGraphics, type RtspGraphicsLayer } from './rtsp-playout.js';
 import type { GraphicsWeather } from './weather.js';
 
@@ -85,7 +85,7 @@ function signRtspGraphics(source: PlayoutSource, originalId: string, id: string,
 }
 
 /** Prepare new item boundaries before publishing or remembering any RTSP continuation. */
-function makeChunk(item: GraphicsPlayoutItem, originalStart: number, range: GraphicsPlayoutRange, published: PublishedRtspGraphics, context: ChunkPublication, revision?: string): PublishedGraphicsPlayoutItem {
+function makeChunk(item: GraphicsPlayoutItem, originalStart: number, range: GraphicsPlayoutRange, published: PublishedRtspGraphics, context: ChunkPublication, revision?: string, refreshWindow = false): PublishedGraphicsPlayoutItem {
 	const start = range.start - originalStart;
 	const finish = range.finish - originalStart;
 	const id = `${item.id}:chunk:${range.start}:${range.finish}`;
@@ -107,7 +107,7 @@ function makeChunk(item: GraphicsPlayoutItem, originalStart: number, range: Grap
 	}
 
 	chunk.graphics = published.layers.flatMap(layer => {
-		const resumed = resumePlayoutGraphic(layer, published.start, start, context.clock, context.weather, context.sizes, range.finish);
+		const resumed = resumePlayoutGraphic(layer, published.start, start, context.clock, context.weather, context.sizes, range.finish, refreshWindow);
 		if (resumed === undefined && layer.kind === 'canvas') {
 			throw new Error('An overlay canvas could not continue in a generated chunk');
 		}
@@ -135,8 +135,8 @@ function assertChunkCoverage(chunks: PublishedGraphicsPlayoutItem[], start: numb
 }
 
 /** Enforce the fade budget while retaining the unsplit item as a playback fallback. */
-export function publishGraphicsChunks(item: GraphicsPlayoutItem, context: ChunkPublication): { items: PublishedGraphicsPlayoutItem[]; omitted: boolean } {
-	if (!item.graphics?.some(layer => layer.kind === 'media' && layer.timing) && item.source?.source_type !== 'dynamic') {
+export function publishGraphicsChunks(item: GraphicsPlayoutItem, context: ChunkPublication, weatherInterval?: number): { items: PublishedGraphicsPlayoutItem[]; omitted: boolean } {
+	if (!weatherInterval && !item.graphics?.some(layer => layer.kind === 'media' && layer.timing) && item.source?.source_type !== 'dynamic') {
 		return { items: [item], omitted: false };
 	}
 
@@ -152,12 +152,31 @@ export function publishGraphicsChunks(item: GraphicsPlayoutItem, context: ChunkP
 	let omitted: boolean;
 	try {
 		const plan = planGraphicsChunks(start, finish, layers, options);
-		if (plan.ranges.length > 1) {
-			const published = { start, finish, layers: plan.layers, sizes: context.sizes };
-			const revision = dynamic ? rtspGraphicsRevision(published) : undefined;
-			const chunks = plan.ranges.map(range => makeChunk(item, start, range, published, context, revision));
+		const seekable = (item.source?.source_type === 'local' || item.source?.source_type === 'http') && !liveHttp
+			&& Object.values(item.tracks ?? {}).every(track => !track?.source || (['http', 'local'].includes(track.source.source_type) && !track.source.is_live));
+		const ranges = weatherInterval && options.split && seekable ? weatherRefreshRanges(start, plan, weatherInterval) : plan.ranges;
+		const published = { start, finish, layers: plan.layers, sizes: context.sizes };
+		const revision = dynamic && ranges.length > 1 ? rtspGraphicsRevision(published) : undefined;
+		/** Validate the complete replacement before retaining any callbacks. */
+		const build = (windows: GraphicsPlayoutRange[]) => {
+			const chunks = windows.map(range => makeChunk(item, start, range, published, context, revision, windows !== plan.ranges));
 			assertChunkCoverage(chunks, start, finish);
 			validateEtvDocument('playout', { version: ETV_PLAYOUT_VERSION, items: chunks });
+			return chunks;
+		};
+		let chunks: PublishedGraphicsPlayoutItem[] | undefined;
+		if (ranges !== plan.ranges) {
+			try {
+				chunks = build(ranges);
+			}
+			catch {
+				// A source or overlay cannot continue at this optional boundary.
+			}
+		}
+		if (!chunks && plan.ranges.length > 1) {
+			chunks = build(plan.ranges);
+		}
+		if (chunks) {
 			if (dynamic) {
 				for (const chunk of chunks) {
 					context.rtsp.set(rtspGraphicsPublicationKey(chunk.id, revision), { ...published, finish: Date.parse(chunk.finish) });

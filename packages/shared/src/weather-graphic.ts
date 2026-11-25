@@ -9,7 +9,7 @@ export { weatherFieldLabels } from './weather-graphic-text.js';
 export { weatherArtworkGeometry, weatherArtworkGeometryRevision } from './weather-artwork.js';
 
 /** Invalidate saved weather previews when the shared rendering or artwork geometry changes. */
-export const weatherGraphicRevision = `weather-layouts-10:${weatherArtworkGeometryRevision}`;
+export const weatherGraphicRevision = `weather-layouts-11:${weatherArtworkGeometryRevision}`;
 
 /** A file stem for one condition's daylight or night illustration. */
 export function weatherArtwork(condition: string, daylight: boolean): string {

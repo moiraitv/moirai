@@ -81,7 +81,7 @@ export async function decorateGraphics(
 	timeZone = 'UTC',
 	clock?: Pick<GraphicsClock, 'layer'> & Partial<Pick<GraphicsClock, 'resume'>>,
 	contexts?: Map<string, GraphicsContext>,
-	weather?: Pick<GraphicsWeather, 'layer'> & Partial<Pick<GraphicsWeather, 'resume'>>,
+	weather?: Pick<GraphicsWeather, 'layer'> & Partial<Pick<GraphicsWeather, 'layers' | 'resume'>>,
 	weatherAvailable: (source: string) => boolean = source => source === MOCK_WEATHER_SOURCE,
 	externalGeometry?: ExternalMediaService['graphicsGeometry'],
 	remote?: RemoteMediaPublishOptions,
@@ -93,6 +93,7 @@ export async function decorateGraphics(
 	const renderPresets = new Map([...presets].map(([id, { document, assets }]) => [id, { layers: graphicsRenderLayers(document.layers), assets }]));
 	const output = new Map<string, string>();
 	const weatherDemands: WeatherDemand[] = [];
+	const weatherIntervals = new Map<string, number>();
 	const used = new Map<string, number>();
 	const rtspAssets = new Set<string>();
 	const now = Date.now();
@@ -176,17 +177,29 @@ export async function decorateGraphics(
 								continue;
 							}
 						}
-						const canvas = weather && await prepareWithinBudget(
+						const prepared = weather && await prepareWithinBudget(
 							started,
 							live,
-							() => weather.layer(layer, start, finish, channel.video, weatherPrimary, probe),
+							async () => {
+								if (weather.layers) {
+									return weather.layers(layer, start, finish, channel.video, weatherPrimary, probe);
+								}
+								const canvas = await weather.layer(layer, start, finish, channel.video, weatherPrimary, probe);
+								return canvas ? { canvases: [canvas], interval: undefined } : null;
+							},
 						);
-						if (canvas) {
-							(item.graphics ??= []).push(canvas);
-							const { width, height } = canvas.source.probe_hint.video[0]!;
+						if (prepared) {
+							(item.graphics ??= []).push(...prepared.canvases);
+							const { width, height } = prepared.canvases[0]!.source.probe_hint.video[0]!;
 							demand.size = { width, height };
+							if (prepared.canvases.length > 1) {
+								demand.components = true;
+							}
+							if (prepared.interval !== undefined) {
+								weatherIntervals.set(item.id, Math.min(weatherIntervals.get(item.id) ?? Infinity, prepared.interval));
+							}
 						}
-						else if (canvas === undefined) {
+						else if (prepared === undefined) {
 							issue ??= 'The weather overlay is still being prepared.';
 						}
 					}
@@ -277,7 +290,7 @@ export async function decorateGraphics(
 		...(weather?.resume && { weather: { resume: weather.resume } }) };
 	for (const { filename, document } of documents) {
 		const items = document.items.flatMap(item => {
-			const result = publishGraphicsChunks(item, publication);
+			const result = publishGraphicsChunks(item, publication, weatherIntervals.get(item.id));
 			if (result.omitted) {
 				issue = GRAPHICS_FADE_BUDGET_WARNING;
 			}

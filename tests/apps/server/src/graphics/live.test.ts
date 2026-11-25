@@ -24,12 +24,14 @@ import { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
 import { PlaybackEngine } from '@server/playback/playback-engine.js';
 
 const engine = process.env.MOIRAI_TEST_GRAPHICS_ENGINE;
+const forecastFadeMs = 500;
 
 it.skipIf(!engine || !existsSync(engine)).each([
-	{ extension: 'apng', rotation: 0, sourceHeight: 180, clockMode: 'live', withWeather: false },
-	{ extension: 'apng', rotation: 25, sourceHeight: 180, clockMode: 'none', withWeather: true },
-	{ extension: 'mp4', rotation: 25, sourceHeight: 120, clockMode: 'unavailable', withWeather: false },
-])('decodes live HLS with a $extension overlay rotated $rotation degrees with clock $clockMode and weather $withWeather', async ({ extension, rotation, sourceHeight, clockMode, withWeather }) => {
+	{ extension: 'apng', rotation: 0, sourceHeight: 180, clockMode: 'live', weatherMode: 'none' },
+	{ extension: 'apng', rotation: 25, sourceHeight: 180, clockMode: 'none', weatherMode: 'current' },
+	{ extension: 'apng', rotation: 25, sourceHeight: 180, clockMode: 'none', weatherMode: 'forecast' },
+	{ extension: 'mp4', rotation: 25, sourceHeight: 120, clockMode: 'unavailable', weatherMode: 'none' },
+])('decodes live HLS with a $extension overlay rotated $rotation degrees with clock $clockMode, weather $weatherMode', async ({ extension, rotation, sourceHeight, clockMode, weatherMode }) => {
 	const root = await mkdtemp(path.join(os.tmpdir(), 'moirai-graphics-live-'));
 	const database = createDatabase(':memory:', 'drizzle');
 	let playback: PlaybackEngine | undefined;
@@ -58,9 +60,12 @@ it.skipIf(!engine || !existsSync(engine)).each([
 		};
 		const layers = [{ ...layer, assetId: asset.id, rotation },
 			...(clockMode === 'none' ? [textLayer] : parseGraphics(graphicsExamples[4]!.yaml).layers)];
-		if (withWeather) {
-			const sample = parseGraphics(graphicsExamples[6]!.yaml).layers.find(candidate => candidate.kind === 'weather')!;
-			layers.push({ ...sample, anchor: 'center', horizontalMargin: 0, verticalMargin: 0, width: 65, height: 50 });
+		if (weatherMode !== 'none') {
+			const sample = parseGraphics(graphicsExamples[weatherMode === 'forecast' ? 7 : 6]!.yaml).layers.find(candidate => candidate.kind === 'weather')!;
+			const timing: typeof sample.timing = weatherMode === 'forecast' ? { mode: 'once', phase: 0, fade: forecastFadeMs, hold: 30_000 } : { mode: 'always' };
+			const weather: typeof sample.weather = weatherMode === 'forecast'
+				? { ...sample.weather, presentation: { mode: 'forecast', start: 0, end: 3 } } : sample.weather;
+			layers.push({ ...sample, weather, anchor: 'center', horizontalMargin: 0, verticalMargin: 0, width: 65, height: 50, timing });
 		}
 		const preset = repository.graphics.save({ name: 'Animated watermark', yaml: `version: 1\nlayers: ${JSON.stringify(layers)}` });
 		const program = await repository.createProgram(programCreateSchema.parse({ name: 'Fixture Program', metadata: { showcase_actor: 'A & <B>' }, config: {
@@ -105,9 +110,10 @@ it.skipIf(!engine || !existsSync(engine)).each([
 			clock = await openGraphicsClock(config.timeZone);
 			sync.graphicsClock = clock;
 		}
-		if (withWeather) {
+		if (weatherMode !== 'none') {
 			weather = await openGraphicsWeather(undefined, config.timeZone);
 			sync.graphicsWeather = weather;
+
 		}
 		playback = new PlaybackEngine(repository, sync, events, logger, new HardwareAccelerationResolver(logger), engine!, config.playbackStreamDir, 'http://127.0.0.1', 15_000, 2000);
 		await playback.start();
@@ -161,14 +167,19 @@ it.skipIf(!engine || !existsSync(engine)).each([
 			expect(Math.max(...firstClock)).toBeGreaterThan(180);
 			expect(laterClock.equals(firstClock)).toBe(false);
 		}
-		if (withWeather) {
+		if (weatherMode !== 'none') {
+			const sampleFps = 8;
 			const pixels = 180 * 84;
 			const { stdout: weatherFrames } = await runGraphicsProcess(ffmpeg, [
-				'-v', 'error', '-i', file, '-vf', 'fps=8,crop=180:84:70:48,format=gray', '-f', 'rawvideo', '-',
+				'-v', 'error', '-i', file, '-vf', `fps=${sampleFps},crop=180:84:70:48,format=gray`, '-f', 'rawvideo', '-',
 			], { encoding: 'buffer', timeout: 10_000 });
-			const opening = weatherFrames.subarray(0, pixels);
-			expect(opening.some(value => value > opening[0]! + 30)).toBe(true);
-			expect(weatherFrames.subarray(pixels).some((value, index) => Math.abs(value - opening[index % pixels]!) > 20)).toBe(true);
+			const frames = Array.from({ length: weatherFrames.length / pixels }, (_, index) => weatherFrames.subarray(index * pixels, (index + 1) * pixels));
+			const visible = (data: Buffer) => data.some(value => value > data[0]! + 30);
+			// The timed forecast can still be on its opening fade when the playlist starts.
+			const [opening, ...laterFrames] = weatherMode === 'forecast'
+				? frames.slice(Math.ceil(forecastFadeMs * sampleFps / 1_000)).filter(visible) : frames;
+			expect(opening && visible(opening)).toBe(true);
+			expect(laterFrames.some(data => data.some((value, index) => Math.abs(value - opening![index]!) > 20))).toBe(true);
 		}
 
 		const folder = sync.channelFolder(channel.id);

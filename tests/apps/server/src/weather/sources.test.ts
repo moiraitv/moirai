@@ -2,13 +2,14 @@ import { generateKeyPairSync } from 'node:crypto';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
-import { WEATHER_LAST_KNOWN_MS, weatherReadingsSchema, weatherSourceSaveSchema, type WeatherSourceConfig } from '@moirai/shared';
+import { broadcastDaylightHours, WEATHER_LAST_KNOWN_MS, weatherReadingsSchema, weatherSourceSaveSchema, weatherView, type WeatherSourceConfig } from '@moirai/shared';
 import { createDatabase } from '@server/db/index.js';
 import { GraphicsRepository } from '@server/repository/graphics.js';
 import { WeatherSourceRepository } from '@server/repository/weather-sources.js';
 import { WeatherRegistry } from '@server/weather/registry.js';
 import { NOAA_RETRY_MS, NoaaWeather } from '@server/weather/noaa.js';
 import { fetchCustomWeather } from '@server/weather/custom.js';
+import { solarDay } from '@server/weather/solar.js';
 import * as externalHttp from '@server/media/external-media-http.js';
 import { WeatherDemandCoordinator, type WeatherLayer } from '@server/weather/demand.js';
 import { graphicsExamples } from '@server/graphics/examples.js';
@@ -233,3 +234,67 @@ it('normalizes every supported reading and both product timestamps with the Cust
 	expect(result.daily).toMatchObject({ value: [day], asOf: daily.asOf, expires: daily.expiresAt });
 	expect(Object.keys(result.current!.value).sort()).toEqual(Object.keys(weatherReadingsSchema.shape).sort());
 }, 12_000);
+
+it('uses the broadcast clock without a solar lookup and preserves explicit Custom flags', async () => {
+	const broadcastZone = 'America/New_York';
+	const evening = Date.parse('2026-11-22T00:00:00-05:00') + broadcastDaylightHours.end * 3_600_000;
+	vi.spyOn(Date, 'now').mockReturnValue(evening - 60_000);
+	const day = { condition: 'partly-cloudy', temperature: 4, date: '2026-11-22', sunrise: noon - 3_600_000, sunset: evening + 3_600_000 };
+	const current = { condition: day.condition, temperature: day.temperature };
+	const body = Buffer.from(JSON.stringify({ current, daily: { days: [day, { ...day, date: '2026-11-23', daylight: true }] } }));
+	vi.spyOn(externalHttp, 'openExternalMedia').mockImplementation(async url => ({
+		url, response: Object.assign(Readable.from([body]), { statusCode: 200 }) as never, privateOrigin: null,
+	}));
+	const snapshot = await fetchCustomWeather({ ...custom, script: customWeatherStarterScript }, undefined, coordinates, AbortSignal.timeout(8_000));
+	const weather: Parameters<typeof weatherView>[0] = { source: 'fixture', location: coordinates, units: 'metric',
+		fields: ['temperature'], unavailable: 'hide', presentation: { mode: 'current' } };
+	const forecast = { ...weather, presentation: { mode: 'forecast', start: 0, end: 1 } as const };
+	expect(snapshot.zone).not.toBe(broadcastZone);
+	expect(weatherView(weather, snapshot, evening - 1, false, broadcastZone)?.tiles[0]?.readings).toMatchObject({ ...current, daylight: true });
+	expect(weatherView(weather, snapshot, evening, false, broadcastZone)?.tiles[0]?.readings).toMatchObject({ ...current, daylight: false });
+	expect(weatherView(forecast, snapshot, evening, false, broadcastZone)?.tiles.map(tile => tile.readings?.daylight))
+		.toEqual([false, true]);
+	const solar = (date: string) => solarDay(date, snapshot.zone, coordinates);
+	snapshot.current!.value.daylight = true;
+	expect(weatherView(weather, snapshot, evening + 3 * 3_600_000, false, broadcastZone, undefined, solar)?.tiles[0]?.readings?.daylight).toBe(true);
+	snapshot.current!.value.daylight = false;
+	expect(weatherView(weather, snapshot, evening - 1, false, broadcastZone, undefined, solar)?.tiles[0]?.readings?.daylight).toBe(false);
+}, 12_000);
+
+it('fills missing Custom solar readings for current conditions and dated forecasts in Test Connection', async () => {
+	vi.spyOn(Date, 'now').mockReturnValue(noon);
+	const suppliedSunrise = Date.parse('2026-11-23T15:10Z');
+	const body = Buffer.from(JSON.stringify({
+		current: { temperature: 5 }, daily: { days: [
+			{ date: '2026-11-22', high: 10 }, { date: '2026-11-23', high: 12, sunrise: suppliedSunrise },
+		] },
+	}));
+	vi.spyOn(externalHttp, 'openExternalMedia').mockImplementation(async url => ({
+		url, response: Object.assign(Readable.from([body]), { statusCode: 200 }) as never, privateOrigin: null,
+	}));
+	const database = createDatabase(':memory:', path.resolve('drizzle'));
+	const registry = new WeatherRegistry(new WeatherSourceRepository(database.db));
+	try {
+		const draft = weatherSourceSaveSchema.parse({ config: { ...custom, requiresHeaders: false, script: customWeatherStarterScript } });
+		const result = await registry.test({ ...draft, location: coordinates }, AbortSignal.timeout(8_000));
+		expect(result.zone).toBe('America/Los_Angeles');
+		expect(result.current?.sunrise).toBeGreaterThan(Date.parse('2026-11-22T14:00Z'));
+		expect(result.current?.sunrise).toBeLessThan(Date.parse('2026-11-22T15:30Z'));
+		expect(result.current?.sunset).toBeGreaterThan(Date.parse('2026-11-23T00:00Z'));
+		expect(result.current?.sunset).toBeLessThan(Date.parse('2026-11-23T01:30Z'));
+		expect(result.daily?.[0]).toMatchObject({ sunrise: result.current?.sunrise, sunset: result.current?.sunset });
+		expect(result.daily?.[1]).toMatchObject({ sunrise: suppliedSunrise });
+		expect(result.daily?.[1]?.sunset).toBeGreaterThan(Date.parse('2026-11-24T00:00Z'));
+	}
+	finally {
+		registry.close();
+		database.close();
+	}
+}, 12_000);
+
+it.each([['2026-06-21', true], ['2026-12-21', false]] as const)('resolves polar lighting on %s without inventing solar times', (date, daylightAtStart) => {
+	const result = solarDay(date, 'Arctic/Longyearbyen', { latitude: 78.22, longitude: 15.65 });
+	expect(result.sunrise).toBeUndefined();
+	expect(result.sunset).toBeUndefined();
+	expect(result.daylightAtStart).toBe(daylightAtStart);
+});

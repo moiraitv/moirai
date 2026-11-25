@@ -2,9 +2,10 @@ Generate a single transparent alpha RGBA sprite sheet for a realistic broadcast 
 
 Generated with built-in ImageGen. The sixteen assets are extracted and padded from the single RGBA sheet.
 
-The animated WebP cutouts use these posters as source artwork. Regenerate the loops with `node --import tsx scripts/generate-weather-loops.ts`.
+The animated WebP cutouts use the original PNGs as source artwork. Regenerate the loops and their `-poster.png` stills with `node --import tsx scripts/generate-weather-loops.ts`.
+Use `--posters-only` to extract the first decoded frame from existing WebPs without re-encoding them.
 Append artwork names such as `smoky windy blowing-dust` to regenerate only those families.
-After changing the posters or loops, run `node --import tsx scripts/measure-weather-artwork.ts` to update the shared anchors and visible bounds.
+After changing the source cutouts or loops, run `node --import tsx scripts/measure-weather-artwork.ts` to update the shared anchors and visible bounds.
 
 Additional conditions generated individually with built-in ImageGen. The cutouts were cropped and fitted to the same 256×256 canvas, with a cooler color grade for the night variants.
 

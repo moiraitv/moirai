@@ -8,15 +8,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Temporal } from '@js-temporal/polyfill';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { graphicsDocumentSchema, MOCK_WEATHER_SOURCE, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicRevision, weatherPresentationSchema, weatherView, type Channel, type WeatherView } from '@moirai/shared';
+import { DEFAULT_WEATHER_REFRESH_MINUTES, graphicsDocumentSchema, MOCK_WEATHER_SOURCE, resolveGraphicsGeometry, sampleWeatherView, usesLocalDaylight, weatherDate, weatherGraphicRevision, weatherPresentationSchema, weatherView, type Channel, type WeatherArtworkPlacement, type WeatherView } from '@moirai/shared';
 import type { EtvCanvasGraphicsLayer, EtvLocalCanvasGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { publishGraphicsFile } from './assets.js';
 import { apngFrameChunks, pngChunk } from './apng.js';
 import type { GraphicsSnapshots } from './snapshots.js';
 import { outputGeometry, type GraphicsPrimary } from './transforms.js';
-import { loadWeatherArt, rasterWeather, weatherArtworkFrames, weatherLoopFrameMs, WeatherRasterCache } from './weather-art.js';
+import { loadWeatherArt, rasterWeather, WeatherAnimationCache, weatherArtworkFrames, weatherArtworkLayout, weatherLoopFrameMs, WeatherRasterCache, type WeatherComponent } from './weather-art.js';
 import { WeatherRasters } from './weather-rasters.js';
 import { weatherAppearance, weatherOpacity, type WeatherDemand, type WeatherDemandCoordinator, type WeatherLayer, type WeatherPosterDemand } from '../weather/demand.js';
+import { solarDay } from '../weather/solar.js';
 import { graphicsTiming } from './render.js';
 
 /** Longest supported weather stream duration, including a DST-lengthened day. */
@@ -25,6 +26,12 @@ const maxDuration = 26 * 60 * 60 * 1_000;
 const fullCadencePixels = 1280 * 720;
 /** Largest region eligible for condition animation during playout. */
 const animatedPixels = 1920 * 1080;
+/** Readings need a freshness check without duplicating the artwork cadence. */
+const readingsFrameMs = 500;
+/** Separate broadcast readings from decorative condition animation. */
+const weatherComponents = ['readings', 'artwork'] as const;
+/** Share the first projection between the two input opens of one seekable worker pass. */
+const componentOpenLease = { durationMs: 5_000, entries: 128 } as const;
 /** Maximum width or height of one weather raster. */
 const maxRasterDimension = 4096;
 /** Limit the first wait for a poster at a new reading or fade level. */
@@ -41,6 +48,7 @@ const descriptorSchema = z.object({
 	layer: z.unknown(), start: z.number().int(), finish: z.number().int(),
 	width: z.number().int().min(2).max(maxRasterDimension), height: z.number().int().min(2).max(maxRasterDimension),
 	resumeFrom: z.number().int().optional(),
+	component: z.enum(weatherComponents).optional(), windowFinish: z.number().int().optional(),
 }).strict().refine(value => value.finish > value.start && value.finish - value.start <= maxDuration);
 /** Verified item and raster size carried by the loopback URL. */
 type WeatherDescriptor = z.infer<typeof descriptorSchema> & { layer: WeatherLayer };
@@ -72,7 +80,7 @@ async function region(layer: WeatherLayer, video: Channel['video'], primary: Gra
 }
 
 /** Compute the number of APNG frames without allocating one record per frame. */
-function spans(demand: WeatherDemand, start: number, finish: number, step: number): FrameSpan[] {
+function spans(demand: WeatherDemand, start: number, finish: number, step: number, rampStep = step): FrameSpan[] {
 	const schedule: FrameSpan[] = [];
 	let cursor = start;
 	while (cursor < finish) {
@@ -90,7 +98,7 @@ function spans(demand: WeatherDemand, start: number, finish: number, step: numbe
 		const boundary = cursor < fadeInEnd ? fadeInEnd : cursor < fadeOutStart ? fadeOutStart : appearance.finish;
 		const end = Math.min(finish, appearance.finish, boundary);
 		const inRamp = appearance.fade && (cursor < fadeInEnd || cursor >= fadeOutStart);
-		const visibleStep = inRamp && appearance.fade < step ? Math.ceil(appearance.fade / 2) : step;
+		const visibleStep = inRamp ? appearance.fade < rampStep ? Math.ceil(appearance.fade / 2) : rampStep : step;
 		schedule.push({ start: cursor, finish: end, step: visibleStep });
 		cursor = end;
 	}
@@ -129,12 +137,12 @@ export async function prepareWeatherStill(
 }
 
 /** Find the first instant of the next local day, including daylight saving transitions. */
-function nextForecastDay(at: number, zone: string): number {
+function nextLocalDay(at: number, zone: string): number {
 	return Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(zone).add({ days: 1 }).startOfDay().epochMilliseconds;
 }
 
 /** Read cached products synchronously and optionally report fallback transitions. */
-type WeatherFrameCache = Pick<WeatherDemandCoordinator, 'read' | 'revision'> & Partial<Pick<WeatherDemandCoordinator, 'reportUnavailable'>>;
+type WeatherFrameCache = Pick<WeatherDemandCoordinator, 'read' | 'revision'> & Partial<Pick<WeatherDemandCoordinator, 'reportUnavailable' | 'refreshInterval'>>;
 
 /** One raster at its authored animation phase and quantized fade level. */
 interface WeatherPose {
@@ -172,7 +180,11 @@ class LiveWeatherFrames {
 	private readonly waited = new Set<number>();
 	private missedPoster = false;
 	private last: { key: string; png: Buffer; elapsed: number } | undefined;
+	private latestMotion: LiveWeatherFrames['last'];
 	private motion: PendingWeatherMotion | undefined;
+	private appearance = 0;
+	private openingStill = false;
+	private phaseOffset: number | undefined;
 
 	constructor(private readonly rasters: WeatherRasters, private readonly signal: AbortSignal) {}
 
@@ -181,20 +193,51 @@ class LiveWeatherFrames {
 		this.waited.clear();
 		this.missedPoster = false;
 		this.last = undefined;
+		this.latestMotion = undefined;
+		this.openingStill = false;
+		this.phaseOffset = undefined;
+		this.appearance++;
 	}
 
-	/** Send ready pixels immediately at an opening and let later frames catch up within their budget. */
-	async paint(key: string, pose: WeatherPose, next: (WeatherPose & { elapsed: number }) | undefined, paint: PaintWeather, elapsed: number, motionWaitMs: number): Promise<Buffer | undefined> {
+	/** Send ready pixels and give decorative poses a small share of the encoding budget. */
+	async paint(
+		key: string,
+		pose: WeatherPose,
+		next: (WeatherPose & { elapsed: number; fullOpacity: boolean }) | undefined,
+		paint: PaintWeather,
+		elapsed: number,
+		motionWaitMs: number,
+		loopFrames: number,
+		firstMotionFrame: number,
+	): Promise<Buffer | undefined> {
 		if (key !== this.viewKey) {
 			this.viewKey = key;
 			this.startAppearance();
 		}
 		const posterKey = weatherPosterKey(key, pose.opacity);
+		const nominalFrame = pose.frame;
+		// A cold appearance holds pose zero until its adjacent sampled pose can take over.
+		if (nominalFrame !== null && this.phaseOffset === undefined && !this.openingStill) {
+			if (this.rasters.get('motion', posterKey + ':' + nominalFrame)) {
+				this.phaseOffset = 0;
+			}
+			else {
+				this.openingStill = true;
+			}
+		}
+		if (nominalFrame !== null) {
+			pose = { ...pose, frame: this.openingStill ? motionWaitMs > 0 && this.last ? firstMotionFrame : null
+				: (nominalFrame + (this.phaseOffset ?? 0) + loopFrames) % loopFrames };
+		}
 		const motionKey = pose.frame === null ? undefined : posterKey + ':' + pose.frame;
 		const readyPose = motionKey === undefined ? undefined : this.rasters.get('motion', motionKey);
 		const previous = this.last?.key === posterKey ? this.last : undefined;
-		let png = readyPose ?? previous?.png ?? this.rasters.get('poster', posterKey);
-		let displayedAt = readyPose || !previous ? elapsed : previous.elapsed;
+		const completed = this.latestMotion;
+		const reusable = !this.openingStill && completed?.key === posterKey && completed.elapsed <= elapsed && completed.elapsed > (previous?.elapsed ?? -1)
+			? completed : previous;
+		let png = readyPose ?? reusable?.png ?? this.rasters.get('poster', posterKey);
+		let exactMotion = Boolean(readyPose);
+		let displayedAt = readyPose || !reusable ? elapsed : reusable.elapsed;
 		const pendingPoster = png ? undefined
 			: this.rasters.request('poster', posterKey, this.signal, () => paint({ ...pose, frame: null }));
 
@@ -207,12 +250,11 @@ class LiveWeatherFrames {
 			this.missedPoster = false;
 		}
 
-		// Give each full-opacity pose its own deadline after the opening pixels go out.
-		// A slow raster may miss its frame without consuming the next frame's wait.
+		// Use the normal per-frame deadline while waiting for the first motion pose.
 		if (previous && !readyPose && motionKey !== undefined && motionWaitMs >= 1) {
 			const deadline = performance.now() + motionWaitMs;
 			const waiting = this.motion;
-			if (waiting?.posterKey === posterKey && waiting.key !== motionKey) {
+			if (!this.openingStill && waiting?.posterKey === posterKey && waiting.key !== motionKey) {
 				const late = await waitForRaster(waiting.result, motionWaitMs, this.signal);
 				if (late && waiting.elapsed > displayedAt) {
 					png = late;
@@ -226,18 +268,28 @@ class LiveWeatherFrames {
 					const exact = await waitForRaster(pending.result, remaining, this.signal);
 					if (exact) {
 						png = exact;
+						exactMotion = true;
 						displayedAt = elapsed;
 					}
 				}
 			}
 		}
 
+		// Once the adjacent pose appears, let its phase advance from this output frame.
+		if (this.openingStill && nominalFrame !== null && exactMotion) {
+			this.phaseOffset = firstMotionFrame - nominalFrame;
+			this.openingStill = false;
+		}
+
 		// Prepare a following pose while the reader processes the current pixels.
 		if (png && !this.motion && next && next.frame !== null) {
-			const nextPosterKey = weatherPosterKey(key, next.opacity);
-			const nextKey = nextPosterKey + ':' + next.frame;
-			if (!this.rasters.get('motion', nextKey)) {
-				this.queueMotion(nextPosterKey, nextKey, next.elapsed, () => paint(next));
+			const frame = this.openingStill ? next.fullOpacity ? firstMotionFrame : null : (next.frame + (this.phaseOffset ?? 0) + loopFrames) % loopFrames;
+			if (frame !== null) {
+				const nextPosterKey = weatherPosterKey(key, next.opacity);
+				const nextKey = nextPosterKey + ':' + frame;
+				if (!this.rasters.get('motion', nextKey)) {
+					this.queueMotion(nextPosterKey, nextKey, next.elapsed, () => paint({ ...next, frame }));
+				}
 			}
 		}
 		this.last = png ? { key: posterKey, png, elapsed: displayedAt } : undefined;
@@ -248,7 +300,13 @@ class LiveWeatherFrames {
 	private queueMotion(posterKey: string, key: string, elapsed: number, render: () => Promise<Buffer>): PendingWeatherMotion | undefined {
 		const pending = this.rasters.request('motion', key, this.signal, render);
 		if (pending) {
-			this.motion = { posterKey, key, elapsed, result: pending.finally(() => {
+			const appearance = this.appearance;
+			this.motion = { posterKey, key, elapsed, result: pending.then(png => {
+				if (png && this.appearance === appearance) {
+					this.latestMotion = { key: posterKey, png, elapsed };
+				}
+				return png;
+			}).finally(() => {
 				this.motion = undefined;
 			}) };
 		}
@@ -257,8 +315,8 @@ class LiveWeatherFrames {
 }
 
 /** Fingerprint settings and dimensions that affect raster output across playback windows. */
-function weatherStyleKey({ layer, width, height }: WeatherFrameSettings): string {
-	return JSON.stringify([weatherGraphicRevision, weatherPresentationSchema.parse(layer.weather), width, height]);
+function weatherStyleKey({ layer, width, height, component }: WeatherFrameSettings): string {
+	return JSON.stringify([weatherGraphicRevision, weatherPresentationSchema.parse(layer.weather), width, height, component]);
 }
 
 /** Include readings and attribution in the shared raster identity. */
@@ -272,40 +330,83 @@ function weatherPosterKey(view: string, opacity: number): string {
 }
 
 /** Share loaded cutouts and bounded raster work across one sample or live renderer. */
-async function createWeatherFrames(serverTimeZone?: string, coordinator?: WeatherFrameCache, rasters?: WeatherRasters) {
+async function createWeatherFrames(serverTimeZone?: string, coordinator?: WeatherFrameCache, rasters?: WeatherRasters, animation?: WeatherAnimationCache) {
 	const assets = await loadWeatherArt();
 	const cache = new WeatherRasterCache();
 	const retryPosters = new Map<string, number>();
+	const componentOpens = new Map<string, { component: WeatherComponent; expires: number; selected: ReturnType<typeof select> }>();
 	let warming: { key: string; controller: AbortController } | undefined;
 
-	/** Project a cached snapshot or sample and time its next refresh or forecast date change. */
+	/** Project a snapshot until its data, local date, or solar lighting changes. */
 	function select(settings: WeatherFrameSettings, at: number, cached?: ReturnType<WeatherDemandCoordinator['read']>) {
 		const weather = settings.layer.weather;
 		if (!settings.sample) {
 			cached ??= coordinator?.read(weather, at);
 		}
 		const mock = weather.source === MOCK_WEATHER_SOURCE;
+		const snapshot = cached?.snapshot;
+		const solarForDate = snapshot?.localSolar ? (date: string) => solarDay(date, snapshot.zone, weather.location) : undefined;
 		const view = settings.sample || mock ? sampleWeatherView(weather, at, false, serverTimeZone)
-			: cached && weatherView(weather, cached.snapshot, at, cached.stale, serverTimeZone, cached.refreshMinutes);
+			: cached && weatherView(weather, cached.snapshot, at, cached.stale, serverTimeZone, cached.refreshMinutes, solarForDate);
 		if (!view) {
 			return undefined;
 		}
 		const recheckAt = cached?.recheckAt ?? settings.finish;
-		const nextDayAt = view.mode === 'forecast' && settings.layer.timing.mode !== 'always' && recheckAt > at
-			? nextForecastDay(at, view.zone ?? 'UTC') : Infinity;
-		return { view, cached, recheckAt, nextDayAt };
+		const timed = settings.layer.timing.mode !== 'always';
+		const holds = timed || settings.windowFinish !== undefined;
+		let nextProjectionAt = holds && recheckAt > at && (solarForDate || view.mode === 'forecast' && timed)
+			? nextLocalDay(at, view.zone ?? 'UTC') : Infinity;
+		if (holds && recheckAt > at && snapshot && solarForDate && usesLocalDaylight(snapshot, view.mode)) {
+			const { sunrise, sunset } = solarForDate(weatherDate(at, snapshot.zone));
+			nextProjectionAt = Math.min(
+				nextProjectionAt,
+				sunrise !== undefined && sunrise > at ? sunrise : Infinity,
+				sunset !== undefined && sunset > at ? sunset : Infinity,
+			);
+		}
+		return { view, cached, recheckAt, nextProjectionAt };
+	}
+
+	/** Capture the latest cached view at encode time and share it with the paired input. */
+	function selectWindow(settings: WeatherFrameSettings, start: number, finish: number): ReturnType<typeof select> {
+		const component = settings.component!;
+		const key = JSON.stringify([settings.layer, settings.width, settings.height, start, finish]);
+		const now = performance.now();
+		const prior = componentOpens.get(key);
+		if (prior && prior.expires > now && prior.component !== component) {
+			componentOpens.delete(key);
+			return prior.selected;
+		}
+		const selected = select(settings, start);
+		componentOpens.delete(key);
+		if (componentOpens.size >= componentOpenLease.entries) {
+			componentOpens.delete(componentOpens.keys().next().value!);
+		}
+		componentOpens.set(key, { component, selected, expires: now + componentOpenLease.durationMs });
+		return selected;
+	}
+
+	/** Ignore temperature and label changes when they leave the artwork and its bounds unchanged. */
+	function artworkFor(settings: WeatherFrameSettings, view: WeatherView): WeatherArtworkPlacement[] | undefined {
+		if (settings.component === 'artwork') {
+			return weatherArtworkLayout(settings.layer.weather, view, settings.width, settings.height, assets);
+		}
 	}
 
 	/** Render the same pixels for live and prewarmed posters within their native budgets. */
-	function renderPose({ layer, width, height, sample }: WeatherFrameSettings, view: WeatherView, { frame, opacity }: WeatherPose, ahead = false): Promise<Buffer> {
+	function renderPose(settings: WeatherFrameSettings, view: WeatherView, { frame, opacity }: WeatherPose, artwork?: WeatherArtworkPlacement[], ahead = false): Promise<Buffer> {
+		const { layer, width, height, sample, component } = settings;
 		return rasterWeather(layer.weather, view, width, height, assets, frame, opacity, {
 			cache,
+			...(animation && { animation }),
+			...(component && { component }),
+			...(artwork && { artwork }),
 			// Sharp takes whole seconds. Let a shared poster finish within the consumer's finer deadline.
 			timeoutSeconds: sample || ahead ? preparedRasterSeconds : frame === null ? Math.ceil(posterWaitMs / 1_000) : 1,
 		});
 	}
 
-	/** Refresh the set of useful posters and start at most one speculative render. */
+	/** Give opening posters first use of the idle slot, then prepare the requested artwork. */
 	function preparePosters(targets: WeatherPosterDemand[], canStart: boolean, now: number): Promise<Buffer | undefined> | undefined {
 		if (!rasters || !canStart && targets.length) {
 			return undefined;
@@ -314,6 +415,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 		// Prioritize the earliest full-opacity frame for each authored layout and size.
 		const styles = new Set<string>();
 		const needed = new Map<string, () => Promise<Buffer>>();
+		const loops = new Map<Buffer, Set<number | undefined>>();
 		for (const { demand, at } of targets) {
 			const settings = { ...demand, ...demand.size };
 			const pose = weatherPose(at, at, 1, settings.layer.opacity, 0);
@@ -325,8 +427,27 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 			styles.add(selection);
 			const view = select(settings, at)?.view;
 			if (view) {
-				const key = weatherPosterKey(weatherViewKey(style, JSON.stringify(view)), pose.opacity);
-				needed.set(key, () => renderPose(settings, view, pose, true));
+				const parts: readonly (WeatherComponent | undefined)[] = demand.components ? weatherComponents : [undefined];
+				for (const component of parts) {
+					const part = component ? { ...settings, component } : settings;
+					const artwork = artworkFor(part, view);
+					if (artwork?.length === 0) {
+						continue;
+					}
+					const key = weatherPosterKey(weatherViewKey(weatherStyleKey(part), JSON.stringify(artwork ?? view)), pose.opacity);
+					needed.set(key, () => renderPose(part, view, pose, artwork, true));
+				}
+				if (settings.width * settings.height <= animatedPixels) {
+					const placements = weatherArtworkLayout(settings.layer.weather, view, settings.width, settings.height, assets);
+					for (const placement of placements) {
+						const source = assets.get(placement.name)?.loop;
+						if (source) {
+							const sizes = loops.get(source) ?? new Set<number | undefined>();
+							sizes.add(settings.layer.weather.presentation.mode === 'forecast' ? Math.max(1, Math.round(placement.size)) : undefined);
+							loops.set(source, sizes);
+						}
+					}
+				}
 			}
 			if (styles.size >= posterPrefetch.candidates) {
 				break;
@@ -335,6 +456,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 
 		// Leave demanded posters resident and discard an obsolete speculative completion.
 		rasters.discardPrefetched(new Set(needed.keys()));
+		animation?.retainDemand(loops);
 		if (warming && !needed.has(warming.key)) {
 			warming.controller.abort();
 		}
@@ -361,20 +483,29 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 				});
 			}
 		}
+		for (const [source, sizes] of loops) {
+			for (const size of sizes) {
+				const pending = rasters.prefetchArtwork(() => animation?.prepare(source, size));
+				if (pending) {
+					return pending.then(() => undefined);
+				}
+			}
+		}
 	}
 
 	/** Stream ready pixels and reuse readings within a timed appearance until their cache deadline. */
 	async function* frames(settings: WeatherFrameSettings, start: number, finish: number, signal: AbortSignal, activeStreams = 0) {
-		const { layer, width, height, sample } = settings;
+		const { layer, width, height, sample, component } = settings;
 		const demand = { start: settings.start, finish: settings.finish, layer };
 		const presentation = layer.weather.presentation;
 		// The APNG header needs the full frame count before the first pose is available.
 		const pixels = width * height;
 		const fullCadence = pixels <= fullCadencePixels && (presentation.mode === 'current' || presentation.end - presentation.start < 4);
-		const animate = pixels <= animatedPixels && activeStreams <= 12;
-		const step = animate ? weatherLoopFrameMs * (fullCadence ? 1 : 2)
-			: layer.timing.mode !== 'always' && pixels <= 1_000_000 ? weatherLoopFrameMs : 500;
-		const schedule = spans(demand, start, finish, step);
+		const animate = component !== 'readings' && pixels <= animatedPixels && activeStreams <= 12;
+		const artworkStep = weatherLoopFrameMs * (fullCadence ? 1 : 2);
+		const staticStep = layer.timing.mode !== 'always' && pixels <= 1_000_000 ? weatherLoopFrameMs : 500;
+		const step = component === 'readings' ? readingsFrameMs : animate || component === 'artwork' ? artworkStep : staticStep;
+		const schedule = spans(demand, start, finish, step, component === 'readings' ? artworkStep : step);
 		const empty = await transparentPixel;
 		// Use the RGBA hold tile's IHDR format without encoding a full-size blank first.
 		const header = Buffer.from(empty.subarray(16, 29));
@@ -387,12 +518,15 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 		yield pngChunk('IHDR', header);
 		yield pngChunk('acTL', animation);
 		const sequence = { next: 0 };
-		let held: ReturnType<typeof select>;
+		let held = settings.windowFinish !== undefined ? selectWindow(settings, start, finish) : undefined;
+		let retained = held !== undefined;
 		let wasUnavailable = false;
 		let priorAppearance = NaN;
 		let revision = coordinator?.revision;
 		let priorWeather: string | undefined;
 		let viewKey = '';
+		let artwork: WeatherArtworkPlacement[] | undefined;
+		let artworkSlot: WeatherArtworkPlacement | undefined;
 		let loopFrames = 0;
 		let displayed: Buffer | undefined;
 		let clear: Buffer | undefined;
@@ -407,21 +541,22 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 				const fade = appearance ? weatherOpacity(appearance, at) : 0;
 				let png: Buffer | undefined;
 				if (fade > 0 && appearance) {
-					// Keep readings stable within their appearance until the next refresh or date change.
+					// Keep the snapshot stable while calendar and lighting changes can redraw it.
 					if (priorAppearance !== appearance.origin) {
 						live?.startAppearance();
 					}
-					if (priorAppearance !== appearance.origin || held && held.recheckAt <= at || layer.timing.mode === 'always' || revision !== coordinator?.revision) {
+					retained &&= held !== undefined && held.recheckAt > at && revision === coordinator?.revision;
+					if (!retained && (priorAppearance !== appearance.origin || held && held.recheckAt <= at || layer.timing.mode === 'always' || revision !== coordinator?.revision)) {
 						held = undefined;
-						priorAppearance = appearance.origin;
 						revision = coordinator?.revision;
 					}
-					if (held && held.nextDayAt <= at) {
+					priorAppearance = appearance.origin;
+					if (held && held.nextProjectionAt <= at) {
 						held = select(settings, at, held.cached);
 					}
 					held ??= select(settings, at);
 					const unavailable = !held && !sample && layer.weather.source !== MOCK_WEATHER_SOURCE;
-					if (unavailable && !wasUnavailable) {
+					if (unavailable && !wasUnavailable && component !== 'artwork') {
 						coordinator?.reportUnavailable?.(layer.weather, at);
 					}
 					wasUnavailable = unavailable;
@@ -433,7 +568,13 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 							rendered?.clear();
 							sampleBytes = 0;
 							priorWeather = weather;
-							viewKey = weatherViewKey(styleKey, weather);
+							artwork = artworkFor(settings, view);
+							if (presentation.mode === 'current' && artwork?.length === 1) {
+								const placement = artwork[0]!;
+								artworkSlot ??= placement;
+								artwork = [{ ...artworkSlot, name: placement.name }];
+							}
+							viewKey = weatherViewKey(styleKey, artwork ? JSON.stringify(artwork) : weather);
 							loopFrames = 0;
 							for (const tile of view.tiles) {
 								const condition = tile.readings?.condition;
@@ -442,9 +583,13 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 								}
 							}
 						}
-						const pose = weatherPose(at, appearance.origin, fade, layer.opacity, animate ? loopFrames : 0);
-						const paint: PaintWeather = pose => renderPose(settings, view, pose);
-						if (rendered) {
+						const origin = component === 'artwork' && presentation.mode === 'current' ? start : appearance.origin;
+						const pose = weatherPose(at, origin, fade, layer.opacity, animate ? loopFrames : 0);
+						const paint: PaintWeather = pose => renderPose(settings, view, pose, artwork);
+						if (artwork?.length === 0) {
+							png = undefined;
+						}
+						else if (rendered) {
 							const key = pose.frame + ':' + pose.opacity;
 							png = rendered.get(key);
 							if (!png) {
@@ -459,9 +604,8 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 							const nextAt = Math.min(span.finish, at + span.step);
 							const nextFade = nextAt < finish ? weatherOpacity(appearance, nextAt) : 0;
 							const next = pose.frame !== null && nextFade > 0
-								? { ...weatherPose(nextAt, appearance.origin, nextFade, layer.opacity, loopFrames), elapsed: nextAt - start } : undefined;
-							// Full-opacity motion may wait for half a frame, leaving time for video encoding.
-							png = await live.paint(viewKey, pose, next, paint, at - start, fade === 1 ? span.step / 2 : 0);
+								? { ...weatherPose(nextAt, origin, nextFade, layer.opacity, loopFrames), elapsed: nextAt - start, fullOpacity: nextFade === 1 } : undefined;
+							png = await live.paint(viewKey, pose, next, paint, at - start, fade === 1 ? span.step / 2 : 0, loopFrames, artworkStep / weatherLoopFrameMs);
 						}
 					}
 				}
@@ -523,8 +667,10 @@ export async function createWeatherSampleRenderer(serverTimeZone: string) {
 export async function openGraphicsWeather(coordinator?: WeatherFrameCache & Pick<WeatherDemandCoordinator, 'warm'>, serverTimeZone?: string) {
 	const secret = randomBytes(32);
 	const rasters = new WeatherRasters();
-	const { frames, preparePosters } = await createWeatherFrames(serverTimeZone, coordinator, rasters);
+	const animation = new WeatherAnimationCache();
+	const { frames, preparePosters } = await createWeatherFrames(serverTimeZone, coordinator, rasters, animation);
 	const active = new Set<AbortController>();
+	let activeArtwork = 0;
 
 	/** Sign a renderer descriptor without storing per-item sessions. */
 	function signature(token: string): Buffer {
@@ -559,16 +705,25 @@ export async function openGraphicsWeather(coordinator?: WeatherFrameCache & Pick
 			return;
 		}
 		const start = settings.start + offset;
-		const finish = Math.min(settings.finish, start + (Number.isSafeInteger(duration) && duration > 0 ? duration : maxDuration));
+		const finish = Math.min(settings.windowFinish ?? settings.finish, start + (Number.isSafeInteger(duration) && duration > 0 ? duration : maxDuration));
+		if (finish <= start) {
+			response.writeHead(404).end();
+			return;
+		}
 		const controller = new AbortController();
 		active.add(controller);
+		const drawsArtwork = settings.component !== 'readings';
+		activeArtwork += Number(drawsArtwork);
 		response.once('close', () => controller.abort());
 		response.writeHead(200, { 'Content-Type': 'image/apng', 'Cache-Control': 'no-store' });
 		response.flushHeaders();
 
 		coordinator?.warm(settings, start);
-		void pipeline(Readable.from(frames(settings, start, finish, controller.signal, active.size)), response, { signal: controller.signal })
-			.catch(() => response.destroy()).finally(() => active.delete(controller));
+		void pipeline(Readable.from(frames(settings, start, finish, controller.signal, activeArtwork)), response, { signal: controller.signal })
+			.catch(() => response.destroy()).finally(() => {
+				active.delete(controller);
+				activeArtwork -= Number(drawsArtwork);
+			});
 	});
 	await new Promise<void>((resolve, reject) => {
 		server.once('error', reject);
@@ -578,25 +733,50 @@ export async function openGraphicsWeather(coordinator?: WeatherFrameCache & Pick
 		});
 	});
 
+	/** Publish a native alpha input without opening the source or waiting for weather data. */
+	function canvas(settings: WeatherDescriptor, x: number, y: number): EtvCanvasGraphicsLayer {
+		const { width, height, component } = settings;
+		return { kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x, y } },
+			source: { source_type: 'http', uri: uri(settings), reconnect: false, timeout_us: 5_000_000,
+				probe_hint: { format_name: 'apng', video: [{ codec: 'apng', width, height, pix_fmt: 'rgba', stream_index: 0,
+					frame_rate: component === 'readings' ? '2/1' : '8/1' }] } } };
+	}
+
+	/** Resolve the one original region shared by combined and split playout inputs. */
+	async function describe(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string) {
+		graphicsTiming(layer.timing, finish - start);
+		if (finish - start <= maxDuration && weatherAppearance({ start, finish, layer }, start)) {
+			return region(layer, video, primary, probe);
+		}
+	}
+
 	return {
 		preparePosters,
 		/** Describe an alpha region at a resolved position in one engine item. */
 		async layer(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string): Promise<EtvCanvasGraphicsLayer | null> {
-			graphicsTiming(layer.timing, finish - start);
-			if (finish - start > maxDuration || !weatherAppearance({ start, finish, layer }, start)) {
-				return null;
-			}
-			const box = await region(layer, video, primary, probe);
+			const box = await describe(layer, start, finish, video, primary, probe);
+			return box ? canvas({ layer, start, finish, width: box.width, height: box.height }, box.x, box.y) : null;
+		},
+		/** Give forecast artwork its own native canvas while sampling the authored fades together. */
+		async layers(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string) {
+			const box = await describe(layer, start, finish, video, primary, probe);
 			if (!box) {
 				return null;
 			}
 			const { x, y, width, height } = box;
-			return { kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x, y } },
-				source: { source_type: 'http', uri: uri({ layer, start, finish, width, height }), reconnect: false, timeout_us: 5_000_000,
-					probe_hint: { format_name: 'apng', video: [{ codec: 'apng', width, height, pix_fmt: 'rgba', stream_index: 0, frame_rate: '8/1' }] } } };
+			const settings = { layer, start, finish, width, height };
+			const current = layer.weather.presentation.mode === 'current';
+			const refreshable = current && layer.timing.mode === 'always' && width * height <= fullCadencePixels;
+			const forecast = !current && width * height <= animatedPixels;
+			if (!refreshable && !forecast) {
+				return { canvases: [canvas(settings, x, y)] };
+			}
+			const interval = refreshable ? (layer.weather.source === MOCK_WEATHER_SOURCE ? DEFAULT_WEATHER_REFRESH_MINUTES * 60_000
+				: coordinator?.refreshInterval?.(layer.weather.source)) : undefined;
+			return { canvases: weatherComponents.map(component => canvas({ ...settings, component }, x, y)), interval };
 		},
 		/** Carry the original schedule through a seek, or omit weather outside the bounded pass. */
-		resume(layer: EtvCanvasGraphicsLayer, offset: number, finish = Infinity): EtvCanvasGraphicsLayer | null | undefined {
+		resume(layer: EtvCanvasGraphicsLayer, offset: number, finish = Infinity, refreshWindow = false): EtvCanvasGraphicsLayer | null | undefined {
 			const settings = parse(new URL(layer.source.uri).pathname);
 			if (!settings || offset < 0) {
 				return undefined;
@@ -605,8 +785,9 @@ export async function openGraphicsWeather(coordinator?: WeatherFrameCache & Pick
 			if (!weatherAppearance({ ...settings, finish: Math.min(settings.finish, finish) }, windowStart)) {
 				return null;
 			}
-			return windowStart === (settings.resumeFrom ?? settings.start) ? layer
-				: { ...layer, source: { ...layer.source, uri: uri({ ...settings, resumeFrom: windowStart }) } };
+			const windowFinish = settings.component && refreshWindow ? Math.min(finish, settings.finish) : settings.windowFinish;
+			return windowStart === (settings.resumeFrom ?? settings.start) && windowFinish === settings.windowFinish ? layer
+				: { ...layer, source: { ...layer.source, uri: uri({ ...settings, resumeFrom: windowStart, windowFinish }) } };
 		},
 		/** Close consumers before releasing the loopback socket. */
 		async close(): Promise<void> {
@@ -615,6 +796,7 @@ export async function openGraphicsWeather(coordinator?: WeatherFrameCache & Pick
 			}
 			preparePosters([], false, Date.now());
 			rasters.close();
+			animation.close();
 			await new Promise<void>(resolve => server.close(() => resolve()));
 		},
 	};

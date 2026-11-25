@@ -31,6 +31,28 @@ interface WeatherArtwork {
 	frames: number;
 }
 
+/** Render either the readings or the animated artwork as an independent alpha input. */
+export type WeatherComponent = 'readings' | 'artwork';
+
+/** Return the visible artwork placements independently of the text, attribution, and readings. */
+export function weatherArtworkLayout(
+	settings: WeatherPresentation,
+	view: WeatherView,
+	width: number,
+	height: number,
+	assets: ReadonlyMap<string, WeatherArtwork>,
+): WeatherArtworkPlacement[] {
+	const placements: WeatherArtworkPlacement[] = [];
+	weatherGraphicSvg(settings, view, width, height, () => undefined, 1, placement => {
+		if (!assets.has(placement.name)) {
+			return false;
+		}
+		placements.push(placement);
+		return true;
+	});
+	return placements;
+}
+
 /** Look up a bundled cutout in the source checkout or the packaged server. */
 function readWeatherArt(filename: string): Promise<Buffer | undefined> {
 	const source = new URL('../../assets/weather/' + filename, import.meta.url);
@@ -43,7 +65,13 @@ export async function loadWeatherArt(withLoops = true): Promise<ReadonlyMap<stri
 	const art = new Map<string, WeatherArtwork>();
 	await Promise.all(weatherConditions.flatMap(condition => [true, false].map(async daylight => {
 		const name = weatherArtwork(condition, daylight);
-		const [poster, loop] = await Promise.all([readWeatherArt(name + '.png'), withLoops ? readWeatherArt(name + '.webp') : undefined]);
+		const [still, loop] = await Promise.all([readWeatherArt(name + '-poster.png'), withLoops ? readWeatherArt(name + '.webp') : undefined]);
+		let poster = still;
+		if (!poster) {
+			const sourceLoop = loop ?? (withLoops ? undefined : await readWeatherArt(name + '.webp'));
+			poster = sourceLoop && await sharp(sourceLoop, { page: 0 }).ensureAlpha().png().toBuffer().catch(() => undefined);
+			poster ??= await readWeatherArt(name + '.png');
+		}
 		if (poster) {
 			art.set(name, { poster, loop, frames: weatherArtworkFrames(condition) });
 		}
@@ -55,6 +83,159 @@ export async function loadWeatherArt(withLoops = true): Promise<ReadonlyMap<stri
 export const weatherRasterBytes = 24 * 1024 * 1024;
 /** Bound cache bookkeeping for very small graphics. */
 const weatherRasterEntries = 128;
+/** Bound decoded loops across artwork sizes and viewers. */
+const weatherAnimationBytes = 24 * 1024 * 1024;
+/** Bound bookkeeping for small forecast cutouts. */
+const weatherAnimationEntries = 128;
+/** Keep actively rendered loops resident when a forecast uses more artwork than fits in memory. */
+const weatherAnimationIdleMs = 15_000;
+
+/** Dimensions used to budget a full loop before decoding it. */
+interface WeatherLoopDimensions {
+	width: number;
+	height: number;
+	pages: number;
+}
+
+/** Decoded RGBA poses in the source or fitted size. */
+interface DecodedWeatherAnimation {
+	source: Buffer;
+	size: number | undefined;
+	pixels: Buffer;
+	width: number;
+	height: number;
+	lastUsed: number;
+}
+
+/** Key larger placements on the native loop so decoding never upscales the source. */
+function fittedLoopSize(dimensions: WeatherLoopDimensions | null | undefined, size: number | undefined): number | undefined {
+	return dimensions && size !== undefined && dimensions.width === dimensions.height && size < dimensions.width ? size : undefined;
+}
+
+/**
+ * Decode selected loops during idle weather preparation so late animation frames can be read
+ * directly. Live rendering uses individual page decoding whenever a loop has not been warmed.
+ */
+export class WeatherAnimationCache {
+	private readonly ready = new Set<DecodedWeatherAnimation>();
+	private readonly dimensions = new WeakMap<Buffer, WeatherLoopDimensions | null>();
+	private bytes = 0;
+	private warming = false;
+	private closed = false;
+
+	/** Read a fitted pose or fall back to the source-size decode. */
+	get(source: Buffer, frame: number, size?: number): { pixels: Buffer; width: number; height: number } | undefined {
+		const fitted = fittedLoopSize(this.dimensions.get(source), size);
+		const entry = this.find(source, fitted) ?? (fitted === undefined ? undefined : this.find(source, undefined));
+		if (entry) {
+			const { width, height, pixels } = entry;
+			const bytes = width * height * 4;
+			if (frame >= 0 && (frame + 1) * bytes <= pixels.length) {
+				entry.lastUsed = performance.now();
+				return { width, height, pixels: pixels.subarray(frame * bytes, (frame + 1) * bytes) };
+			}
+		}
+	}
+
+	/** Keep demanded loops resident even when every encoded pose is already cached. */
+	retainDemand(sources: ReadonlyMap<Buffer, ReadonlySet<number | undefined>>): void {
+		const now = performance.now();
+		for (const entry of this.ready) {
+			const sizes = sources.get(entry.source);
+			if (sizes && [...sizes].some(size => fittedLoopSize(this.dimensions.get(entry.source), size) === entry.size)) {
+				entry.lastUsed = now;
+			}
+		}
+	}
+
+	/** Start optional work only when the loop can fit without evicting artwork still in use. */
+	prepare(source: Buffer, size?: number): Promise<void> | undefined {
+		const dimensions = this.dimensions.get(source);
+		const fitted = fittedLoopSize(dimensions, size);
+		if (this.closed || this.warming || dimensions === null || this.find(source, fitted)) {
+			return undefined;
+		}
+
+		const idleBefore = performance.now() - weatherAnimationIdleMs;
+		const available = weatherAnimationBytes - this.bytes;
+		const reclaimable = [...this.ready].reduce((bytes, entry) =>
+			bytes + (entry.lastUsed <= idleBefore ? entry.pixels.length : 0), 0);
+		const bytes = dimensions ? (fitted ?? dimensions.width) * (fitted ?? dimensions.height) * dimensions.pages * 4 : 1;
+		if (bytes > available + reclaimable || (this.ready.size >= weatherAnimationEntries && !reclaimable)) {
+			return undefined;
+		}
+
+		this.warming = true;
+		return this.decode(source, size).catch(() => {
+			this.dimensions.set(source, null);
+		}).finally(() => {
+			this.warming = false;
+		});
+	}
+
+	/** Release retained pixels and discard any native decode that completes after shutdown. */
+	close(): void {
+		this.closed = true;
+		this.ready.clear();
+		this.bytes = 0;
+	}
+
+	/** Find one size variant within the bounded set of ready loops. */
+	private find(source: Buffer, size: number | undefined): DecodedWeatherAnimation | undefined {
+		for (const entry of this.ready) {
+			if (entry.source === source && entry.size === size) {
+				return entry;
+			}
+		}
+	}
+
+	/** Check the decoded size before admitting the full loop to native memory. */
+	private async decode(source: Buffer, requestedSize: number | undefined): Promise<void> {
+		const metadata = this.dimensions.get(source) ?? await sharp(source).metadata();
+		const { pages } = metadata;
+		if (!pages) {
+			this.dimensions.set(source, null);
+			return;
+		}
+		const dimensions = { width: metadata.width, height: metadata.height, pages };
+		this.dimensions.set(source, dimensions);
+		const size = fittedLoopSize(dimensions, requestedSize);
+		const width = size ?? dimensions.width;
+		const height = size ?? dimensions.height;
+		const bytes = width * height * pages * 4;
+		if (this.closed || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > weatherAnimationBytes) {
+			return;
+		}
+
+		// A pose may have reused a loop while metadata was being read.
+		const idleBefore = performance.now() - weatherAnimationIdleMs;
+		for (const entry of this.ready) {
+			if (this.bytes + bytes <= weatherAnimationBytes && this.ready.size < weatherAnimationEntries) {
+				break;
+			}
+			if (entry.lastUsed <= idleBefore) {
+				this.ready.delete(entry);
+				this.bytes -= entry.pixels.length;
+			}
+		}
+		if (this.bytes + bytes > weatherAnimationBytes || this.ready.size >= weatherAnimationEntries) {
+			return;
+		}
+
+		const loop = sharp(source, { animated: true });
+		if (size !== undefined) {
+			loop.resize(size, size);
+		}
+		const { data, info } = await loop.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+		if (data.length !== bytes || info.channels !== 4 || info.width !== width || info.pageHeight !== height) {
+			this.dimensions.set(source, null);
+		}
+		else if (!this.closed) {
+			this.ready.add({ source, size, pixels: data, width, height, lastUsed: performance.now() });
+			this.bytes += bytes;
+		}
+	}
+}
 
 /** Share reusable RGBA pixels across streams under a fixed byte and entry budget. */
 export class WeatherRasterCache {
@@ -92,8 +273,15 @@ export class WeatherRasterCache {
 }
 
 /** Resize a cutout and apply the broadcast fade to its alpha channel. */
-async function resizeWeatherArt(source: Buffer, page: number, size: number, opacity: number): Promise<Buffer> {
-	const input = await sharp(source, { page }).resize(size, size).ensureAlpha().raw().toBuffer();
+async function resizeWeatherArt(source: Buffer, page: number, size: number, opacity: number, decoded?: ReturnType<WeatherAnimationCache['get']>): Promise<Buffer> {
+	let input: Buffer;
+	if (decoded?.width === size && decoded.height === size) {
+		input = opacity < 1 ? Buffer.from(decoded.pixels) : decoded.pixels;
+	}
+	else {
+		const image = decoded ? sharp(decoded.pixels, { raw: { width: decoded.width, height: decoded.height, channels: 4 } }) : sharp(source, { page });
+		input = await image.resize(size, size).ensureAlpha().raw().toBuffer();
+	}
 	if (opacity < 1) {
 		for (let index = 3; index < input.length; index += 4) {
 			input[index] = Math.round(input[index]! * opacity);
@@ -124,18 +312,26 @@ export async function rasterWeather(
 	assets: ReadonlyMap<string, WeatherArtwork>,
 	motionFrame: number | null,
 	opacity: number,
-	{ cache, timeoutSeconds = 1 }: { cache?: WeatherRasterCache; timeoutSeconds?: number } = {},
+	{ cache, animation, component, artwork, timeoutSeconds = 1 }: {
+		cache?: WeatherRasterCache;
+		animation?: WeatherAnimationCache;
+		component?: WeatherComponent;
+		artwork?: WeatherArtworkPlacement[];
+		timeoutSeconds?: number;
+	} = {},
 ): Promise<Buffer> {
-	const placements: WeatherArtworkPlacement[] = [];
-	const svg = weatherGraphicSvg(settings, view, width, height, () => undefined, opacity, placement => {
+	const placements = artwork ?? [];
+	const svg = component === 'artwork' ? undefined : weatherGraphicSvg(settings, view, width, height, () => undefined, opacity, placement => {
 		if (!assets.has(placement.name)) {
 			return false;
 		}
-		placements.push(placement);
+		if (component !== 'readings') {
+			placements.push(placement);
+		}
 		return true;
 	});
 
-	if (!placements.length) {
+	if (svg && (component === 'readings' || !placements.length)) {
 		return sharp(Buffer.from(svg)).ensureAlpha().timeout({ seconds: timeoutSeconds }).png({ compressionLevel: 1 }).toBuffer();
 	}
 
@@ -154,9 +350,15 @@ export async function rasterWeather(
 		}
 
 		const art = assets.get(placement.name)!;
-		const frame = art.loop && motionFrame !== null ? motionFrame % art.frames : null;
+		const frame = art.loop && motionFrame !== null ? motionFrame % art.frames : 0;
 		const key = `${placement.name}:${frame}:${size}:${opacity}`;
-		const render = () => resizeWeatherArt(frame === null ? art.poster : art.loop!, frame ?? 0, size, opacity);
+		const render = () => resizeWeatherArt(
+			frame === 0 ? art.poster : art.loop!,
+			frame,
+			size,
+			opacity,
+			frame === 0 ? undefined : animation?.get(art.loop!, frame, size),
+		);
 		const pixels = await (cache?.get(key, size * size * 4, render) ?? render());
 		return {
 			input: cropWeatherArt(pixels, size, x, y, overlayWidth, overlayHeight),
@@ -164,6 +366,11 @@ export async function rasterWeather(
 			left: left + x, top: top + y,
 		};
 	}));
+	if (!svg) {
+		return sharp({ create: { width, height, channels: 4, background: '#00000000' } })
+			.composite(overlays.filter(overlay => overlay !== undefined))
+			.timeout({ seconds: timeoutSeconds }).png({ compressionLevel: 1 }).toBuffer();
+	}
 	const render = () => sharp(Buffer.from(svg)).ensureAlpha().timeout({ seconds: timeoutSeconds }).raw().toBuffer();
 	const background = cache?.get(svg, width * height * 4, render) ?? render();
 	return sharp(await background, { raw: { width, height, channels: 4 } }).composite(overlays.filter(overlay => overlay !== undefined))
