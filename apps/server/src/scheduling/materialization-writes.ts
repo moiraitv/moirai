@@ -5,7 +5,7 @@ import type { TimelineCommit } from '../repository/contracts.js';
 export type MaterializationWrite
 	= | { kind: 'pending'; channelIds: string[]; applyAfter: string; pendingSince: string }
 		| { kind: 'failed'; channelId: string; message: string; failedAt: string }
-		| { kind: 'commit'; input: TimelineCommit };
+		| { kind: 'commit'; input: TimelineCommit; appendOnly?: true };
 
 /** Acknowledged writes preserve occupancy order and expose stale-commit failures to the planner. */
 export type MaterializationWriter = (write: MaterializationWrite) => Promise<void>;

@@ -515,6 +515,32 @@ describe('readCommittedScheduleGuide', () => {
 	});
 });
 
+it('reads covered private playout with available lookahead when the public horizon is still short', async () => {
+	const date = vi.spyOn(Temporal.Now, 'plainDateISO').mockReturnValue(Temporal.PlainDate.from(START_DATE));
+	const channel = schedule();
+	const opening = segment(channel.channelId, RANGE_START, '2026-08-23T04:00:00Z');
+	const later = segment(channel.channelId, opening.finish, '2026-08-23T07:00:00Z');
+	const repository = {
+		getChannelSchedule: async () => channel,
+		getTimelineMaterialization: async () => ({
+			health: 'ready', windowStart: RANGE_START, windowEnd: later.finish, committedAt: RANGE_START, issues: [],
+		}),
+		listMaterializedTimelineSegments: async () => [{ segment: opening }, { segment: later }],
+	} as unknown as Repository;
+	try {
+		const read = (range?: { start: number; finish: number }) =>
+			readCommittedChannelScheduleGuide(repository, 'UTC', channel.channelId, START_DATE, XMLTV_EPG_DAYS, XMLTV_EPG_DAYS, range);
+		const privateRange = { start: Date.parse('2026-08-23T01:00:00Z'), finish: Date.parse('2026-08-23T03:00:00Z') };
+		await expect(read(privateRange)).resolves.toMatchObject({
+			channels: [{ preview: { segments: [opening, later] } }],
+		});
+		await expect(read()).rejects.toBeInstanceOf(CommittedGuideUnavailableError);
+	}
+	finally {
+		date.mockRestore();
+	}
+});
+
 describe('readCommittedGuideAfterMaterializing', () => {
 	it('returns committed coverage without materializing when the window is complete', async () => {
 		const ensureMaterialized = vi.fn(async () => undefined);
@@ -528,12 +554,23 @@ describe('readCommittedGuideAfterMaterializing', () => {
 	it('materializes once and retries when committed coverage is initially unavailable', async () => {
 		const ensureMaterialized = vi.fn(async () => undefined);
 		const guide = { startDate: START_DATE };
+		const channels = ['first', 'second'];
 		const read = vi.fn()
-			.mockRejectedValueOnce(new CommittedGuideUnavailableError(1))
+			.mockRejectedValueOnce(new CommittedGuideUnavailableError(channels))
 			.mockResolvedValueOnce(guide);
 
 		await expect(readCommittedGuideAfterMaterializing(read, ensureMaterialized)).resolves.toBe(guide);
-		expect(ensureMaterialized).toHaveBeenCalledOnce();
+		expect(ensureMaterialized).toHaveBeenCalledExactlyOnceWith(channels);
 		expect(read).toHaveBeenCalledTimes(2);
+	});
+
+	it('returns the original coverage miss when the requested channels are waiting to retry', async () => {
+		const missing = new CommittedGuideUnavailableError(['waiting']);
+		const read = vi.fn().mockRejectedValue(missing);
+		const ensureMaterialized = vi.fn(async () => false);
+
+		await expect(readCommittedGuideAfterMaterializing(read, ensureMaterialized)).rejects.toBe(missing);
+		expect(ensureMaterialized).toHaveBeenCalledExactlyOnceWith(missing.channelIds);
+		expect(read).toHaveBeenCalledOnce();
 	});
 });

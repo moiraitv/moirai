@@ -37,11 +37,11 @@ export class CommittedGuideRangeError extends Error {
 export class CommittedGuideUnavailableError extends Error {
 	readonly statusCode = 503;
 
-	constructor(readonly channelCount: number) {
+	constructor(readonly channelIds: readonly string[]) {
 		super(
-			channelCount === 1
+			channelIds.length === 1
 				? 'One scheduled channel does not have a complete committed timeline'
-				: `${channelCount} scheduled channels do not have complete committed timelines`,
+				: `${channelIds.length} scheduled channels do not have complete committed timelines`,
 		);
 		this.name = 'CommittedGuideUnavailableError';
 	}
@@ -49,11 +49,11 @@ export class CommittedGuideUnavailableError extends Error {
 
 /**
  * Read committed coverage first and materialize only when the stored window is short. Successful
- * reads do not wait for lookahead replenishment.
+ * reads do not wait for lookahead replenishment. Skip a second read if repair is backed off.
  */
 export async function readCommittedGuideAfterMaterializing<T>(
 	read: () => Promise<T>,
-	ensureMaterialized: () => Promise<void>,
+	ensureMaterialized: (channelIds: readonly string[]) => Promise<boolean | void>,
 ): Promise<T> {
 	try {
 		return await read();
@@ -63,7 +63,9 @@ export async function readCommittedGuideAfterMaterializing<T>(
 			throw error;
 		}
 
-		await ensureMaterialized();
+		if (await ensureMaterialized(error.channelIds) === false) {
+			throw error;
+		}
 		return await read();
 	}
 }
@@ -327,7 +329,7 @@ export async function readCommittedScheduleGuide(
 		);
 	});
 	if (unavailableChannels.length > 0) {
-		throw new CommittedGuideUnavailableError(unavailableChannels.length);
+		throw new CommittedGuideUnavailableError(unavailableChannels.map(schedule => schedule.channelId));
 	}
 
 	const projectBlocks = templates.some((template) =>
@@ -431,6 +433,7 @@ export async function readCommittedChannelScheduleGuide(
 	startDate: string,
 	days: number,
 	guideDays = XMLTV_EPG_DAYS,
+	playoutRange?: { start: number; finish: number },
 ): Promise<ScheduleGuide> {
 	const requestedStart = Temporal.PlainDate.from(startDate);
 	const today = Temporal.Now.plainDateISO(timeZone);
@@ -448,7 +451,7 @@ export async function readCommittedChannelScheduleGuide(
 	const [schedule, status, rows] = await Promise.all([
 		repository.getChannelSchedule(channelId),
 		repository.getTimelineMaterialization(channelId),
-		repository.listMaterializedTimelineSegments(rangeStart, rangeEnd, channelId),
+		repository.listMaterializedTimelineSegments(rangeStart, rangeEnd, channelId, false),
 	]);
 	if (!schedule) {
 		return {
@@ -464,15 +467,18 @@ export async function readCommittedChannelScheduleGuide(
 	}
 
 	const segments = rows.map((row) => row.segment);
+	// Keep available wider context for labels and worker mode while validating the private range.
+	const requiredStart = playoutRange ? Temporal.Instant.fromEpochMilliseconds(playoutRange.start).toString() : rangeStart;
+	const requiredEnd = playoutRange ? Temporal.Instant.fromEpochMilliseconds(playoutRange.finish).toString() : rangeEnd;
 	if (
 		!status
 		|| status.health === 'failed'
 		|| !status.committedAt
-		|| Temporal.Instant.compare(status.windowStart, rangeStart) > 0
-		|| Temporal.Instant.compare(status.windowEnd, rangeEnd) < 0
-		|| !coversRange(segments, rangeStart, rangeEnd)
+		|| Temporal.Instant.compare(status.windowStart, requiredStart) > 0
+		|| Temporal.Instant.compare(status.windowEnd, requiredEnd) < 0
+		|| !coversRange(segments, requiredStart, requiredEnd)
 	) {
-		throw new CommittedGuideUnavailableError(1);
+		throw new CommittedGuideUnavailableError([channelId]);
 	}
 
 	return {

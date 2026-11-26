@@ -213,7 +213,7 @@ export async function buildApp(
 		config.playbackPlayoutDir,
 		config.timeZone,
 		config.playbackSyncIntervalSeconds,
-		() => timelineMaterializer.runNow(),
+		channelId => timelineMaterializer.waitForChannel(channelId),
 		fallbackFillers,
 		events,
 		logs.logger as FastifyBaseLogger,
@@ -234,6 +234,8 @@ export async function buildApp(
 	playout.externalGraphicsGeometry = (programId, type) => externalMedia.graphicsGeometry(programId, type);
 	const hardwareAcceleration = new HardwareAccelerationResolver(
 		logs.logger as FastifyBaseLogger,
+		undefined,
+		path.join(config.dataDir, 'hardware-cache', 'acceleration.json'),
 	);
 	const playback = new PlaybackEngine(
 		repository,
@@ -288,7 +290,7 @@ export async function buildApp(
 		repository,
 		config.timeZone,
 		config.publicUrl,
-		() => timelineMaterializer.runNow(),
+		channelIds => timelineMaterializer.repairCoverage(channelIds),
 		(message, extra) => logs.logger.warn(extra ?? {}, message),
 		schedulingWorkers,
 		config.guideDays,
@@ -299,24 +301,30 @@ export async function buildApp(
 			? schedulingWorkers.warmGuide(request) : Promise.resolve(undefined),
 	}, (error) => logs.logger.warn({ err: error }, 'First-day guide snapshot unavailable'));
 	const unsubscribeMaterializer = events.subscribe((event) => {
-		if (event.type === 'embeddings.changed') {
+		if (event.type === 'embeddings.changed' && event.data.status !== 'model-missing') {
 			repository.invalidateSchedulingCatalog();
 		}
 		timelineMaterializer.handleEvent(event);
 	});
 	const unsubscribeEpg = events.subscribe((event) => {
+		const append = event.type === 'timeline.changed' && event.data.status === 'ready'
+			? timelineMaterializer.takeTailAppend(event.data.channelId) : undefined;
+		const outsidePlayoutContext = event.type === 'timeline.changed' && append !== undefined
+			&& playout.appendOutsideContext(event.data.channelId, append);
 		if (event.type === 'timeline.changed' || event.type === 'channel.changed' || event.type === 'scheduling.changed'
 			|| event.type === 'embeddings.changed' || event.type === 'scan.changed' || event.type === 'library.changed'
 			|| (event.type === 'playback.changed' && event.data.reason === 'settings-changed')) {
-			schedulingWorkers.invalidateReads(event);
+			schedulingWorkers.invalidateReads(event, outsidePlayoutContext);
 		}
 		if (event.type === 'timeline.changed' || event.type === 'channel.changed' || event.type === 'scheduling.changed') {
 			epg.invalidate();
 			invalidateCommittedGuideCache();
 		}
 		firstDayGuide.handleEvent(event);
+		if (!outsidePlayoutContext) {
+			playout.handleEvent(event);
+		}
 	});
-	const unsubscribePlayout = events.subscribe((event) => playout.handleEvent(event));
 	const unsubscribePlayback = events.subscribe((event) => {
 		if (event.type === 'playback.changed' && event.data.reason === 'playout-synced' && event.data.channelId) {
 			void playback.handlePlayoutChange(event.data.channelId).catch((error) => {
@@ -399,9 +407,8 @@ export async function buildApp(
 		});
 		if (playout.graphicsWeather) {
 			const renderer = playout.graphicsWeather;
-			weatherDemand.preparePosters = (targets, now) => {
-				void renderer.preparePosters(targets, playback.canPrepareWeatherPosters(), now);
-			};
+			weatherDemand.preparePosters = (targets, now, revisit) =>
+				renderer.preparePosters(targets, playback.canPrepareWeatherPosters(), now, revisit);
 			playout.weatherDemand = weatherDemand;
 			weatherDemand.start();
 		}
@@ -421,10 +428,10 @@ export async function buildApp(
 		unsubscribeEmbeddings();
 		await embeddings.close();
 		unsubscribeEpg();
-		unsubscribePlayout();
 		unsubscribePlayback();
 		externalMedia.closeResolvers();
 		await playback.close();
+		await hardwareAcceleration.close();
 		await playout.close();
 		await playout.graphicsClock?.close();
 		weatherDemand.close();

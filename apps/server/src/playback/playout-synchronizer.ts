@@ -10,13 +10,15 @@ import { graphicsFolder } from '../graphics/assets.js';
 import { decorateGraphics } from '../graphics/playout.js';
 import { EMPTY_RTSP_GRAPHICS_REVISION, rtspGraphicsPublicationKey } from './external-media-reference.js';
 import type { ExternalMediaService } from '../media/external-media-service.js';
-import { ensurePrivateDirectory, protectPrivateFile } from '../operations/private-storage.js';
-import { prepareExternalFileRevisions, type PlayoutPreparation, type PreparedPlayoutDocuments } from './playout-preparation.js';
+import { ensurePrivateDirectory } from '../operations/private-storage.js';
+import { playoutSubtitleMode, prepareExternalFileRevisions, type PlayoutPreparation, type PreparedPlayoutDocuments } from './playout-preparation.js';
+import { PlayoutPublisher, PLAYOUT_FILENAME, type PlayoutPublication } from './playout-publisher.js';
+import { guideForPlayout, PLAYOUT_READER_GRACE_MS, PLAYOUT_REFILL_MS, PLAYOUT_RUNWAY_MS, PLAYOUT_TUNE_RUNWAY_MS, type PlayoutWindow } from './playout-window.js';
 import type { SchedulingWorkerPool } from '../scheduling/worker-pool.js';
 import { prepareMediaStreams, type PreparedMediaStreams } from './audio-selection.js';
 import { SubtitleAssets, type PreparedSubtitles } from './subtitle-assets.js';
-import { randomUUID } from 'node:crypto';
-import { lstat, readFile, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { subtitleSnapshotFiles } from './subtitle-snapshots.js';
+import { lstat, readdir, realpath, rm, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { Temporal } from '@js-temporal/polyfill';
 import type { FastifyBaseLogger } from 'fastify';
@@ -31,11 +33,17 @@ import {
 } from '../guide/schedule-guide.js';
 import { currentTimestamp } from '../time.js';
 
-/** File names accepted inside Moirai's private playout directories. */
-const PLAYOUT_FILENAME
-	= /^\d{8}T\d{6}\.\d{9}[+-]\d{4}_\d{8}T\d{6}\.\d{9}[+-]\d{4}\.json$/;
 /** Stable channel identifiers accepted as private directory names. */
 const CHANNEL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+
+/** The requested generation became unavailable during a live tune. */
+class TunePlayoutUnavailableError extends Error {
+	readonly statusCode = 503;
+
+	constructor() {
+		super('Committed playout is not ready for this tune');
+	}
+}
 
 /** Public synchronization health used by playback readiness. */
 export interface PlayoutSynchronizationHealth {
@@ -57,6 +65,28 @@ interface PublishedExternalAiring {
 	sourceType: ExternalMediaSourceType;
 }
 
+/** A source whose measured geometry can change the native overlays in a published document. */
+interface GeometryInput {
+	programId: string;
+	type: ExternalMediaSourceType;
+	geometry: ReturnType<NonNullable<ExternalMediaService['graphicsGeometry']>>;
+}
+
+/** All inputs needed to reuse one publication and collect its unreferenced assets later. */
+interface PublishedChannel {
+	publication: PlayoutPublication;
+	revision: string;
+	channelUpdatedAt: string;
+	labelRevision: string | undefined;
+	weatherRevision: number | undefined;
+	day: string;
+	retryAt: number;
+	geometry: GeometryInput[];
+	graphics: Map<string, number>;
+	subtitleFiles: readonly string[];
+	subtitles: PreparedSubtitles;
+}
+
 /** Retired versions can stop accepting callbacks while an earlier callback still needs their files. */
 type RetainedRtspGraphics = PublishedRtspGraphics & { retireAt?: number; usedUntil?: number };
 
@@ -64,6 +94,28 @@ type RetainedRtspGraphics = PublishedRtspGraphics & { retireAt?: number; usedUnt
 function currentRtspGraphics(published: PublishedRtspGraphics, previous?: RetainedRtspGraphics): RetainedRtspGraphics {
 	const usedUntil = previous?.usedUntil;
 	return { ...published, ...(usedUntil !== undefined && { usedUntil }) };
+}
+
+/** Identify inputs that must be current before starting a playback worker. */
+function requiredRevision(playoutRevision: string | undefined, channel: Channel, fallback: Awaited<ReturnType<FallbackFillerStore['resolve']>>): string {
+	return JSON.stringify([playoutRevision, channel.updatedAt, fallback]);
+}
+
+/** Preserve both files of paired VobSub selections alongside standalone subtitle snapshots. */
+function subtitleFiles(selections: PreparedSubtitles): string[] {
+	return [...new Set([...selections.values()].flat().flatMap(selection =>
+		selection?.path ? subtitleSnapshotFiles(selection.path) : []))];
+}
+
+/** A lost referenced snapshot needs a new preparation even when the documents remain intact. */
+async function assetsPresent(state: PublishedChannel, keepFrom = -Infinity): Promise<boolean> {
+	try {
+		const graphics = [...state.graphics].filter(([, finish]) => finish > keepFrom).map(([file]) => file);
+		return (await Promise.all([...graphics, ...state.subtitleFiles].map(async file => (await lstat(file)).isFile()))).every(Boolean);
+	}
+	catch {
+		return false;
+	}
 }
 
 /**
@@ -79,7 +131,13 @@ export class PlayoutSynchronizer {
 	private readonly configurationWrites = new Map<string, Promise<unknown>>();
 	private readonly subtitleModes = new Map<string, Channel['subtitleMode']>();
 	private readonly failures = new Map<string, PlayoutSynchronizationFailure>();
+	private readonly publisher = new PlayoutPublisher();
+	private readonly published = new Map<string, PublishedChannel>();
+	private readonly activationWaiters = new Map<string, Set<() => void>>();
+	private readonly subtitleRefreshes = new Map<string, NodeJS.Timeout>();
 	private timer: NodeJS.Timeout | null = null;
+	private timerDue = Infinity;
+	private background: Promise<void> | null = null;
 	private running = false;
 	/** Subtitle rendering and persistent per-channel preparation issues. */
 	readonly subtitles: SubtitleAssets;
@@ -97,6 +155,8 @@ export class PlayoutSynchronizer {
 	readonly graphicsIssues = new Map<string, string>();
 	/** Query worker ownership before collecting obsolete assets. */
 	consumerActive: (channelId: string) => boolean = () => false;
+	/** Only a launched worker could have selected subtitles from an earlier publication. */
+	readerActive: (channelId: string) => boolean = () => false;
 	/** Latest completed timeline cursor from the current worker, when observable. */
 	consumerProgress: (channelId: string) => number | undefined = () => undefined;
 	private readonly graphicsLeases = new Map<string, Map<string, number>>();
@@ -111,7 +171,7 @@ export class PlayoutSynchronizer {
 		private readonly root: string,
 		private readonly timeZone: string,
 		private readonly intervalSeconds: number,
-		private readonly ensureMaterialized: () => Promise<void>,
+		private readonly ensureMaterialized: (channelId: string) => Promise<boolean | void>,
 		private readonly fallbackFillers: FallbackFillerStore,
 		private readonly events: LiveEventPublisher,
 		private readonly logger: FastifyBaseLogger,
@@ -122,7 +182,7 @@ export class PlayoutSynchronizer {
 		private readonly publicUrl = 'http://localhost',
 		private readonly remoteMedia?: RemoteMediaPublishOptions,
 	) {
-		this.subtitles = new SubtitleAssets(root, repository, remoteMedia);
+		this.subtitles = new SubtitleAssets(root, repository, remoteMedia, channelId => this.refreshSubtitles(channelId));
 	}
 
 	/** Serialize worker configuration delivery with playout publication for the same channel. */
@@ -138,6 +198,111 @@ export class PlayoutSynchronizer {
 				this.configurationWrites.delete(channelId);
 			}
 		}
+	}
+
+	/** Resolve launch options outside the lock and start against the publication and its worker configuration. */
+	async withTuneConfiguration<Options, Session>(
+		channel: Channel,
+		configure: (channel: Channel) => Promise<Options>,
+		launch: (options: Options, channel: Channel) => Promise<Session>,
+	): Promise<Session> {
+		const channelId = channel.id;
+		/** Resolve options in parallel with preparation and observe errors from superseded versions. */
+		const resolveOptions = (input: Channel): Promise<Options> => {
+			const options = Promise.resolve().then(() => configure(input));
+			void options.catch(() => undefined);
+			return options;
+		};
+		let options: Promise<Options> | undefined;
+		for (;;) {
+			const state = this.published.get(channelId);
+			if (state && state.channelUpdatedAt !== channel.updatedAt) {
+				const latest = await this.repository.getChannel(channelId);
+				if (!latest) {
+					throw new TunePlayoutUnavailableError();
+				}
+				if (latest.updatedAt !== channel.updatedAt) {
+					channel = latest;
+					options = undefined;
+				}
+			}
+			options ??= resolveOptions(channel);
+			const reusable = state && await this.verifyTunePublication(channel, state);
+			if (state !== this.published.get(channelId)) {
+				continue;
+			}
+			if (!reusable) {
+				await this.waitForActivation(channelId);
+				if (state === this.published.get(channelId)) {
+					throw new TunePlayoutUnavailableError();
+				}
+				continue;
+			}
+
+			const configured = await options.then(value => ({ value }), error => {
+				if (reusable()) {
+					throw error;
+				}
+				return undefined;
+			});
+			if (!configured) {
+				continue;
+			}
+			const started = await this.withChannelConfiguration(channelId, async () =>
+				reusable() ? { session: await launch(configured.value, channel) } : undefined);
+			if (started) {
+				return started.session;
+			}
+		}
+	}
+
+	/** Promote shared preparation and wake as soon as it installs a new worker configuration. */
+	private async waitForActivation(channelId: string): Promise<void> {
+		const waiters = this.activationWaiters.get(channelId) ?? new Set();
+		this.activationWaiters.set(channelId, waiters);
+		let wake!: () => void;
+		const activated = new Promise<void>(resolve => {
+			wake = resolve;
+			waiters.add(wake);
+		});
+		try {
+			await Promise.race([activated, this.syncChannel(channelId, true)]);
+		}
+		finally {
+			waiters.delete(wake);
+			if (!waiters.size) {
+				this.activationWaiters.delete(channelId);
+			}
+		}
+	}
+
+	/** Batch late assets into one follow-up publication without delaying an existing tune. */
+	private refreshSubtitles(channelId: string): void {
+		if (!this.running || this.subtitleRefreshes.has(channelId)) {
+			return;
+		}
+		this.subtitleRefreshes.set(channelId, setTimeout(() => {
+			this.subtitleRefreshes.delete(channelId);
+			void this.syncChannel(channelId).catch(() => undefined);
+		}, 1_000).unref());
+	}
+
+	/** Verify files before locking, then recheck publication ownership, inputs, and runway at launch. */
+	private async verifyTunePublication(channel: Channel, state: PublishedChannel): Promise<(() => boolean) | undefined> {
+		const fallback = await this.fallbackFillers.resolve(channel.id);
+		/** Recheck eligibility after asynchronous disk reads and again with the configuration lock held. */
+		const current = (): boolean => {
+			const now = Date.now();
+			return this.published.get(channel.id) === state && !this.externalCutovers.has(channel.id)
+				&& state.publication.start <= now && state.publication.finish >= now + PLAYOUT_TUNE_RUNWAY_MS
+				&& state.revision === requiredRevision(this.workers?.playoutRevision(channel.id), channel, fallback);
+		};
+		const owner = await realpath(this.channelFolder(channel.id)).catch(() => undefined);
+		if (current() && owner === path.dirname(state.publication.directory)
+			&& await this.publisher.matches(owner, state.publication) && await assetsPresent(state, Date.now() - PLAYOUT_READER_GRACE_MS)) {
+			return current;
+		}
+		return undefined;
 	}
 
 	/** Return the rendering mode used by the latest prepared channel playout. */
@@ -196,14 +361,18 @@ export class PlayoutSynchronizer {
 		return undefined;
 	}
 
-	/** Let callbacks selected from an older document resolve through one worker request window. */
-	private finishRtspPublication(channelId: string, graphics: Map<string, PublishedRtspGraphics>): void {
+	/** Keep selectable callback revisions active and lease retired revisions through reader grace. */
+	private finishRtspPublication(channelId: string, selectable: ReadonlySet<string>): void {
 		const now = Date.now();
 		const previous = this.rtspGraphics.get(channelId);
-		const retained = new Map([...graphics].map(([key, published]) => [key, currentRtspGraphics(published, previous?.get(key))]));
+		const retained = new Map<string, RetainedRtspGraphics>();
 		for (const [key, published] of previous ?? []) {
-			const retireAt = published.retireAt ?? now + ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS;
-			if (!retained.has(key) && Math.max(retireAt, published.usedUntil ?? 0) > now) {
+			if (selectable.has(key)) {
+				retained.set(key, currentRtspGraphics(published, published));
+				continue;
+			}
+			const retireAt = published.retireAt ?? now + PLAYOUT_READER_GRACE_MS;
+			if (Math.max(retireAt, published.usedUntil ?? 0) > now) {
 				retained.set(key, { ...published, retireAt });
 			}
 		}
@@ -238,18 +407,22 @@ export class PlayoutSynchronizer {
 		}
 
 		this.running = true;
-		void this.syncAll().finally(() => this.schedule());
+		this.reconcileInBackground();
 	}
 
 	/** Stop future passes and wait for active channel writes. */
 	async close(): Promise<void> {
 		this.running = false;
-		this.subtitles.close();
+		for (const timer of this.subtitleRefreshes.values()) {
+			clearTimeout(timer);
+		}
+		this.subtitleRefreshes.clear();
+		const subtitlesClosed = this.subtitles.close();
 		if (this.timer) {
 			clearTimeout(this.timer);
 			this.timer = null;
 		}
-		await Promise.allSettled(this.active.values());
+		await Promise.allSettled([...this.active.values(), this.background, subtitlesClosed]);
 	}
 
 	/** Report whether every configured channel has current private playout output. */
@@ -266,6 +439,13 @@ export class PlayoutSynchronizer {
 		}
 
 		return { status: 'ready' };
+	}
+
+	/** Skip a proven append beyond both the private generation and its wider committed context. */
+	appendOutsideContext(channelId: string, from: number): boolean {
+		const contextEnd = Temporal.Now.plainDateISO(this.timeZone).add({ days: Math.max(MIN_PLAYOUT_DAYS, this.guideDays) })
+			.toZonedDateTime(this.timeZone).epochMilliseconds;
+		return from >= Math.max(contextEnd, this.published.get(channelId)?.publication.finish ?? -Infinity);
 	}
 
 	/** Synchronize affected channels after authoritative schedule or presentation changes. */
@@ -310,11 +490,22 @@ export class PlayoutSynchronizer {
 		return path.join(this.root, channelId);
 	}
 
+	/** Stable path Next can resolve again each time it selects an item. */
+	playoutFolder(channelId: string): string {
+		return path.join(this.channelFolder(channelId), 'current');
+	}
+
 	/** Remove private playout files after their channel is deleted. */
 	async removeChannel(channelId: string): Promise<void> {
 		await this.active.get(channelId)?.catch(() => undefined);
 		this.weatherDemand?.replace(channelId, []);
 		this.customGraphics?.replace(channelId, []);
+		if (this.consumerActive(channelId)) {
+			return;
+		}
+		clearTimeout(this.subtitleRefreshes.get(channelId));
+		this.subtitleRefreshes.delete(channelId);
+		await this.subtitles.remove(channelId);
 		if (this.consumerActive(channelId)) {
 			return;
 		}
@@ -327,6 +518,7 @@ export class PlayoutSynchronizer {
 		this.externalChannels.delete(channelId);
 		this.externalCutovers.delete(channelId);
 		this.rtspGraphics.delete(channelId);
+		this.published.delete(channelId);
 		await rm(this.channelFolder(channelId), { recursive: true, force: true });
 	}
 
@@ -341,7 +533,7 @@ export class PlayoutSynchronizer {
 	}
 
 	/** Ensure current playout, promoting an existing periodic pass for a live viewer without repeating it. */
-	syncChannel(channelId: string, live = false): Promise<string> {
+	syncChannel(channelId: string, live = false, reconcile = false): Promise<string> {
 		if (live) {
 			this.liveChannels.add(channelId);
 			this.subtitles.promote(channelId);
@@ -349,19 +541,19 @@ export class PlayoutSynchronizer {
 		}
 		const existing = this.active.get(channelId);
 		if (existing) {
-			if (!live) {
+			if (!live && !reconcile) {
 				this.pending.add(channelId);
 			}
 			return existing;
 		}
 
-		const operation = Promise.resolve().then(() => this.performQueuedChannelSync(channelId));
+		const operation = Promise.resolve().then(() => this.performQueuedChannelSync(channelId, reconcile || live));
 		this.active.set(channelId, operation);
 		return operation;
 	}
 
 	/** Synchronize every channel while isolating channel-specific failures. */
-	async syncAll(): Promise<void> {
+	async syncAll(reconcile = false): Promise<void> {
 		const channels = await this.repository.listChannels();
 		const channelIds = new Set(channels.map((channel) => channel.id));
 		for (const entry of await readdir(this.root, { withFileTypes: true }).catch(() => [])) {
@@ -377,8 +569,15 @@ export class PlayoutSynchronizer {
 		await this.fallbackFillers.reconcileChannels(channelIds).catch((error) => {
 			this.logger.warn({ error }, 'Orphaned fallback filler cleanup failed');
 		});
+		// Refill the channels closest to running out before revisiting optional work.
+		channels.sort((left, right) => (this.published.get(left.id)?.publication.finish ?? 0)
+			- (this.published.get(right.id)?.publication.finish ?? 0));
 		for (const channel of channels) {
-			await this.syncChannel(channel.id).catch(() => undefined);
+			if (this.background && !this.running) {
+				return;
+			}
+			const operation = reconcile ? this.syncChannel(channel.id, false, true) : this.syncChannel(channel.id);
+			await operation.catch(() => undefined);
 		}
 	}
 
@@ -393,7 +592,7 @@ export class PlayoutSynchronizer {
 	}
 
 	/** Repeat one channel pass when an invalidation arrives during its active write. */
-	private async performQueuedChannelSync(channelId: string): Promise<string> {
+	private async performQueuedChannelSync(channelId: string, reuse: boolean): Promise<string> {
 		let folder: string | null = null;
 		let failed: boolean;
 		let failure: unknown;
@@ -401,7 +600,7 @@ export class PlayoutSynchronizer {
 			do {
 				this.pending.delete(channelId);
 				try {
-					folder = await this.performChannelSync(channelId);
+					folder = await this.performChannelSync(channelId, reuse);
 					failed = false;
 					failure = undefined;
 				}
@@ -409,6 +608,7 @@ export class PlayoutSynchronizer {
 					failed = true;
 					failure = error;
 				}
+				reuse = false;
 			}
 			while (this.pending.has(channelId));
 			if (failed) {
@@ -449,97 +649,183 @@ export class PlayoutSynchronizer {
 
 	/** Schedule the next rolling-window reconciliation. */
 	private schedule(): void {
-		if (!this.running || this.timer) {
+		if (!this.running) {
 			return;
 		}
 
+		const now = Date.now();
+		const timeout = this.intervalSeconds * 1_000;
+		const retry = Math.min(timeout, 60_000);
+		const due = [...this.published.values()].map(({ publication, retryAt }) =>
+			Math.min(publication.finish - PLAYOUT_REFILL_MS, retryAt) - now);
+		const revisit = this.failures.size || [...this.published.values()].some(state => state.geometry.length) ? retry : timeout;
+		const delay = Math.min(revisit, ...due.map(ms => ms <= 0 ? retry : ms));
+		if (this.timer && this.timerDue <= now + delay) {
+			return;
+		}
+		if (this.timer) {
+			clearTimeout(this.timer);
+		}
+		this.timerDue = now + delay;
 		this.timer = setTimeout(() => {
 			this.timer = null;
-			void this.syncAll().finally(() => this.schedule());
-		}, this.intervalSeconds * 1_000);
+			this.reconcileInBackground();
+		}, delay);
 		this.timer.unref();
 	}
 
-	/** Build and atomically replace one channel's complete daily document set. */
-	private async performChannelSync(channelId: string): Promise<string> {
+	/** Keep the scheduled pass observable through shutdown and retry a failed inventory read. */
+	private reconcileInBackground(): void {
+		const operation = this.syncAll(true).catch(error => {
+			this.logger.warn({ error }, 'Private playout reconciliation failed');
+		});
+		this.background = operation;
+		void operation.finally(() => {
+			this.background = null;
+			this.schedule();
+		});
+	}
+
+	/** Build a rolling publication when its inputs or playable coverage require it. */
+	private async performChannelSync(channelId: string, reuse: boolean): Promise<string> {
 		let channel = await this.repository.getChannel(channelId);
 		if (!channel) {
 			throw new Error('Channel not found');
 		}
 
-		const startDate = Temporal.Now.plainDateISO(this.timeZone).toString();
-		// Publish tomorrow before midnight even when the public guide contains only today.
+		const now = Date.now();
+		const day = Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(this.timeZone).toPlainDate();
+		const startDate = day.toString();
+		const keepFrom = Math.min(now - PLAYOUT_READER_GRACE_MS, this.consumerProgress(channelId) ?? Infinity);
+		const window = { start: Math.max(keepFrom, day.toZonedDateTime(this.timeZone).epochMilliseconds), finish: now + PLAYOUT_RUNWAY_MS };
+		// Read guide labels and whole-worker requirements over the established context horizon.
 		const playoutDays = Math.max(MIN_PLAYOUT_DAYS, this.guideDays);
 		const publicationRevision = this.workers?.playoutRevision(channelId);
 		const labelRevision = this.workers?.playoutRevision(channelId, true);
+		const weatherRevision = this.weatherDemand?.revision;
+		const fallback = await this.fallbackFillers.resolve(channel.id);
+		let revision = requiredRevision(publicationRevision, channel, fallback);
+		const owner = this.channelFolder(channelId);
+		const stable = this.playoutFolder(channelId);
+		ensurePrivateDirectory(this.root);
+		const resolvedRoot = await realpath(this.root);
+		const ownerInfo = await lstat(owner).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === 'ENOENT') {
+				return undefined;
+			}
+			throw error;
+		});
+		if (ownerInfo && !ownerInfo.isDirectory()) {
+			throw new Error('Expected a private channel playout directory');
+		}
+		ensurePrivateDirectory(owner);
+		const resolvedFolder = await realpath(owner);
+		if (resolvedFolder !== path.join(resolvedRoot, channelId)) {
+			throw new Error('Playback output directory is outside its configured root');
+		}
+		const previous = this.published.get(channelId);
+		if (reuse && previous && !this.failures.has(channelId) && !this.externalCutovers.has(channelId)
+			&& previous.day === startDate && previous.publication.start <= window.start
+			&& previous.publication.finish > now + PLAYOUT_REFILL_MS && previous.retryAt > now
+			&& previous.revision === revision
+			&& previous.geometry.every(input => JSON.stringify(this.externalGraphicsGeometry?.(input.programId, input.type)) === JSON.stringify(input.geometry))
+			&& await this.publisher.matches(resolvedFolder, previous.publication)
+			&& await assetsPresent(previous)
+			&& publicationRevision === this.workers?.playoutRevision(channelId)
+			&& (previous.labelRevision === undefined || (previous.labelRevision === labelRevision && labelRevision === this.workers?.playoutRevision(channelId, true)))
+			&& (previous.weatherRevision === undefined || (previous.weatherRevision === weatherRevision && weatherRevision === this.weatherDemand?.revision))) {
+			await this.cleanPublication(channelId, resolvedFolder, previous);
+			return stable;
+		}
+
+		/** Re-read an already acknowledged commit before waiting for another materialization pass. */
+		const ensureCoverage = () => publicationRevision === this.workers?.playoutRevision(channelId)
+			? this.ensureMaterialized(channelId) : Promise.resolve();
 		const preparation = this.workers?.databaseBacked
 			? await readCommittedGuideAfterMaterializing(
 				async () => this.workers!.playoutRead({ kind: 'playout-preparation', channelId,
-					timeZone: this.timeZone, startDate, days: playoutDays, publicUrl: this.publicUrl }, this.liveChannels.has(channelId)) as Promise<PlayoutPreparation>,
-				this.ensureMaterialized,
+					timeZone: this.timeZone, startDate, days: playoutDays, publicUrl: this.publicUrl, window }, this.liveChannels.has(channelId)) as Promise<PlayoutPreparation>,
+				ensureCoverage,
 			)
 			: null;
 		channel = preparation?.channel ?? channel;
+		revision = requiredRevision(publicationRevision, channel, fallback);
 		const guide = preparation?.guide ?? await readCommittedGuideAfterMaterializing(
-			() => readCommittedChannelScheduleGuide(this.repository, this.timeZone, channel.id, startDate, playoutDays, playoutDays),
-			this.ensureMaterialized,
+			() => readCommittedChannelScheduleGuide(this.repository, this.timeZone, channel.id, startDate, playoutDays, playoutDays, window),
+			ensureCoverage,
 		);
-		const fallback = await this.fallbackFillers.resolve(channel.id);
-		ensurePrivateDirectory(this.root);
-		const resolvedRoot = await realpath(this.root);
-		const folder = this.channelFolder(channel.id);
-		ensurePrivateDirectory(folder);
-		const resolvedFolder = await realpath(folder);
-		if (!resolvedFolder.startsWith(`${resolvedRoot}${path.sep}`)) {
-			throw new Error('Playback output directory is outside its configured root');
+		if (publicationRevision !== this.workers?.playoutRevision(channelId)) {
+			this.pending.add(channelId);
+			return stable;
 		}
 		const sourcePrograms = preparation ? null : this.repository.listPrograms();
 		const programs = preparation ? Promise.resolve(preparation.programs) : sourcePrograms!;
-		const selections = await this.subtitles.prepare(channel, guide, programs, () => this.liveChannels.has(channelId));
+		const activeGuide = guideForPlayout(guide, window);
+		const mode = preparation ? preparation.subtitleMode : playoutSubtitleMode(channel, guide, await programs);
+		/** Leave a part alone once an existing reader could have selected it. */
+		const subtitleCursor = () => this.readerActive(channelId)
+			? Math.max(Date.now(), this.consumerProgress(channelId) ?? -Infinity) : -Infinity;
+		const subtitlePlayback = previous?.revision === revision && this.subtitleModes.get(channelId) === mode
+			? { previous: previous.subtitles, cursor: subtitleCursor } : undefined;
+		const selections = await this.subtitles.prepare(channel, activeGuide, programs, () => this.liveChannels.has(channelId), mode, window, subtitlePlayback);
 		const streams = preparation ? undefined : await Promise.all([sourcePrograms!, this.repository.getPlaybackSettings()])
-			.then(([items, settings]) => prepareMediaStreams(this.repository, channel, guide, items, settings.audioPreferences)).catch(() => undefined);
-		const graphics = preparation ? preparation.graphics : await this.localGraphics(channel, guide);
-		const subtitleMode = selections.subtitleMode ?? this.subtitleMode(channel);
-		const weatherRevision = this.weatherDemand?.revision;
+			.then(([items, settings]) => prepareMediaStreams(this.repository, channel, activeGuide, items, settings.audioPreferences, window)).catch(() => undefined);
+		const graphics = preparation ? preparation.graphics : await this.localGraphics(channel, guide, window);
+		const subtitleMode = selections.subtitleMode ?? mode ?? this.subtitleMode(channel);
 		/** Resolve source availability from the cached registry. */
 		const weatherAvailable: (source: string) => boolean = source => this.weatherDemand?.available(source) ?? source === MOCK_WEATHER_SOURCE;
 		/** Detect source availability changes during this publication. */
 		const weatherChanged = (): boolean => Boolean(graphics) && weatherRevision !== this.weatherDemand?.revision;
 		/** Detect channel, guide or source edits before publishing a prepared snapshot. */
 		const inputsChanged = (): boolean => publicationRevision !== this.workers?.playoutRevision(channelId)
-			|| Boolean(graphics?.contexts && labelRevision !== this.workers?.playoutRevision(channelId, true)) || weatherChanged();
-		return this.withChannelConfiguration(channelId, async () => {
-			const documents = preparation
-				? await this.workers!.playoutRead({ kind: 'playout-documents', channelId,
-					timeZone: this.timeZone, startDate, days: playoutDays, fallback, subtitles: selections,
-					...(this.remoteMedia ? { remoteMedia: this.remoteMedia } : {}) }, this.liveChannels.has(channelId)) as PreparedPlayoutDocuments
-				: null;
+			|| Boolean(graphics?.contexts && labelRevision !== this.workers?.playoutRevision(channelId, true)) || weatherChanged()
+			|| (selections.changeBefore !== undefined && selections.changeBefore <= subtitleCursor());
+		// Build documents and stage files while the current publication can still serve tunes.
+		const documents = preparation
+			? await this.workers!.playoutRead({ kind: 'playout-documents', channelId,
+				timeZone: this.timeZone, startDate, days: playoutDays, fallback, subtitles: selections, window,
+				...(this.remoteMedia ? { remoteMedia: this.remoteMedia } : {}) }, this.liveChannels.has(channelId)) as PreparedPlayoutDocuments
+			: null;
+		if (inputsChanged()) {
+			this.pending.add(channelId);
+			return stable;
+		}
+		const externalSegments = guide.channels?.flatMap(entry => entry.preview.segments.filter(segment => segment.externalSourceType)) ?? [];
+		const external = externalSegments.length > 0;
+		if (!graphics) {
+			this.graphicsRetries.delete(channelId);
+		}
+		if (graphics || this.graphicsLeases.has(channelId) || this.rtspGraphics.has(channelId)) {
+			await this.reclaimCompletedGraphics(channelId, resolvedFolder).catch(error => {
+				this.logger.warn({ error, channelId }, 'Expired graphics cleanup failed; will retry during reconciliation');
+			});
+		}
+		const publication = await this.channelFiles(channel, guide, fallback, window, selections, streams, documents ?? undefined, graphics, weatherAvailable);
+		const { files: generated, usedGraphics, rtspGraphics, weatherDemands, customCanvases, retryGraphics, geometry } = publication;
+		if (inputsChanged()) {
+			this.pending.add(channelId);
+			return stable;
+		}
+		const publicationStarted = performance.now();
+		const canvases = [...customCanvases.values()].flat();
+		let state: PublishedChannel | undefined;
+
+		// Commit the documents and the worker configuration together.
+		await this.publisher.publish(resolvedFolder, generated, keepFrom, now, () => !inputsChanged(), activate => this.withChannelConfiguration(channelId, async () => {
 			if (inputsChanged()) {
-				this.pending.add(channelId);
-				return resolvedFolder;
-			}
-			const externalSegments = guide.channels?.flatMap(entry => entry.preview.segments.filter(segment => segment.externalSourceType)) ?? [];
-			const external = externalSegments.length > 0;
-			await this.beforeSubtitleModeChange(channelId, subtitleMode, external);
-			if (!graphics) {
-				this.graphicsRetries.delete(channelId);
-			}
-			if (graphics || this.graphicsLeases.has(channelId) || this.rtspGraphics.has(channelId)) {
-				await this.reclaimCompletedGraphics(channelId, resolvedFolder).catch(error => {
-					this.logger.warn({ error, channelId }, 'Expired graphics cleanup failed; will retry during reconciliation');
-				});
-			}
-			const publication = await this.channelFiles(channel, guide, fallback, selections, streams, documents ?? undefined, graphics, weatherAvailable);
-			const { files: generated, usedGraphics, rtspGraphics, weatherDemands, customCanvases } = publication;
-			if (inputsChanged()) {
-				this.pending.add(channelId);
-				return resolvedFolder;
+				return undefined;
 			}
 			const externalCutover = this.externalCutovers.get(channelId);
-			if (externalCutover && await this.reachedSupersededSource(channelId)) {
-				await this.beforeSubtitleModeChange(channelId, subtitleMode, external, true);
+			const cutover = Boolean(externalCutover && await this.reachedSupersededSource(channelId));
+			if (inputsChanged()) {
+				return undefined;
 			}
-			// During daily file replacement, an RTSP callback can reach either item set.
+			await this.beforeSubtitleModeChange(channelId, subtitleMode, external, cutover);
+			if (inputsChanged()) {
+				return undefined;
+			}
+
+			// Register leases and callbacks before either generation can be selected.
 			if (rtspGraphics.size) {
 				const staged = new Map(this.rtspGraphics.get(channelId));
 				for (const [key, published] of rtspGraphics) {
@@ -555,95 +841,16 @@ export class PlayoutSynchronizer {
 				}
 				this.graphicsLeases.set(channelId, leases);
 			}
-			const publicationStarted = performance.now();
-
-			for (const [filename, content] of generated) {
-				const destination = path.join(resolvedFolder, filename);
-				const canvases = customCanvases.get(filename);
-				try {
-					const existing = await lstat(destination);
-					if (existing.isFile() && !existing.isSymbolicLink()) {
-						protectPrivateFile(destination);
-					}
-					const unchanged
-						= existing.isFile()
-							&& !existing.isSymbolicLink()
-							&& await readFile(destination, 'utf8') === content;
-					if (unchanged) {
-						if (canvases) {
-							this.customGraphics?.retain(canvases);
-						}
-						continue;
-					}
-				}
-				catch {
-					// A missing or unreadable destination is replaced atomically below.
-				}
-				const temporary = `${destination}.tmp-${randomUUID()}`;
-				try {
-					await writeFile(temporary, content, { mode: 0o600 });
-					if (inputsChanged()) {
-						await unlink(temporary);
-						this.pending.add(channelId);
-						return resolvedFolder;
-					}
-					if (canvases) {
-						this.customGraphics?.retain(canvases);
-					}
-					await rename(temporary, destination);
-				}
-				catch (error) {
-					await unlink(temporary).catch(() => undefined);
-					throw error;
-				}
+			this.customGraphics?.retain(canvases);
+			const published = await activate();
+			if (!published) {
+				return undefined;
 			}
-			const current = new Set(generated.keys());
-			for (const entry of await readdir(resolvedFolder, { withFileTypes: true })) {
-				if (entry.isFile() && PLAYOUT_FILENAME.test(entry.name) && !current.has(entry.name)) {
-					await unlink(path.join(resolvedFolder, entry.name));
-				}
-			}
-			this.finishRtspPublication(channelId, rtspGraphics);
+			this.finishRtspPublication(channelId, published.rtspGraphics);
 			this.weatherDemand?.replace(channelId, channel.enabled ? weatherDemands : []);
-			this.customGraphics?.replace(channelId, channel.enabled ? [...customCanvases.values()].flat() : []);
+			this.customGraphics?.replace(channelId, channel.enabled ? canvases : []);
 			if (weatherChanged()) {
 				this.pending.add(channelId);
-			}
-			if (!this.consumerActive(channelId)) {
-				try {
-					const paths = [...selections.values()].flat().flatMap((selection) => selection?.path ? [selection.path] : []);
-					const pairedPaths = paths.flatMap((file) => file.endsWith('.idx') ? [file, file.slice(0, -4) + '.sub'] : [file]);
-					const used = new Set(await Promise.all([...new Set(pairedPaths)].map((file) => realpath(file))));
-					const assets = path.join(resolvedFolder, 'subtitles');
-					for (const entry of await readdir(assets, { withFileTypes: true }).catch(() => [])) {
-						const file = path.join(assets, entry.name);
-						if (entry.isFile() && !used.has(file)) {
-							await unlink(file);
-						}
-					}
-				}
-				catch (error) {
-					this.logger.warn({ error, channelId }, 'Optional subtitle cleanup failed; will retry during reconciliation');
-				}
-			}
-			if (!this.consumerActive(channelId)) {
-				try {
-					const snapshots = await GraphicsSnapshots.open(path.join(resolvedFolder, 'graphics'));
-					if (!this.consumerActive(channelId)) {
-						const retries = this.graphicsRetries.get(channelId);
-						await snapshots.prune(new Set([...usedGraphics.keys(), ...this.rtspSnapshotPaths(channelId),
-							...retries?.pending.keys() ?? [], ...retries?.warmed ?? []]));
-						if (usedGraphics.size) {
-							this.graphicsLeases.set(channelId, usedGraphics);
-						}
-						else {
-							this.graphicsLeases.delete(channelId);
-						}
-					}
-				}
-				catch (error) {
-					this.logger.warn({ error, channelId }, 'Optional graphics cleanup failed; will retry during reconciliation');
-				}
 			}
 			this.subtitleModes.set(channelId, subtitleMode);
 			if (external) {
@@ -657,17 +864,81 @@ export class PlayoutSynchronizer {
 			if (externalCutover && this.externalCutovers.get(channelId) === externalCutover) {
 				this.externalCutovers.delete(channelId);
 			}
-			this.logger.debug({ operation: 'playout.publish', durationMs: Math.round(performance.now() - publicationStarted) }, 'Operation completed');
-			return resolvedFolder;
-		});
+			const retry = selections.retry || retryGraphics || documents?.retryStreams || streams?.retry || (!preparation && !streams);
+			const next: PublishedChannel = { publication: published, revision, channelUpdatedAt: channel.updatedAt, day: startDate,
+				labelRevision: graphics?.contexts ? labelRevision : undefined, weatherRevision: graphics ? weatherRevision : undefined,
+				geometry, graphics: usedGraphics, subtitleFiles: subtitleFiles(selections),
+				subtitles: selections,
+				retryAt: retry ? Date.now() + Math.min(this.intervalSeconds * 1_000, 60_000) : Infinity };
+			this.published.set(channelId, next);
+			state = next;
+			for (const wake of this.activationWaiters.get(channelId) ?? []) {
+				wake();
+			}
+			return published;
+		}));
+		if (!state) {
+			this.pending.add(channelId);
+			return stable;
+		}
+
+		// Cleanup can wait while a worker opens the newly committed generation.
+		for (const entry of await readdir(resolvedFolder, { withFileTypes: true })) {
+			if (entry.isFile() && PLAYOUT_FILENAME.test(entry.name)) {
+				await unlink(path.join(resolvedFolder, entry.name)).catch(error => {
+					this.logger.warn({ error, channelId }, 'Legacy playout cleanup failed');
+				});
+			}
+		}
+		if (this.timer) {
+			this.schedule();
+		}
+		await this.cleanPublication(channelId, resolvedFolder, state);
+		this.logger.debug({ operation: 'playout.publish', durationMs: Math.round(performance.now() - publicationStarted) }, 'Operation completed');
+		return stable;
+	}
+
+	/** Collect private assets once no worker or recently retired publication can select them. */
+	private async cleanPublication(channelId: string, folder: string, state: PublishedChannel): Promise<void> {
+		try {
+			const grace = await this.publisher.prune(folder, state.publication.directory, Date.now());
+			if (grace || state.publication.retainsPast || this.consumerActive(channelId)) {
+				return;
+			}
+
+			const used = new Set(await Promise.all(state.subtitleFiles.map(file => realpath(file))));
+			const assets = path.join(folder, 'subtitles');
+			for (const entry of await readdir(assets, { withFileTypes: true }).catch(() => [])) {
+				const file = path.join(assets, entry.name);
+				if (entry.isFile() && !used.has(file) && !this.consumerActive(channelId) && !this.subtitles.protects(channelId)) {
+					await unlink(file);
+				}
+			}
+
+			const snapshots = await GraphicsSnapshots.open(path.join(folder, 'graphics'));
+			if (!this.consumerActive(channelId)) {
+				const retries = this.graphicsRetries.get(channelId);
+				await snapshots.prune(new Set([...state.graphics.keys(), ...this.rtspSnapshotPaths(channelId),
+					...retries?.pending.keys() ?? [], ...retries?.warmed ?? []]));
+				if (state.graphics.size) {
+					this.graphicsLeases.set(channelId, new Map(state.graphics));
+				}
+				else {
+					this.graphicsLeases.delete(channelId);
+				}
+			}
+		}
+		catch (error) {
+			this.logger.warn({ error, channelId }, 'Playout asset cleanup failed; will retry during reconciliation');
+		}
 	}
 
 	/** Prune unleased files and leases the current worker has finished consuming. */
 	private async reclaimCompletedGraphics(channelId: string, folder: string): Promise<void> {
-		const cursor = this.consumerProgress(channelId);
+		const progress = this.consumerProgress(channelId);
+		const cursor = progress === undefined ? undefined : Math.min(progress, Date.now() - PLAYOUT_READER_GRACE_MS);
 		const leases = this.graphicsLeases.get(channelId);
-		// Publication registers paths before its first rename. A starting worker waits for this
-		// pass before loading playout, so files carried across a restart have no consumer yet.
+		// Keep assets leased by the current publication unless the active worker has passed them.
 		const retained = new Set<string>();
 		for (const [file, finish] of leases ?? []) {
 			if (cursor === undefined || finish > cursor) {
@@ -687,7 +958,7 @@ export class PlayoutSynchronizer {
 	}
 
 	/** Resolve graphics from the local committed guide when no preparation worker is configured. */
-	private localGraphics(channel: Channel, guide: Awaited<ReturnType<typeof readCommittedChannelScheduleGuide>>): Promise<PlayoutPreparation['graphics']> {
+	private localGraphics(channel: Channel, guide: Awaited<ReturnType<typeof readCommittedChannelScheduleGuide>>, window: PlayoutWindow): Promise<PlayoutPreparation['graphics']> {
 		const committed = guide.channels?.[0]?.preview.segments ?? [];
 		return preparePlayoutGraphicsLabels(
 			this.repository,
@@ -697,6 +968,7 @@ export class PlayoutSynchronizer {
 			this.publicUrl,
 			() => graphicsPreparationBudget[this.liveChannels.has(channel.id) ? 'live' : 'background'],
 			{ startDate: guide.startDate, days: guide.days },
+			window,
 		);
 	}
 
@@ -705,20 +977,23 @@ export class PlayoutSynchronizer {
 		channel: Channel,
 		guide: Awaited<ReturnType<typeof readCommittedChannelScheduleGuide>>,
 		fallback: Awaited<ReturnType<FallbackFillerStore['resolve']>>,
+		window: PlayoutWindow,
 		subtitles?: PreparedSubtitles,
 		streams?: PreparedMediaStreams,
 		prepared?: PreparedPlayoutDocuments,
 		graphics?: PlayoutPreparation['graphics'],
 		weatherAvailable: (source: string) => boolean = source => source === MOCK_WEATHER_SOURCE,
-	): Promise<{ files: Map<string, string>; usedGraphics: Map<string, number>; rtspGraphics: Map<string, PublishedRtspGraphics>; weatherDemands: WeatherDemand[]; customCanvases: Map<string, EtvCanvasGraphicsLayer[]> }> {
+	): Promise<{ files: Map<string, string>; usedGraphics: Map<string, number>; rtspGraphics: Map<string, PublishedRtspGraphics>; weatherDemands: WeatherDemand[]; customCanvases: Map<string, EtvCanvasGraphicsLayer[]>; retryGraphics: boolean; geometry: GeometryInput[] }> {
 		let usedGraphics = new Map<string, number>();
 		let rtspGraphics = new Map<string, PublishedRtspGraphics>();
 		let weatherDemands: WeatherDemand[] = [];
 		let customCanvases = new Map<string, EtvCanvasGraphicsLayer[]>();
 		const files = new Map<string, string>();
+		const geometry: GeometryInput[] = [];
+		let retryGraphics = false;
 		const input: Parameters<typeof buildEtvPlayoutFiles> = [[channel], guide,
 			new Map([[channel.id, fallback]]), subtitles, streams?.audio, streams?.video,
-			prepared ? undefined : await prepareExternalFileRevisions(this.repository, guide, this.remoteMedia)];
+			prepared ? undefined : await prepareExternalFileRevisions(this.repository, guideForPlayout(guide, window), this.remoteMedia), window];
 		let generated = prepared?.files ?? (this.workers ? await this.workers.playout(input, this.liveChannels.has(channel.id)) : buildEtvPlayoutFiles(...input));
 		if (graphics) {
 			try {
@@ -739,16 +1014,22 @@ export class PlayoutSynchronizer {
 					graphics.contexts,
 					this.graphicsWeather,
 					weatherAvailable,
-					this.externalGraphicsGeometry,
+					(programId, type) => {
+						const measured = this.externalGraphicsGeometry?.(programId, type);
+						geometry.push({ programId, type, geometry: measured });
+						return measured;
+					},
 					this.remoteMedia,
 					prepared?.remoteVideoGeometry ?? streams?.remoteVideoGeometry,
 					this.customGraphics,
+					window.start,
 				);
 				generated = result.files;
 				usedGraphics = result.used;
 				rtspGraphics = result.rtspGraphics;
 				weatherDemands = result.weatherDemands;
 				customCanvases = result.customCanvases;
+				retryGraphics = result.retry;
 				for (const file of usedGraphics.keys()) {
 					retries.warmed.delete(path.basename(file));
 				}
@@ -774,7 +1055,7 @@ export class PlayoutSynchronizer {
 
 			files.set(filename, content);
 		}
-		return { files, usedGraphics, rtspGraphics, weatherDemands,
+		return { files, usedGraphics, rtspGraphics, weatherDemands, retryGraphics, geometry,
 			customCanvases: new Map([...customCanvases].map(([file, canvases]) => [path.posix.basename(file), canvases])) };
 	}
 }

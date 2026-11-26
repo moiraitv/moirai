@@ -1,5 +1,6 @@
 import type { PreparedAudio } from './audio-selection.js';
 import type { PreparedSubtitles } from './subtitle-assets.js';
+import type { PlayoutWindow } from './playout-window.js';
 import { EMPTY_RTSP_GRAPHICS_REVISION, externalFileRevision, externalMediaWorkerUrl } from './external-media-reference.js';
 import { Temporal } from '@js-temporal/polyfill';
 import {
@@ -260,6 +261,28 @@ function coveredIntervals(
 	return merged;
 }
 
+/** Start at the preceding occupied boundary and look only one fallback fragment beyond the target. */
+function rollingCoverageStart(
+	segments: TimelineSegment[],
+	window: PlayoutWindow,
+	start: Temporal.Instant,
+	finish: Temporal.Instant,
+	date: string,
+	remoteMedia?: RemoteMediaPublishOptions,
+): Temporal.Instant {
+	for (const segment of segments.filter(segment => Date.parse(segment.finish) <= window.start)
+		.sort((left, right) => Date.parse(right.finish) - Date.parse(left.finish))) {
+		if (segment.role === 'dead-air' || (!segment.playbackPath && !segment.externalSourceType)) {
+			continue;
+		}
+		const last = playoutItems(segment, start, finish, date, undefined, undefined, undefined, remoteMedia).at(-1);
+		if (last) {
+			return Temporal.Instant.from(last.finish);
+		}
+	}
+	return start;
+}
+
 /** Return every continuous interval not occupied by scheduled playable media. */
 function uncoveredIntervals(
 	covered: CoveredInterval[],
@@ -313,7 +336,11 @@ function fallbackItems(
 	gap: CoveredInterval,
 	fallback: PlayoutFallback,
 	initialSourceOffsetMs = 0,
+	window?: PlayoutWindow,
 ): EtvPlayoutItem[] {
+	if (window && (gap.start.epochMilliseconds >= window.finish || gap.finish.epochMilliseconds <= window.start)) {
+		return [];
+	}
 	if (
 		!Number.isSafeInteger(fallback.durationMilliseconds)
 		|| fallback.durationMilliseconds < FALLBACK_FILLER_MIN_DURATION_MILLISECONDS
@@ -330,7 +357,14 @@ function fallbackItems(
 	const output: EtvPlayoutItem[] = [];
 	let cursor = gap.start;
 	let sourceOffsetMs = initialSourceOffsetMs;
-	while (Temporal.Instant.compare(cursor, gap.finish) < 0) {
+	// Skip whole loops and fragments while keeping the original source phase and item IDs.
+	const elapsed = window ? Math.max(0, window.start - cursor.epochMilliseconds) : 0;
+	const firstLoop = fallback.durationMilliseconds - initialSourceOffsetMs;
+	const loopElapsed = elapsed < firstLoop ? elapsed : (elapsed - firstLoop) % fallback.durationMilliseconds;
+	const fragmentOffset = Math.floor(loopElapsed / FALLBACK_ITEM_MAX_MILLISECONDS) * FALLBACK_ITEM_MAX_MILLISECONDS;
+	cursor = cursor.add({ milliseconds: elapsed - loopElapsed + fragmentOffset });
+	sourceOffsetMs = (elapsed < firstLoop ? sourceOffsetMs : 0) + fragmentOffset;
+	while (Temporal.Instant.compare(cursor, gap.finish) < 0 && (!window || cursor.epochMilliseconds < window.finish)) {
 		const gapRemainingMs = Math.round(elapsedMilliseconds(cursor, gap.finish));
 		const sourceRemainingMs = fallback.durationMilliseconds - sourceOffsetMs;
 		const durationMs = Math.min(
@@ -418,6 +452,7 @@ export function buildEtvPlayoutFiles(
 	audio?: PreparedAudio,
 	video?: PreparedAudio,
 	remoteMedia?: RemoteMediaPublishOptions,
+	window?: PlayoutWindow,
 ): Map<string, string> {
 	const files = new Map<string, string>();
 	const segmentsByChannel = new Map(
@@ -427,16 +462,23 @@ export function buildEtvPlayoutFiles(
 	for (const channel of channels) {
 		const segments = segmentsByChannel.get(channel.id) ?? [];
 		const rangeStart = firstDate.toZonedDateTime(guide.timeZone).toInstant();
-		const rangeFinish = firstDate
-			.add({ days: guide.days })
+		const lastDate = window
+			? Temporal.Instant.fromEpochMilliseconds(window.finish - 1).toZonedDateTimeISO(guide.timeZone).toPlainDate()
+			: firstDate.add({ days: guide.days - 1 });
+		const rangeFinish = lastDate
+			.add({ days: 1 })
 			.toZonedDateTime(guide.timeZone)
 			.toInstant();
 		const fallback = fallbacks.get(channel.id);
+		const coverageStart = fallback && window ? rollingCoverageStart(segments, window, rangeStart, rangeFinish, guide.startDate, remoteMedia) : rangeStart;
+		const coverageFinish = window ? Temporal.Instant.fromEpochMilliseconds(Math.min(rangeFinish.epochMilliseconds, window.finish + FALLBACK_ITEM_MAX_MILLISECONDS)) : rangeFinish;
+		const coverageSegments = window ? segments.filter(segment => Date.parse(segment.finish) > coverageStart.epochMilliseconds
+			&& Date.parse(segment.start) < coverageFinish.epochMilliseconds) : segments;
 		const generatedFallback = fallback
 			? uncoveredIntervals(
-				coveredIntervals(segments, rangeStart, rangeFinish, guide.startDate, remoteMedia),
-				rangeStart,
-				rangeFinish,
+				coveredIntervals(coverageSegments, coverageStart, coverageFinish, guide.startDate, remoteMedia),
+				coverageStart,
+				coverageFinish,
 			).flatMap((gap) => fallbackItems(
 				gap,
 				fallback,
@@ -445,25 +487,38 @@ export function buildEtvPlayoutFiles(
 					segments,
 					fallback.durationMilliseconds,
 				),
+				window,
 			))
 			: [];
-		for (let day = 0; day < guide.days; day += 1) {
-			const date = firstDate.add({ days: day });
+		for (let date = firstDate; Temporal.PlainDate.compare(date, lastDate) <= 0; date = date.add({ days: 1 })) {
 			const nextDate = date.add({ days: 1 });
 			const zonedStart = date.toZonedDateTime(guide.timeZone);
 			const zonedFinish = nextDate.toZonedDateTime(guide.timeZone);
 			const start = zonedStart.toInstant();
 			const finish = zonedFinish.toInstant();
+			if (window && finish.epochMilliseconds <= window.start) {
+				continue;
+			}
 			const items = [
 				...segments.flatMap((segment) => {
+					if (window && (Date.parse(segment.start) >= window.finish || Date.parse(segment.finish) <= window.start)) {
+						return [];
+					}
 					return playoutItems(segment, start, finish, date.toString(), subtitles, audio, video, remoteMedia);
 				}),
 				...generatedFallback.flatMap((item) => {
 					return clipFallbackItem(item, start, finish);
 				}),
-			].sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
+			].filter(item => !window || (Date.parse(item.start) < window.finish && Date.parse(item.finish) > window.start))
+				.sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
 			if (fallback) {
-				assertCompleteWindow(items, start, finish);
+				const first = window && items.length ? Temporal.Instant.from(items[0]!.start) : start;
+				const last = window && items.length ? Temporal.Instant.from(items.at(-1)!.finish) : finish;
+				if (window && (first.epochMilliseconds > Math.max(start.epochMilliseconds, window.start)
+					|| last.epochMilliseconds < Math.min(finish.epochMilliseconds, window.finish))) {
+					throw new Error('Generated playout does not cover the requested runway');
+				}
+				assertCompleteWindow(items, first, last);
 			}
 			const document = toEtvPlayout(items);
 			const filename = `${compactPlayoutTimestamp(zonedStart)}_${compactPlayoutTimestamp(zonedFinish)}.json`;

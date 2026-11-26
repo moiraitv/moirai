@@ -1,6 +1,6 @@
 import { ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS, ETV_PLAYOUT_VERSION, toEtvPlayout } from '@ersatztv-source/index.js';
 import { Temporal } from '@js-temporal/polyfill';
-import { LIVE_EVENT_PROTOCOL_VERSION, channelCreateSchema, graphicsDocumentSchema, playbackSettingsSchema, type ScheduleGuide, type LiveEventInput, type TimelineSegment } from '@moirai/shared';
+import { LIVE_EVENT_PROTOCOL_VERSION, channelCreateSchema, graphicsDocumentSchema, playbackSettingsSchema, type Channel, type ScheduleGuide, type LiveEventInput, type TimelineSegment } from '@moirai/shared';
 import * as graphicsPlayout from '@server/graphics/playout.js';
 import { openGraphicsWeather, type GraphicsWeather } from '@server/graphics/weather.js';
 import * as scheduleGuide from '@server/guide/schedule-guide.js';
@@ -13,8 +13,10 @@ import { describe, expect, it, vi } from 'vitest';
 import type { FastifyBaseLogger } from 'fastify';
 import type { FallbackFillerStore } from '@server/playback/fallback-filler-store.js';
 import { EMPTY_RTSP_GRAPHICS_REVISION, verifyExternalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
-import { playoutItems } from '@server/playback/playout-output.js';
+import { buildEtvPlayoutFiles, playoutItems } from '@server/playback/playout-output.js';
+import type { PlayoutReadRequest } from '@server/playback/playout-preparation.js';
 import { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
+import { PLAYOUT_READER_GRACE_MS, PLAYOUT_REFILL_MS } from '@server/playback/playout-window.js';
 import type { LiveEventPublisher } from '@server/operations/live-events.js';
 import type { Repository } from '@server/repository/index.js';
 import { SchedulingWorkerPool } from '@server/scheduling/worker-pool.js';
@@ -27,7 +29,7 @@ function loggerFixture(): FastifyBaseLogger {
 }
 
 function publicationFixture(files = new Map<string, string>(), usedGraphics = new Map<string, number>()) {
-	return { files, usedGraphics, rtspGraphics: new Map(), weatherDemands: [], customCanvases: new Map() };
+	return { files, usedGraphics, rtspGraphics: new Map(), weatherDemands: [], customCanvases: new Map(), retryGraphics: false, geometry: [] };
 }
 
 function documentsFixture(files = new Map<string, string>()) {
@@ -36,10 +38,212 @@ function documentsFixture(files = new Map<string, string>()) {
 
 type PublicationFixture = { channelFiles(): ReturnType<typeof publicationFixture> };
 
+it('reuses a healthy on-disk runway and refills on the deadline even with a longer timer interval', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-playout-runway-'));
+	const now = Date.parse('2026-11-25T12:00:00Z');
+	const channel = { ...channelCreateSchema.parse({ name: 'Rolling', number: '1' }),
+		id: randomUUID(), createdAt: '', updatedAt: '' };
+	const guide = { channels: [], timeZone: 'UTC', startDate: '2026-11-25', days: 3 } as unknown as ScheduleGuide;
+	const fallback = { path: '/fallback.mp4', durationMilliseconds: 60_000, hasAudio: false };
+	const read = vi.fn(async (request: { kind: string; window: { start: number; finish: number } }) => request.kind === 'playout-preparation'
+		? { channel, guide, programs: [] }
+		: documentsFixture(buildEtvPlayoutFiles([channel], guide, new Map([[channel.id, fallback]]), undefined, undefined, undefined, undefined, request.window)));
+	const events = { publish: vi.fn() };
+	const synchronizer = new PlayoutSynchronizer(
+		{ getChannel: async () => channel, listChannels: async () => [channel] } as unknown as Repository,
+		root,
+		'UTC',
+		86_400,
+		async () => {},
+		{ resolve: async () => fallback, reconcileChannels: async () => {} } as unknown as FallbackFillerStore,
+		events,
+		loggerFixture(),
+		{ databaseBacked: true, playoutRevision: () => 'current', playoutRead: read } as unknown as SchedulingWorkerPool,
+	);
+	const subtitles = vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
+	vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+	vi.setSystemTime(now);
+	try {
+		synchronizer.start();
+		await vi.waitFor(() => expect(events.publish).toHaveBeenCalledTimes(1));
+		await synchronizer.syncAll(true);
+		await synchronizer.syncAll(true);
+		expect(read).toHaveBeenCalledTimes(2);
+
+		const folder = synchronizer.playoutFolder(channel.id);
+		const file = path.join(folder, (await readdir(folder))[0]!);
+		const initial = JSON.parse(await readFile(file, 'utf8'));
+		const refillAt = Date.parse(initial.items.at(-1).finish) - PLAYOUT_REFILL_MS;
+		await vi.advanceTimersByTimeAsync(refillAt - Date.now() + 1);
+		await vi.waitFor(() => expect(events.publish).toHaveBeenCalledTimes(4));
+		expect(read).toHaveBeenCalledTimes(4);
+		const document = JSON.parse(await readFile(file, 'utf8'));
+		expect(Date.parse(document.items.at(-1).finish)).toBeGreaterThanOrEqual(now + 3 * PLAYOUT_REFILL_MS);
+
+		await rm(file);
+		await synchronizer.syncAll(true);
+		expect(read).toHaveBeenCalledTimes(6);
+		await expect(access(file)).resolves.toBeUndefined();
+
+		subtitles.mockResolvedValueOnce(Object.assign(new Map(), { retry: true }));
+		await synchronizer.syncChannel(channel.id);
+		await synchronizer.syncAll(true);
+		expect(read).toHaveBeenCalledTimes(8);
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(10));
+	}
+	finally {
+		await synchronizer.close();
+		vi.useRealTimers();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
 describe('playout synchronizer', () => {
-	it('publishes empty RTSP graphics at the same item ID and keeps snapshots for callbacks from the old version', async () => {
+	it.each(['reserved tune', 'launched reader'])('repairs a lost subtitle payload with a %s', async ownership => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-playout-lost-subtitle-'));
+		const now = Date.parse('2026-11-25T12:00:00Z');
+		const channel = { ...channelCreateSchema.parse({
+			name: 'Running Movie', number: '1', subtitleMode: 'burn', subtitlePreferences: { policy: 'any' },
+		}), id: randomUUID(), createdAt: '', updatedAt: '' };
+		const segment = {
+			id: randomUUID(), channelId: channel.id, mediaItemId: randomUUID(), role: 'primary', title: 'Movie',
+			playbackPath: '/movie.mkv', start: '2026-11-25T11:59:00Z', finish: '2026-11-25T12:29:00Z',
+			sourceStartSeconds: 0, sourceFinishSeconds: null,
+		} as TimelineSegment;
+		const guide = { timeZone: 'UTC', startDate: '2026-11-25', days: 3,
+			channels: [{ channelId: channel.id, preview: { segments: [segment] } }] } as ScheduleGuide;
+		const fallback = { path: '/fallback.mp4', durationMilliseconds: 60_000, hasAudio: false };
+		const repository = { getChannel: async () => channel, creditTemplates: {
+			media: async () => new Map([[segment.mediaItemId, {
+				id: segment.mediaItemId, kind: 'movie', title: segment.title, playbackPath: segment.playbackPath,
+				durationSeconds: 1800, parts: [], subtitleTracks: [],
+			}]]), list: async () => [],
+		} } as unknown as Repository;
+		let preparations = 0;
+		const read = async (request: PlayoutReadRequest) => {
+			if (request.kind === 'playout-preparation') {
+				if (++preparations > 2) {
+					throw new Error('Tune tried to prepare the missing subtitle a second time');
+				}
+				return { channel, guide, programs: [], subtitleMode: channel.subtitleMode };
+			}
+			return documentsFixture(buildEtvPlayoutFiles(
+				[channel],
+				guide,
+				new Map([[channel.id, fallback]]),
+				request.subtitles,
+				undefined,
+				undefined,
+				undefined,
+				request.window,
+			));
+		};
+		const synchronizer = new PlayoutSynchronizer(
+			repository,
+			root,
+			'UTC',
+			60,
+			async () => {},
+			{ resolve: async () => fallback } as unknown as FallbackFillerStore,
+			{ publish: vi.fn() },
+			loggerFixture(),
+			{ databaseBacked: true, playoutRevision: () => 'current', promotePlayout() {}, playoutRead: read } as unknown as SchedulingWorkerPool,
+		);
+		const subtitleDir = path.join(synchronizer.channelFolder(channel.id), 'subtitles');
+		const index = path.join(subtitleDir, 'airing.idx');
+		const payload = path.join(subtitleDir, 'airing.sub');
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+		try {
+			await mkdir(subtitleDir, { recursive: true });
+			await Promise.all([writeFile(index, 'index'), writeFile(payload, 'payload')]);
+			vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValueOnce(new Map([[segment.id, [{ path: index }]]]));
+			const folder = await synchronizer.syncChannel(channel.id);
+			const file = path.join(folder, (await readdir(folder))[0]!);
+			expect(await readFile(file, 'utf8')).toContain('airing.idx');
+			await rm(payload);
+
+			synchronizer.consumerActive = () => true;
+			if (ownership === 'launched reader') {
+				synchronizer.readerActive = () => true;
+				await synchronizer.syncChannel(channel.id);
+			}
+			else {
+				const launch = vi.fn(async () => readFile(file, 'utf8'));
+				await expect(synchronizer.withTuneConfiguration(channel, async () => undefined, launch)).resolves.not.toContain('airing.idx');
+				expect(launch).toHaveBeenCalledOnce();
+			}
+			const repaired = await readFile(file, 'utf8');
+			expect(repaired).toContain(segment.playbackPath);
+			expect(repaired).not.toContain('airing.idx');
+			expect(preparations).toBe(2);
+		}
+		finally {
+			clock.mockRestore();
+			await synchronizer.close();
+			await rm(root, { force: true, recursive: true });
+		}
+	});
+
+	it('resolves new launch options when a channel edit publishes during a tune', async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-tune-edit-'));
+		const original = { ...channelCreateSchema.parse({ name: 'Original', number: '1' }), id: randomUUID(),
+			createdAt: '2026-11-25T12:00:00Z', updatedAt: '2026-11-25T12:00:00Z' };
+		let channel = original;
+		const fallback = { path: '/fallback.mp4', durationMilliseconds: 60_000, hasAudio: false };
+		const guide = { channels: [], timeZone: 'UTC', startDate: '2026-11-25', days: 3 } as unknown as ScheduleGuide;
+		const synchronizer = new PlayoutSynchronizer(
+			{ getChannel: async () => channel } as unknown as Repository,
+			root,
+			'UTC',
+			60,
+			async () => {},
+			{ resolve: async () => fallback } as unknown as FallbackFillerStore,
+			{ publish: vi.fn() },
+			loggerFixture(),
+			{ databaseBacked: true, playoutRevision: () => channel.updatedAt, promotePlayout() {},
+				playoutRead: async (request: { kind: string; window: { start: number; finish: number } }) => request.kind === 'playout-preparation'
+					? { channel, guide, programs: [] }
+					: documentsFixture(buildEtvPlayoutFiles([channel], guide, new Map([[channel.id, fallback]]), undefined, undefined, undefined, undefined, request.window)),
+			} as unknown as SchedulingWorkerPool,
+		);
+		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(original.createdAt));
+		let release!: () => void;
+		const gate = new Promise<void>(resolve => {
+			release = resolve;
+		});
+		const configure = vi.fn(async (input: Channel) => {
+			if (input.updatedAt === original.updatedAt) {
+				await gate;
+			}
+			return input.video;
+		});
+		try {
+			await synchronizer.syncChannel(channel.id);
+			const launch = vi.fn(async (video, input) => ({ video, input }));
+			const tune = synchronizer.withTuneConfiguration(original, configure, launch);
+			void tune.catch(() => undefined);
+			await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
+			channel = { ...original, name: 'Edited', updatedAt: '2026-11-25T12:00:01Z', video: { ...original.video, bitrateKbps: 5000 } };
+			await synchronizer.syncChannel(channel.id);
+			release();
+			await expect(tune).resolves.toEqual({ video: channel.video, input: channel });
+			expect(configure.mock.calls.map(([input]) => input.updatedAt)).toEqual([original.updatedAt, channel.updatedAt]);
+			expect(launch).toHaveBeenCalledOnce();
+		}
+		finally {
+			release();
+			clock.mockRestore();
+			await synchronizer.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each(['replacement', 'rollover'] as const)('preserves usable RTSP graphics through %s', async scenario => {
 		const root = await mkdtemp(path.join(tmpdir(), 'moirai-rtsp-graphics-revision-'));
-		const now = Date.now();
+		const midnight = Date.parse('2026-11-26T00:00:00Z');
+		const now = midnight - 120_000;
 		const start = now + 60_000;
 		const finish = start + 60_000;
 		const preset = randomUUID();
@@ -49,7 +253,7 @@ describe('playout synchronizer', () => {
 		const segment = { id: randomUUID(), programId: randomUUID(), externalSourceType: 'rtsp-live', role: 'primary',
 			title: 'RTSP', mediaItemId: null, sourceStartSeconds: 0, start: new Date(start).toISOString(), finish: new Date(finish).toISOString() } as TimelineSegment;
 		const guide = { channels: [{ preview: { segments: [segment] } }] } as ScheduleGuide;
-		const filename = '20261122T000000.000000000+0000_20261123T000000.000000000+0000.json';
+		const filename = '20261125T000000.000000000+0000_20261126T000000.000000000+0000.json';
 		const base = playoutItems(
 			segment,
 			Temporal.Instant.fromEpochMilliseconds(start),
@@ -60,7 +264,7 @@ describe('playout synchronizer', () => {
 			undefined,
 			remote,
 		);
-		const documents = documentsFixture(new Map([[filename, JSON.stringify(toEtvPlayout(base))]]));
+		let documents = documentsFixture(new Map([[filename, JSON.stringify(toEtvPlayout(base))]]));
 		const document = graphicsDocumentSchema.parse({ version: 1, layers: [{
 			id: randomUUID(), kind: 'shape', anchor: 'top_left', horizontalMargin: 0, verticalMargin: 0,
 			opacity: 100, withinSource: false, timing: { mode: 'always' },
@@ -90,7 +294,7 @@ describe('playout synchronizer', () => {
 		);
 		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-		const file = path.join(synchronizer.channelFolder(channel.id), filename);
+		const file = path.join(synchronizer.playoutFolder(channel.id), filename);
 		try {
 			await synchronizer.syncChannel(channel.id);
 			const [old] = JSON.parse(await readFile(file, 'utf8')).items;
@@ -101,6 +305,27 @@ describe('playout synchronizer', () => {
 			expect(JSON.parse(await readFile(file, 'utf8')).items[0].source.uri).toBe(old.source.uri);
 
 			channel.graphicsPresetId = null;
+			if (scenario === 'rollover') {
+				const tomorrow = '20261126T000000.000000000+0000_20261127T000000.000000000+0000.json';
+				documents = documentsFixture(new Map([[tomorrow, JSON.stringify(toEtvPlayout([{
+					type: 'local', id: 'tomorrow', path: '/fixture.mp4', start: new Date(midnight).toISOString(),
+					finish: new Date(midnight + 2 * PLAYOUT_REFILL_MS).toISOString(), inPointMs: null, outPointMs: null, silentAudio: true,
+				}]))]]));
+				synchronizer.consumerProgress = () => start;
+				clock.mockReturnValue(midnight + 1_000);
+				await synchronizer.syncChannel(channel.id);
+				clock.mockReturnValue(midnight + PLAYOUT_READER_GRACE_MS + 2_000);
+				await synchronizer.syncChannel(channel.id);
+				expect(JSON.parse(await readFile(file, 'utf8')).items[0].source.uri).toBe(old.source.uri);
+				expect(synchronizer.externalRtspGraphics(old.id, start, oldRevision, finish)).toMatchObject([{ source: { path: snapshot } }]);
+				await expect(access(snapshot)).resolves.toBeUndefined();
+
+				synchronizer.consumerProgress = () => undefined;
+				await synchronizer.syncChannel(channel.id);
+				await expect(access(file)).rejects.toMatchObject({ code: 'ENOENT' });
+				expect(synchronizer.externalRtspGraphics(old.id, start, oldRevision, finish)).toBeDefined();
+				return;
+			}
 			await synchronizer.syncChannel(channel.id);
 			const [replacement] = JSON.parse(await readFile(file, 'utf8')).items;
 			const params = new URL(replacement.source.uri).searchParams;
@@ -119,12 +344,15 @@ describe('playout synchronizer', () => {
 			await expect(access(snapshot)).resolves.toBeUndefined();
 			expect(synchronizer.externalRtspGraphics(old.id, start, oldRevision, finish)).toMatchObject([{ source: { path: snapshot } }]);
 
-			clock.mockReturnValue(now + ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS);
+			clock.mockReturnValue(now + PLAYOUT_READER_GRACE_MS - 1);
+			await synchronizer.syncChannel(channel.id);
+			expect(synchronizer.externalRtspGraphics(old.id, start, oldRevision, finish)).toMatchObject([{ source: { path: snapshot } }]);
+			clock.mockReturnValue(now + PLAYOUT_READER_GRACE_MS);
 			await synchronizer.syncChannel(channel.id);
 			expect(synchronizer.externalRtspGraphics(old.id, start, oldRevision, finish)).toBeUndefined();
 			await expect(access(snapshot)).resolves.toBeUndefined();
 
-			clock.mockReturnValue(finish + ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS);
+			clock.mockReturnValue(now + PLAYOUT_READER_GRACE_MS + 2 * ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS);
 			await synchronizer.syncChannel(channel.id);
 			await expect(access(snapshot)).rejects.toMatchObject({ code: 'ENOENT' });
 		}
@@ -189,7 +417,7 @@ describe('playout synchronizer', () => {
 			synchronizer.graphicsWeather = canvas;
 			synchronizer.weatherDemand = coordinator;
 			synchronizer.start();
-			const output = path.join(synchronizer.channelFolder(channel.id), filename);
+			const output = path.join(synchronizer.playoutFolder(channel.id), filename);
 			const published = async () => JSON.parse(await readFile(output, 'utf8')).items[0].graphics;
 			await vi.waitFor(() => expect(events.publish).toHaveBeenCalledWith({ type: 'playback.changed',
 				data: { channelId: channel.id, reason: 'playout-synced' } }));
@@ -249,7 +477,7 @@ describe('playout synchronizer', () => {
 		const workers = new SchedulingWorkerPool(0, 32, { repository } as ConstructorParameters<typeof SchedulingWorkerPool>[2]);
 		vi.spyOn(workers, 'databaseBacked', 'get').mockReturnValue(true);
 		const filename = '20261002T000000.000000000+0000_20261003T000000.000000000+0000.json';
-		const output = path.join(root, channel.id, filename);
+		const output = path.join(root, channel.id, 'current', filename);
 		let replacement = false;
 		vi.spyOn(workers, 'playoutRead').mockImplementation(async request => {
 			if (request.kind === 'playout-preparation') {
@@ -355,12 +583,12 @@ describe('playout synchronizer', () => {
 		const filename = '20261002T000000.000000000+0000_20261003T000000.000000000+0000.json';
 		let documentReads = 0;
 		const duringDecoration = change === 'this channel edit during decoration';
-		const destination = path.join(root, channel.id, filename);
+		const destination = path.join(root, channel.id, 'current', filename);
 		const decorate = duringDecoration ? vi.spyOn(graphicsPlayout, 'decorateGraphics').mockImplementation(async (...args) => {
 			if (documentReads <= 3) {
 				workers.invalidateReads(event);
 			}
-			return { files: args[4], used: new Map(), rtspSizes: new Map(), rtspGraphics: new Map(), weatherDemands: [], customCanvases: new Map() };
+			return { files: args[4], used: new Map(), rtspSizes: new Map(), rtspGraphics: new Map(), weatherDemands: [], customCanvases: new Map(), retry: false };
 		}) : undefined;
 		const read = vi.spyOn(workers, 'playoutRead').mockImplementation(async request => {
 			if (request.kind === 'playout-preparation') {
@@ -666,7 +894,7 @@ describe('playout synchronizer', () => {
 			loggerFixture(),
 		);
 		const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide')
-			.mockRejectedValueOnce(new scheduleGuide.CommittedGuideUnavailableError(1))
+			.mockRejectedValueOnce(new scheduleGuide.CommittedGuideUnavailableError([channel.id]))
 			.mockResolvedValueOnce({
 				timeZone: 'UTC',
 				startDate: '2026-08-23',
@@ -719,13 +947,13 @@ it.each(['ass', 'idx'])('retains referenced %s assets through a symlinked playba
 		{ publish: vi.fn() } as LiveEventPublisher,
 		logger,
 	);
-	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({} as ScheduleGuide);
+	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({ channels: [] } as unknown as ScheduleGuide);
 	const selections = new Map([['segment', [{ path: retained }]]]);
 	vi.spyOn(synchronizer.subtitles, 'prepare')
 		.mockResolvedValue(selections)
 		.mockResolvedValueOnce(Object.assign(new Map(selections), { subtitleMode: 'burn' as const }));
 	vi.spyOn(synchronizer as unknown as PublicationFixture, 'channelFiles')
-		.mockReturnValue(publicationFixture(new Map([['2026-09-09.json', JSON.stringify({ path: retained })]])));
+		.mockReturnValue(publicationFixture(new Map([['20260909T000000.000000000+0000_20260910T000000.000000000+0000.json', JSON.stringify({ path: retained })]])));
 	try {
 		await synchronizer.syncChannel(channelId);
 		await expect(readFile(retained, 'utf8')).resolves.toBe('retained');
@@ -740,7 +968,7 @@ it.each(['ass', 'idx'])('retains referenced %s assets through a symlinked playba
 		await expect(synchronizer.syncChannel(channelId)).resolves.toBeTruthy();
 		expect(synchronizer.channelFailure(channelId)).toBeNull();
 		expect(logger.warn).toHaveBeenCalled();
-		expect(synchronizer.subtitleMode(configured)).toBe('burn');
+		expect(synchronizer.subtitleMode(configured)).toBe('convert');
 	}
 	finally {
 		guide.mockRestore();
@@ -782,6 +1010,7 @@ it.each(['0.0.3', '0.0.4', '0.0.5'])('replaces %s playout while preserving media
 	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue(guideValue);
 	vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map([[segment.id, [{ streamIndex: 4 }]]]));
 	const streams = vi.spyOn(mediaStreams, 'prepareMediaStreams');
+	const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-13T11:59:30Z'));
 	try {
 		const folder = await synchronizer.syncChannel(channel.id);
 		const file = path.join(folder, (await readdir(folder)).find((name) => name.endsWith('.json'))!);
@@ -790,7 +1019,7 @@ it.each(['0.0.3', '0.0.4', '0.0.5'])('replaces %s playout while preserving media
 
 		await synchronizer.syncChannel(channel.id);
 		const updated = JSON.parse(await readFile(file, 'utf8'));
-		expect(streams).toHaveBeenCalledWith(expect.anything(), channel, guideValue, [], { language: 'fr' });
+		expect(streams).toHaveBeenCalledWith(expect.anything(), channel, guideValue, [], { language: 'fr' }, expect.anything());
 		expect(updated.version).toBe(ETV_PLAYOUT_VERSION);
 		expect(updated.items.length).toBeGreaterThan(0);
 		expect(updated.items).toEqual(current.items);
@@ -802,6 +1031,7 @@ it.each(['0.0.3', '0.0.4', '0.0.5'])('replaces %s playout while preserving media
 			});
 	}
 	finally {
+		clock.mockRestore();
 		guide.mockRestore();
 		streams.mockRestore();
 		await rm(root, { recursive: true, force: true });
@@ -822,7 +1052,7 @@ it('reclaims completed graphics during playback while retaining a replaced item 
 		{ publish: vi.fn() } as LiveEventPublisher,
 		loggerFixture(),
 	);
-	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({ channels: [{ preview: { segments: [{ id: randomUUID(), role: 'primary' }] } }] } as ScheduleGuide);
+	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({ channels: [{ preview: { segments: [{ id: randomUUID(), role: 'primary', start: new Date().toISOString(), finish: new Date(Date.now() + 60_000).toISOString() }] } }] } as ScheduleGuide);
 	const streams = vi.spyOn(mediaStreams, 'prepareMediaStreams').mockResolvedValue({ audio: new Map(), video: new Map(), remoteVideoGeometry: new Map() });
 	vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 	const graphics = path.join(synchronizer.channelFolder(channel.id), 'graphics');
@@ -905,7 +1135,7 @@ it('republishes playout for a changed private origin and protects unchanged exis
 				{ origin, secret: 'synthetic-private-secret' },
 			);
 			await synchronizer.syncChannel(channel.id);
-			const document = path.join(root, channel.id, filename);
+			const document = path.join(root, channel.id, 'current', filename);
 			expect(JSON.parse(await readFile(document, 'utf8'))).toEqual({ origin });
 			expect((await stat(root)).mode & 0o777).toBe(0o700);
 			expect((await stat(path.dirname(document))).mode & 0o777).toBe(0o700);

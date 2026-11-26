@@ -1,5 +1,6 @@
 import { referencedMidRollPresetIds } from './mid-roll-presets.js';
-import { applyMaterializationWrite, type MaterializationWriter } from './materialization-writes.js';
+import { applyMaterializationWrite, type MaterializationWrite, type MaterializationWriter } from './materialization-writes.js';
+import { MATERIALIZATION_RECOVERY_MS, MATERIALIZATION_RETRY_MS, MaterializationDeadlines } from './materialization-deadlines.js';
 import { InputFingerprintContext, inputFingerprint, referencedPrograms } from './input-fingerprint.js';
 import { StaleSemanticDecisionError } from '../repository/semantic.js';
 import { Temporal } from '@js-temporal/polyfill';
@@ -8,6 +9,7 @@ import {
 	compareInstants,
 	type ChannelSchedule,
 	type LiveEvent,
+	type LiveEventInput,
 	type ScheduleTemplate,
 	type SchedulingCatalog,
 	type SchedulingProgram,
@@ -46,8 +48,8 @@ function timelineDeferred(record: TimelineMaterializationRecord, now: string | T
 		&& !record.issues.some(issue => issue.code === 'source-unavailable' || issue.code === 'media-duration-missing');
 }
 
-/** Delay between background checks of the durable rolling schedule window. */
-const MATERIALIZATION_INTERVAL_MS = 60_000;
+/** Reuse a recent successful pass for repeated ordinary callers on the same local day. */
+const RECENT_MATERIALIZATION_MS = 60_000;
 /**
  * Extra local day kept beyond the advertised XMLTV window. Yesterday's lookahead day becomes
  * today's final advertised day, so midnight does not uncover the far edge before the next pass.
@@ -234,12 +236,23 @@ export { mergeTimelineIssues } from './timeline-issues.js';
 export class TimelineMaterializer {
 	private timer: NodeJS.Timeout | null = null;
 	private active: Promise<void> | null = null;
+	private activeExclusions: ReadonlySet<string> = new Set();
 	private running = false;
 	private dirty = true;
 	private lastCheckedAt = 0;
 	private lastCheckedLocalDate: string | null = null;
 	private revision = 0;
 	private closed = false;
+	private readonly channelWaiters = new Map<string, Set<() => void>>();
+	private readonly tailAppends = new Map<string, number>();
+	private readonly deadlines = new MaterializationDeadlines();
+	private checkpointDeadline = Infinity;
+	private recoveryAt = Infinity;
+	private retryPassAt = Infinity;
+	private passFailed = false;
+	private checkedInputRevision: string | undefined;
+	private checkedCatalogRevision: number | undefined;
+	private hasSchedules = false;
 
 	constructor(
 		private readonly repository: Repository,
@@ -255,6 +268,80 @@ export class TimelineMaterializer {
 		return this.dirty;
 	}
 
+	/** Take the first changed instant of a proven append when distributing its ready event. */
+	takeTailAppend(channelId: string): number | undefined {
+		const from = this.tailAppends.get(channelId);
+		this.tailAppends.delete(channelId);
+		return from;
+	}
+
+	/** Allow one channel to re-read as soon as its own materialization is acknowledged. */
+	async waitForChannel(channelId: string): Promise<boolean> {
+		const waiters = this.channelWaiters.get(channelId) ?? new Set();
+		this.channelWaiters.set(channelId, waiters);
+		let wake!: () => void;
+		const committed = new Promise<true>(resolve => {
+			wake = () => resolve(true);
+			waiters.add(wake);
+		});
+		try {
+			return await Promise.race([committed, this.repairCoverage([channelId])]);
+		}
+		finally {
+			waiters.delete(wake);
+			if (!waiters.size) {
+				this.channelWaiters.delete(channelId);
+			}
+		}
+	}
+
+	/** Repair newly missing coverage while honoring retry deadlines for unsuccessful passes. */
+	async repairCoverage(channelIds: readonly string[]): Promise<boolean> {
+		if (this.closed) {
+			return false;
+		}
+
+		const now = Date.now();
+		const excluded = this.deadlines.excluded(now);
+		if (this.active) {
+			const included = channelIds.some(id => !this.activeExclusions.has(id));
+			const followup = channelIds.some(id => this.activeExclusions.has(id) && !excluded.has(id));
+			if (!included && !followup) {
+				return false;
+			}
+			await this.active;
+			if (followup || this.dirty) {
+				return await this.repairCoverage(channelIds) || included;
+			}
+			return included;
+		}
+
+		if ((this.passFailed && this.retryPassAt > now) || channelIds.every(id => excluded.has(id))) {
+			return false;
+		}
+		await this.runNow(true, excluded);
+		return true;
+	}
+
+	/** Publish status after the write acknowledgement and then release that channel's readers. */
+	private publishMaterialization(event: LiveEventInput): void {
+		this.events.publish(event);
+		if (event.type === 'timeline.changed' && (event.data.status === 'ready' || event.data.status === 'failed')) {
+			for (const wake of this.channelWaiters.get(event.data.channelId) ?? []) {
+				wake();
+			}
+			this.tailAppends.delete(event.data.channelId);
+		}
+	}
+
+	/** Record only acknowledged appends for the upcoming ready notification. */
+	private async writeMaterialization(command: MaterializationWrite): Promise<void> {
+		await this.write(command);
+		if (command.kind === 'commit' && command.appendOnly) {
+			this.tailAppends.set(command.input.channelId, Date.parse(command.input.replaceFrom));
+		}
+	}
+
 	/** Return whether the rolling materializer is accepting background work. */
 	health(): { status: 'ready' | 'degraded'; detail?: string } {
 		return this.running
@@ -262,7 +349,7 @@ export class TimelineMaterializer {
 			: { status: 'degraded', detail: 'Timeline materializer is not running' };
 	}
 
-	/** Start periodic rolling timeline materialization. */
+	/** Check persisted coverage at startup before arming deadline and recovery wakeups. */
 	start(): void {
 		if (this.running) {
 			return;
@@ -270,9 +357,8 @@ export class TimelineMaterializer {
 
 		this.closed = false;
 		this.running = true;
-		void this.runNow()
-			.catch(() => undefined)
-			.finally(() => this.schedule());
+		this.recoveryAt = Date.now() + MATERIALIZATION_RECOVERY_MS;
+		void this.runNow(true).catch(() => undefined);
 	}
 
 	/** Stop scheduled work and wait for the active materialization to settle. */
@@ -291,12 +377,14 @@ export class TimelineMaterializer {
 		const relevantScan = event.type === 'scan.changed' && event.data.affectsProgramming;
 		const relevantReconciliation
 			= event.type === 'library.changed' && event.data.affectsProgramming;
+		const relevantEmbeddings = event.type === 'embeddings.changed' && event.data.status !== 'model-missing';
 		if (event.type === 'scheduling.changed'
 			&& (event.data.entity === 'guide-template' || (event.data.entity === 'program' && event.data.affectsProgramming === false))) {
 			return;
 		}
 
-		if (event.type === 'scheduling.changed' || event.type === 'embeddings.changed' || relevantScan || relevantReconciliation) {
+		const relevantSettings = event.type === 'playback.changed' && event.data.reason === 'settings-changed';
+		if (event.type === 'scheduling.changed' || relevantEmbeddings || relevantScan || relevantReconciliation || relevantSettings) {
 			this.dirty = true;
 			this.revision += 1;
 			void this.runNow().catch(() => undefined);
@@ -304,15 +392,19 @@ export class TimelineMaterializer {
 	}
 
 	/** Materialize rolling timelines now, sharing one active pass across callers. */
-	async runNow(force = false): Promise<void> {
+	async runNow(force = false, excluded: ReadonlySet<string> = new Set()): Promise<void> {
+		if (this.closed) {
+			return;
+		}
 		if (this.active) {
+			const needsUnrestrictedPass = force && this.activeExclusions.size > 0;
 			if (force) {
 				this.dirty = true;
 				this.revision += 1;
 			}
 			await this.active;
-			if (!this.closed && this.dirty) {
-				return this.runNow();
+			if (!this.closed && (this.dirty || needsUnrestrictedPass)) {
+				return this.runNow(needsUnrestrictedPass && !this.active);
 			}
 
 			return;
@@ -322,23 +414,13 @@ export class TimelineMaterializer {
 		if (
 			!force
 			&& !this.dirty
-			&& Date.now() - this.lastCheckedAt < MATERIALIZATION_INTERVAL_MS
+			&& Date.now() - this.lastCheckedAt < RECENT_MATERIALIZATION_MS
 			&& this.lastCheckedLocalDate === today
 		) {
 			return;
 		}
 
-		const revision = this.revision;
-		this.active = this.materializeAll();
-		try {
-			await this.active;
-			this.dirty = revision !== this.revision;
-			this.lastCheckedAt = Date.now();
-			this.lastCheckedLocalDate = today;
-		}
-		finally {
-			this.active = null;
-		}
+		await this.runPass(today, excluded);
 	}
 
 	/** Serialize a full state reset with active generation, then rebuild from the saved templates. */
@@ -349,18 +431,10 @@ export class TimelineMaterializer {
 
 		this.dirty = true;
 		this.revision += 1;
-		const operation = Promise.resolve().then(async () => {
+		await this.runPass(Temporal.Now.plainDateISO(this.timeZone).toString(), new Set(), async () => {
 			await this.repository.resetChannelScheduleState(channelId);
 			this.events.publish({ type: 'timeline.changed', data: { channelId, status: 'pending' } });
-			await this.materializeAll();
 		});
-		this.active = operation;
-		try {
-			await operation;
-		}
-		finally {
-			this.active = null;
-		}
 	}
 
 	/** Apply pending schedule configuration after the current committed item. */
@@ -378,25 +452,120 @@ export class TimelineMaterializer {
 		await this.runNow(true);
 	}
 
-	/** Schedule the next rolling materialization if one is not already queued. */
+	/** Run one ordered pass and record its durable deadline inventory before releasing it. */
+	private async runPass(today: string, excluded: ReadonlySet<string>, before?: () => Promise<void>): Promise<void> {
+		this.activeExclusions = excluded;
+		this.active = Promise.resolve().then(async () => {
+			await before?.();
+			const revision = this.revision;
+			const attemptedAt = Date.now();
+			const inputRevision = this.running ? this.repository.materializationInputRevision() : undefined;
+			await this.materializeAll(excluded);
+			this.dirty = revision !== this.revision;
+			this.lastCheckedAt = Date.now();
+			this.lastCheckedLocalDate = today;
+			if (this.running) {
+				this.updateDeadlines(attemptedAt, excluded);
+				this.checkedInputRevision = inputRevision;
+				this.checkedCatalogRevision = this.repository.schedulingCatalogRevision;
+			}
+			this.retryPassAt = this.dirty ? this.lastCheckedAt + MATERIALIZATION_RETRY_MS : Infinity;
+			this.passFailed = false;
+		});
+		try {
+			await this.active;
+		}
+		catch (error) {
+			this.retryPassAt = Date.now() + MATERIALIZATION_RETRY_MS;
+			this.passFailed = true;
+			throw error;
+		}
+		finally {
+			this.active = null;
+			this.activeExclusions = new Set();
+			this.schedule();
+		}
+	}
+
+	/** Read only the lightweight checkpoint fields needed to maintain the next wakeup. */
+	private updateDeadlines(attemptedAt?: number, excluded?: ReadonlySet<string>): void {
+		const checkpoints = this.repository.materializationDeadlines();
+		this.hasSchedules = checkpoints.length > 0;
+		const advertisedEnd = Date.parse(startOfDate(Temporal.Now.plainDateISO(this.timeZone).add({ days: this.guideDays }), this.timeZone));
+		this.checkpointDeadline = this.deadlines.update(checkpoints, advertisedEnd, Date.now(), attemptedAt, excluded);
+	}
+
+	/** Wake at the first calendar, checkpoint, retry, or recovery deadline. */
 	private schedule(): void {
 		if (!this.running) {
 			return;
 		}
-
+		clearTimeout(this.timer ?? undefined);
+		const due = Math.min(this.recoveryAt, this.workDeadline());
 		this.timer = setTimeout(() => {
 			this.timer = null;
-			void this.runNow()
+			void this.wake()
 				.catch(() => undefined)
 				.finally(() => this.schedule());
-		}, MATERIALIZATION_INTERVAL_MS);
+		}, Math.max(1, due - Date.now()));
 		this.timer.unref();
 	}
 
+	/** Back off a failed pass while retaining earlier checkpoints after a successful pass. */
+	private workDeadline(): number {
+		return this.passFailed ? this.retryPassAt : Math.min(this.midnightDeadline(), this.checkpointDeadline, this.retryPassAt);
+	}
+
+	/** Calculate midnight from the last checked local date, including DST-length days. */
+	private midnightDeadline(): number {
+		if (!this.hasSchedules || !this.lastCheckedLocalDate) {
+			return Infinity;
+		}
+		return Date.parse(startOfDate(Temporal.PlainDate.from(this.lastCheckedLocalDate).add({ days: 1 }), this.timeZone));
+	}
+
+	/** Compare persisted inputs on recovery and dispatch materialization only when work is due. */
+	private async wake(): Promise<void> {
+		if (!this.running) {
+			return;
+		}
+		if (this.active) {
+			await this.active.catch(() => undefined);
+			return;
+		}
+		const now = Date.now();
+		let changedInputs = false;
+		if (this.recoveryAt <= now) {
+			this.recoveryAt = now + MATERIALIZATION_RECOVERY_MS;
+			try {
+				this.updateDeadlines();
+				changedInputs = this.checkedInputRevision !== this.repository.materializationInputRevision()
+					|| this.checkedCatalogRevision !== this.repository.schedulingCatalogRevision;
+				if (changedInputs) {
+					this.repository.invalidateSchedulingCatalog();
+				}
+			}
+			catch (error) {
+				this.retryPassAt = now + MATERIALIZATION_RETRY_MS;
+				this.passFailed = true;
+				throw error;
+			}
+		}
+		if (changedInputs || this.workDeadline() <= now) {
+			await this.runNow(true, changedInputs ? undefined : this.deadlines.excluded(now));
+		}
+	}
+
 	/** Refresh each configured channel using one shared catalog snapshot. */
-	private async materializeAll(): Promise<void> {
+	private async materializeAll(excluded: ReadonlySet<string>): Promise<void> {
 		if (this.workers?.databaseBacked) {
-			const retry = await this.workers.materialize(this.timeZone, this.write, event => this.events.publish(event), this.guideDays);
+			const retry = await this.workers.materialize(
+				this.timeZone,
+				command => this.writeMaterialization(command),
+				event => this.publishMaterialization(event),
+				this.guideDays,
+				[...excluded],
+			);
 			if (retry) {
 				this.revision += 1;
 				this.dirty = true;
@@ -421,10 +590,10 @@ export class TimelineMaterializer {
 			return;
 		}
 		const now = Temporal.Now.instant().round({ smallestUnit: 'second', roundingMode: 'ceil' }).toString();
-		const eligibleSchedules = records ? schedules.filter(schedule => {
-			const record = records.get(schedule.channelId);
-			return cutovers.has(schedule.channelId) || !record || !timelineDeferred(record, now);
-		}) : schedules;
+		const eligibleSchedules = schedules.filter(schedule => {
+			const record = records?.get(schedule.channelId);
+			return !excluded.has(schedule.channelId) && (cutovers.has(schedule.channelId) || !record || !timelineDeferred(record, now));
+		});
 		if (eligibleSchedules.length === 0) {
 			return;
 		}
@@ -495,7 +664,7 @@ export class TimelineMaterializer {
 				ready = null;
 				const message = internalErrorMessage(error);
 				await this.write({ kind: 'failed', channelId: schedule!.channelId, message, failedAt: currentTimestamp() });
-				this.events.publish({
+				this.publishMaterialization({
 					type: 'timeline.changed',
 					data: { channelId: schedule!.channelId, status: 'failed' },
 				});
@@ -782,7 +951,10 @@ export class TimelineMaterializer {
 		);
 		return async () => {
 			try {
-				await this.write({ kind: 'commit', input: {
+				const appendOnly = current && !cutover && !interruptedGap && !interruptedExternal
+					&& !current.pendingSince && current.health === 'ready' && current.inputFingerprint === currentFingerprint
+					&& compareInstants(replaceFrom, current.continuationAt) >= 0;
+				await this.writeMaterialization({ kind: 'commit', ...(appendOnly && { appendOnly: true }), input: {
 					expectedCommittedAt: current?.committedAt ?? null,
 					expectedRevision: current?.revision ?? 0,
 					expectedExternalSourceCutover: cutover?.revision ?? null,
@@ -799,7 +971,7 @@ export class TimelineMaterializer {
 					issues,
 					committedAt,
 				} });
-				this.events.publish({
+				this.publishMaterialization({
 					type: 'timeline.changed',
 					data: { channelId: schedule.channelId, status: 'ready',
 						...(current && cutover ? { sourceTypeCutover: true as const } : {}) },
@@ -813,7 +985,7 @@ export class TimelineMaterializer {
 				}
 				const message = internalErrorMessage(error);
 				await this.write({ kind: 'failed', channelId: schedule.channelId, message, failedAt: currentTimestamp() });
-				this.events.publish({
+				this.publishMaterialization({
 					type: 'timeline.changed',
 					data: { channelId: schedule.channelId, status: 'failed' },
 				});

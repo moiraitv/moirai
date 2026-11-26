@@ -1,8 +1,12 @@
 import type { FastifyBaseLogger } from 'fastify';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { HardwareAccelerationPredictionRequest } from '@moirai/shared/api-contracts';
 import {
 	buildHardwareCandidates,
+	HARDWARE_PROBE_CACHE_TTL_MS,
 	HardwareAccelerationResolver,
 	type HardwareAccelerationEnvironment,
 	type HardwareProbeCommand,
@@ -27,6 +31,180 @@ const logger = {
 	warn: vi.fn(),
 	error: vi.fn(),
 } as unknown as FastifyBaseLogger;
+
+it('shares a fresh successful target across concurrent callers and matching resolver restarts', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-hardware-cache-'));
+	const cache = path.join(root, 'acceleration.json');
+	const run = vi.fn<HardwareAccelerationEnvironment['runCommand']>().mockResolvedValue('supported');
+	const environment: HardwareAccelerationEnvironment = {
+		platform: 'darwin', arch: 'arm64', listVaapiDevices: async () => [], runCommand: run,
+	};
+	let runtime = 'first-runtime';
+	const identify = async () => runtime;
+	try {
+		const first = new HardwareAccelerationResolver(logger, environment, cache, identify);
+		const [left, right] = await Promise.all([first.resolve(request()), first.resolve(request())]);
+		expect(left).toEqual(right);
+		expect(left.accel).toBe('videotoolbox');
+		expect(run).toHaveBeenCalledOnce();
+		await first.close();
+
+		const second = new HardwareAccelerationResolver(logger, environment, cache, identify);
+		expect(await second.resolve(request())).toEqual(left);
+		expect(run).toHaveBeenCalledOnce();
+		await second.resolve(request({ width: 1280 }));
+		expect(run).toHaveBeenCalledTimes(2);
+		runtime = 'second-runtime';
+		expect(await second.resolve(request())).toEqual(left);
+		expect(run).toHaveBeenCalledTimes(3);
+		await second.close();
+	}
+	finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('rechecks detected hardware at the original expiry in memory and across restarts', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-hardware-expiry-'));
+	const cache = path.join(root, 'acceleration.json');
+	const runCommand = vi.fn<HardwareAccelerationEnvironment['runCommand']>()
+		.mockResolvedValue('unsupported').mockResolvedValueOnce('supported');
+	const environment: HardwareAccelerationEnvironment = {
+		platform: 'darwin', arch: 'arm64', listVaapiDevices: async () => [], runCommand,
+	};
+	const identify = async () => 'unchanged-runtime';
+	const first = new HardwareAccelerationResolver(logger, environment, cache, identify);
+	const restarted = new HardwareAccelerationResolver(logger, environment, cache, identify);
+	const expiredOnLoad = new HardwareAccelerationResolver(logger, environment, cache, identify);
+	vi.useFakeTimers({ toFake: ['Date'] });
+	const expiresAt = Date.now() + HARDWARE_PROBE_CACHE_TTL_MS;
+	try {
+		await expect(first.resolve(request())).resolves.toMatchObject({ outcome: 'hardware' });
+		await first.close();
+
+		vi.setSystemTime(expiresAt - 1);
+		await expect(first.resolve(request())).resolves.toMatchObject({ outcome: 'hardware' });
+		await expect(restarted.resolve(request())).resolves.toMatchObject({ outcome: 'hardware' });
+		expect(runCommand).toHaveBeenCalledOnce();
+
+		vi.setSystemTime(expiresAt);
+		await expect(first.resolve(request())).resolves.toMatchObject({ outcome: 'none' });
+		await expect(restarted.resolve(request())).resolves.toMatchObject({ outcome: 'none' });
+		await expect(expiredOnLoad.resolve(request())).resolves.toMatchObject({ outcome: 'none' });
+		expect(runCommand).toHaveBeenCalledTimes(4);
+	}
+	finally {
+		await Promise.all([first.close(), restarted.close(), expiredOnLoad.close()]);
+		vi.useRealTimers();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('rechecks a legacy persisted success without a probe time', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-hardware-legacy-cache-'));
+	const cache = path.join(root, 'acceleration.json');
+	const runCommand = vi.fn<HardwareAccelerationEnvironment['runCommand']>()
+		.mockResolvedValue('unsupported').mockResolvedValueOnce('supported');
+	const environment: HardwareAccelerationEnvironment = {
+		platform: 'darwin', arch: 'arm64', listVaapiDevices: async () => [], runCommand,
+	};
+	const identify = async () => 'unchanged-runtime';
+	const first = new HardwareAccelerationResolver(logger, environment, cache, identify);
+	const restarted = new HardwareAccelerationResolver(logger, environment, cache, identify);
+	try {
+		const resolution = await first.resolve(request());
+		expect(resolution.outcome).toBe('hardware');
+		await first.close();
+
+		const { entries } = JSON.parse(await readFile(cache, 'utf8')) as { entries: Array<[string, unknown]> };
+		const [key] = entries[0]!;
+		await writeFile(cache, JSON.stringify({ version: 1, entries: [[key, resolution]] }));
+		await expect(restarted.resolve(request())).resolves.toMatchObject({ outcome: 'none' });
+		expect(runCommand).toHaveBeenCalledTimes(2);
+	}
+	finally {
+		await Promise.all([first.close(), restarted.close()]);
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('recovers from a corrupt cache and retries an inconclusive probe', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-hardware-corrupt-'));
+	const cache = path.join(root, 'acceleration.json');
+	const run = vi.fn<HardwareAccelerationEnvironment['runCommand']>()
+		.mockResolvedValueOnce('unavailable').mockResolvedValue('supported');
+	const resolver = new HardwareAccelerationResolver(logger, {
+		platform: 'darwin', arch: 'arm64', listVaapiDevices: async () => [], runCommand: run,
+	}, cache, async () => 'runtime');
+	try {
+		await writeFile(cache, '{partial', { mode: 0o600 });
+		expect((await resolver.resolve(request())).outcome).toBe('indeterminate');
+		expect((await resolver.resolve(request())).outcome).toBe('hardware');
+		expect(run).toHaveBeenCalledTimes(2);
+	}
+	finally {
+		await resolver.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('rechecks a successful probe when it cannot identify the hardware runtime', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-hardware-unidentified-'));
+	vi.useFakeTimers({ toFake: ['Date'] });
+	const runCommand = vi.fn<HardwareAccelerationEnvironment['runCommand']>().mockResolvedValue('unsupported').mockResolvedValueOnce('supported');
+	const resolver = new HardwareAccelerationResolver(logger, {
+		platform: 'win32', arch: 'x64', listVaapiDevices: async () => [], runCommand,
+	}, path.join(root, 'acceleration.json'), async () => undefined);
+	try {
+		await expect(resolver.resolve(request())).resolves.toMatchObject({ outcome: 'hardware' });
+		await expect(resolver.resolve(request())).resolves.toMatchObject({ outcome: 'hardware' });
+		expect(runCommand).toHaveBeenCalledOnce();
+		vi.setSystemTime(Date.now() + HARDWARE_PROBE_CACHE_TTL_MS);
+		await expect(resolver.resolve(request())).resolves.toMatchObject({ outcome: 'none' });
+	}
+	finally {
+		await resolver.close();
+		vi.useRealTimers();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('returns a cached target while the queue is full of other targets', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-hardware-queue-'));
+	const cache = path.join(root, 'acceleration.json');
+	let release!: (result: 'supported') => void;
+	const gated = new Promise<'supported'>(resolve => {
+		release = resolve;
+	});
+	const runCommand = vi.fn<HardwareAccelerationEnvironment['runCommand']>().mockResolvedValueOnce('supported')
+		.mockImplementation(() => gated);
+	const environment: HardwareAccelerationEnvironment = {
+		platform: 'darwin', arch: 'arm64', listVaapiDevices: async () => [], runCommand,
+	};
+	const identify = async () => 'runtime';
+	const first = new HardwareAccelerationResolver(logger, environment, cache, identify);
+	const second = new HardwareAccelerationResolver(logger, environment, cache, identify);
+	try {
+		const warm = await first.resolve(request());
+		expect(warm.outcome).toBe('hardware');
+		await first.close();
+
+		const pending = Array.from({ length: 8 }, (_, index) => second.resolve(request({ width: 640 + index * 2 })));
+		await vi.waitFor(() => expect(runCommand).toHaveBeenCalledTimes(2));
+		await expect(second.resolve(request({ width: 1500 }))).resolves.toMatchObject({ outcome: 'indeterminate', detail: expect.stringContaining('queue') });
+		await expect(second.resolve(request())).resolves.toEqual(warm);
+		await expect(second.resolve(request())).resolves.toEqual(warm);
+		expect(runCommand).toHaveBeenCalledTimes(2);
+		release('supported');
+		await Promise.all(pending);
+	}
+	finally {
+		release('supported');
+		await first.close();
+		await second.close();
+		await rm(root, { recursive: true, force: true });
+	}
+});
 
 describe('HardwareAccelerationResolver', () => {
 	it('prefers discrete Linux devices before integrated backends', () => {

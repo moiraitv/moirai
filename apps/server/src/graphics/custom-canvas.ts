@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
 import { BUILTIN_ENCODING_PROFILES, CHANNEL_STARTUP_SEGMENTS, resolveGraphicsGeometry, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
 import { ETV_HLS_SEGMENT_MS, type EtvCanvasGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
+import { DeadlineWakeup } from '../deadline-wakeup.js';
 import { CustomGraphicsError } from '../repository/custom-graphics.js';
 import { weatherAppearance, weatherOpacity, type WeatherAppearance } from '../weather/demand.js';
 import { apngFrameChunks, pngChunk } from './apng.js';
@@ -55,6 +56,10 @@ const canvasRasterLimits = {
 const contextLimit = { count: 8_192, bytes: 32 * 1024 * 1024, grace: 60_000, futureShare: 0.75 } as const;
 /** Bound the first-image wait so an unavailable endpoint cannot stall the tune. */
 const openingWaitMs = 1_500;
+/** Back off after a failed or oversized optional fit while its appearance is still relevant. */
+const fitRetryMs = 30_000;
+/** Coalesce densely spaced placement deadlines within the former warming cadence. */
+const placementWakeSpacingMs = 1_000;
 /** A tiny transparent delta can repeat the previous image without resending it. */
 const transparentTile = sharp({ create: { width: 2, height: 2, channels: 4, background: '#00000000' } }).png().toBuffer();
 
@@ -214,6 +219,7 @@ async function* frames(
 			if (appearance?.start !== appearanceStart) {
 				appearanceStart = appearance?.start;
 				shownGeneration = 0;
+				refreshes.wake();
 			}
 			const opening = !attemptedOpening && target && appearance && fade;
 			const deadline = opening ? performance.now() + openingWaitMs : 0;
@@ -315,24 +321,45 @@ export async function prepareCustomStill(
 
 /** Warm committed placements and serve signed Next canvas inputs from memory-resident context. */
 export async function openCustomGraphicsCanvas(
-	runtime: Pick<CustomGraphicsRuntime, 'get' | 'timeZone'>,
+	runtime: Pick<CustomGraphicsRuntime, 'get' | 'timeZone'> & Partial<Pick<CustomGraphicsRuntime, 'subscribe'>>,
 	consumerActive: (channelId: string) => boolean = () => false,
 	canWarm: () => boolean = () => true,
 ) {
 	const secret = randomBytes(32);
+	const wakeup = new DeadlineWakeup(warm);
 	const refreshes = new CustomGraphicsRefreshes(runtime, canWarm);
-	const rasters = new WeatherRasters();
+	refreshes.onReady = wakeFrames;
+	const rasters = new WeatherRasters(wakeFrames);
 	const active = new Set<AbortController>();
 	const contexts = new Map<string, { context: GraphicsContext; expires: number; bytes: number }>();
 	const committed = new Map<string, Descriptor[]>();
 	const warming = new Map<string, Map<Descriptor, WarmPlacement>>();
+	const retryFits = new Map<string, number>();
 	let contextBytes = 0;
+	let contextExpiry = Infinity;
+	let closed = false;
+
+	/** Fit new pixels or reconsider blocked fits after a render frees capacity. */
+	function wakeFrames(): void {
+		if (!closed && warming.size) {
+			wakeup.sooner();
+		}
+	}
+
+	/** Reconsider the placement priority and resume refreshes after a tune or a definition edit. */
+	function wake(): void {
+		refreshes.wake();
+		if (!closed && committed.size) {
+			wakeup.sooner();
+		}
+	}
 
 	/** Reserve a short preparation lease until a descriptor is about to be published. */
 	function remember(channelId: string, context: GraphicsContext, start: number, finish: number, initialLead: number): string | undefined {
 		const input = JSON.stringify([channelId, start, finish, context]);
 		const key = createHash('sha256').update(input).digest('hex');
 		const now = Date.now();
+		expireContexts(now);
 		const existing = contexts.get(key);
 		if (existing) {
 			existing.expires = Math.max(existing.expires, now + contextLimit.grace);
@@ -344,8 +371,11 @@ export async function openCustomGraphicsCanvas(
 		if (contexts.size >= contextLimit.count * share || contextBytes + bytes > contextLimit.bytes * share) {
 			return undefined;
 		}
-		contexts.set(key, { context, expires: now + contextLimit.grace, bytes });
+		const expires = now + contextLimit.grace;
+		contexts.set(key, { context, expires, bytes });
 		contextBytes += bytes;
+		contextExpiry = Math.min(contextExpiry, expires);
+		wakeup.sooner(contextExpiry);
 		return key;
 	}
 
@@ -370,16 +400,22 @@ export async function openCustomGraphicsCanvas(
 	}
 
 	/** Find on-air and imminent placements without probing the source or starting an endpoint request. */
-	function* nearby(channelId: string, now: number): Generator<Descriptor> {
+	function* nearby(channelId: string, now: number, revisit?: (at: number) => void): Generator<Descriptor> {
 		const descriptors = committed.get(channelId) ?? [];
-		const through = now + customGraphicsHorizon(Math.max(customCanvasLeadMs, descriptors[0]?.initialLead ?? 0));
+		const horizon = customGraphicsHorizon(Math.max(customCanvasLeadMs, descriptors[0]?.initialLead ?? 0));
+		const through = now + horizon;
 		for (const descriptor of descriptors) {
 			if (descriptor.start > through) {
+				revisit?.(descriptor.start - horizon);
 				break;
 			}
 			const appearance = weatherAppearance(descriptor, now);
 			if (appearance && appearance.start <= through) {
+				revisit?.(appearance.finish);
 				yield descriptor;
+			}
+			else if (appearance) {
+				revisit?.(appearance.start - horizon);
 			}
 		}
 	}
@@ -404,8 +440,8 @@ export async function openCustomGraphicsCanvas(
 	}
 
 	/** Update one channel's warm demand on publication and as its visible windows approach. */
-	function warmChannel(channelId: string, now: number): void {
-		const upcoming = new Set(nearby(channelId, now));
+	function warmChannel(channelId: string, now: number, revisit?: (at: number) => void): void {
+		const upcoming = new Set(nearby(channelId, now, revisit));
 		const placements = warming.get(channelId) ?? new Map<Descriptor, WarmPlacement>();
 		const idle = !consumerActive(channelId);
 		// Retain replacement demand before releasing identical work from an older publication.
@@ -413,11 +449,15 @@ export async function openCustomGraphicsCanvas(
 			const context = contexts.get(descriptor.contextKey)?.context;
 			const existing = placements.get(descriptor);
 			if (existing) {
+				const changed = idle !== Boolean(existing.target.idle);
 				if (idle) {
 					existing.target.idle = true;
 				}
 				else {
 					delete existing.target.idle;
+				}
+				if (changed) {
+					refreshes.wake();
 				}
 			}
 			else if (context) {
@@ -442,15 +482,19 @@ export async function openCustomGraphicsCanvas(
 	}
 
 	/** Fit opening and held frames in the speculative poster slot, shared with live requests. */
-	function warmFrames(now: number): void {
-		const keep = new Set<string>();
-		const canFit = canWarm();
+	function warmFrames(now: number, revisit: (at: number) => void): void {
+		const keep = new Map<string, { signal: AbortSignal; render: () => Promise<Buffer> }>();
 		for (const placements of warming.values()) {
 			for (const [descriptor, { target, controller }] of placements) {
 				const appearance = weatherAppearance(target, now);
 				const next = appearance && weatherAppearance(target, appearance.finish);
 				for (const window of [appearance, next]) {
-					if (!window || window.start > now + customGraphicsHorizon(target.readAheadMs)) {
+					if (!window) {
+						continue;
+					}
+					const due = window.start - customGraphicsHorizon(target.readAheadMs);
+					if (due > now) {
+						revisit(due);
 						continue;
 					}
 					const image = refreshes.image(target, window);
@@ -463,32 +507,70 @@ export async function openCustomGraphicsCanvas(
 								continue;
 							}
 							const key = poseKey(ready, descriptor, fade);
-							if (!keep.has(key) && canFit) {
+							if (!keep.has(key)) {
 								const opacity = Math.round(fade * descriptor.layer.opacity) / 100;
-								void rasters.prefetch(key, controller.signal, () => regionPng(ready.png, descriptor, opacity));
+								keep.set(key, { signal: controller.signal, render: () => regionPng(ready.png, descriptor, opacity) });
 							}
-							keep.add(key);
 						}
 					}
 				}
 			}
 		}
-		rasters.discardPrefetched(keep);
+		rasters.discardPrefetched(new Set(keep.keys()));
+		for (const key of retryFits.keys()) {
+			if (!keep.has(key)) {
+				retryFits.delete(key);
+			}
+		}
+		if (!canWarm()) {
+			return;
+		}
+		for (const [key, { signal, render }] of keep) {
+			const retry = retryFits.get(key) ?? -Infinity;
+			if (retry > now) {
+				revisit(retry);
+				continue;
+			}
+			const pending = rasters.prefetch(key, signal, render);
+			void pending?.then(() => {
+				if (!closed && !signal.aborted && !rasters.hasPoster(key)) {
+					retryFits.set(key, Date.now() + fitRetryMs);
+				}
+				wakeFrames();
+			});
+		}
+	}
+
+	/** Release expired leases before allocating more context or waiting for the next deadline. */
+	function expireContexts(now: number): void {
+		if (contextExpiry > now) {
+			return;
+		}
+		contextExpiry = Infinity;
+		for (const [key, value] of contexts) {
+			if (value.expires <= now) {
+				contextBytes -= value.bytes;
+				contexts.delete(key);
+			}
+			else {
+				contextExpiry = Math.min(contextExpiry, value.expires);
+			}
+		}
 	}
 
 	/** Advance warm demand and release expired context leases independently of live readers. */
 	function warm(): void {
 		const now = Date.now();
-		for (const [key, value] of contexts) {
-			if (value.expires < now) {
-				contextBytes -= value.bytes;
-				contexts.delete(key);
-			}
-		}
+		expireContexts(now);
+		let next = contextExpiry;
+		const revisit = (at: number) => {
+			next = Math.min(next, at);
+		};
 		for (const channelId of committed.keys()) {
-			warmChannel(channelId, now);
+			warmChannel(channelId, now, revisit);
 		}
-		warmFrames(now);
+		warmFrames(now, revisit);
+		wakeup.schedule(Math.max(next, now + placementWakeSpacingMs));
 	}
 
 	const server = createServer((request, response) => {
@@ -509,6 +591,7 @@ export async function openCustomGraphicsCanvas(
 		const release = target && refreshes.watch(target);
 		if (target) {
 			void refreshes.prepareOpening(target);
+			wakeFrames();
 		}
 		active.add(controller);
 		response.once('close', () => controller.abort());
@@ -534,11 +617,11 @@ export async function openCustomGraphicsCanvas(
 		rasters.close();
 		throw error;
 	}
-	const timer = setInterval(warm, 1_000);
-	timer.unref();
+	const unsubscribe = runtime.subscribe?.(wake);
 
 	return {
 		prepareOpening,
+		wake,
 		/** Publish only geometry and committed context on the playback preparation path. */
 		async layer(
 			layer: CustomLayer,
@@ -598,15 +681,18 @@ export async function openCustomGraphicsCanvas(
 			if (descriptors.length) {
 				committed.set(channelId, descriptors.sort((left, right) => left.start - right.start));
 			}
-			else {
-				committed.delete(channelId);
+			else if (!committed.delete(channelId)) {
+				return;
 			}
 			warmChannel(channelId, Date.now());
 			refreshes.update();
+			wakeup.sooner();
 		},
 		/** Release consumers before closing the loopback listener. */
 		async close(): Promise<void> {
-			clearInterval(timer);
+			closed = true;
+			wakeup.schedule(Infinity);
+			unsubscribe?.();
 			committed.clear();
 			for (const placements of warming.values()) {
 				for (const { controller } of placements.values()) {

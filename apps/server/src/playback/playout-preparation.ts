@@ -8,6 +8,20 @@ import { prepareMediaStreams, type RemoteVideoGeometry } from './audio-selection
 import { buildEtvPlayoutFiles, type PlayoutFallback, type RemoteMediaPublishOptions } from './playout-output.js';
 import type { PreparedSubtitles, SubtitleProgram } from './subtitle-assets.js';
 import { externalFileRevision } from './external-media-reference.js';
+import { guideForPlayout, intersectsPlayout, type PlayoutWindow } from './playout-window.js';
+
+/** Resolve preferences from the committed inheritance path, including future airings. */
+export function playoutSubtitleMode(channel: Channel, guide: ScheduleGuide, programs: SubtitleProgram[]): Channel['subtitleMode'] {
+	if (channel.subtitlePreferences?.creditsTemplateId) {
+		return 'burn';
+	}
+	const preferences = new Map(programs.map(program => [program.id, program.config.subtitlePreferences]));
+	const credits = guide.channels.some(entry => entry.preview.segments.some(segment => {
+		const ancestry = segment.programAncestry?.length ? segment.programAncestry : segment.programId ? [segment.programId] : [];
+		return segment.mediaItemId && resolveSubtitlePreferences(channel.subtitlePreferences, ancestry.map(id => preferences.get(id))).creditsTemplateId;
+	}));
+	return credits ? 'burn' : channel.subtitleMode;
+}
 
 /** Bind all finite sources in a publication to the same address revision for every file request. */
 export async function prepareExternalFileRevisions(
@@ -41,6 +55,7 @@ export type PlayoutReadRequest = {
 	fallback?: PlayoutFallback;
 	subtitles?: PreparedSubtitles;
 	remoteMedia?: RemoteMediaPublishOptions;
+	window?: PlayoutWindow;
 };
 
 /** Compact main-thread work for optional subtitle assets; no primary guide transfer is required. */
@@ -49,12 +64,14 @@ export interface PlayoutPreparation {
 	guide: ScheduleGuide;
 	programs: SubtitleProgram[];
 	graphics?: PlayoutGraphics;
+	subtitleMode?: Channel['subtitleMode'];
 }
 
 /** Keep indexed source geometry out of the published ErsatzTV documents. */
 export interface PreparedPlayoutDocuments {
 	files: Map<string, string>;
 	remoteVideoGeometry: RemoteVideoGeometry;
+	retryStreams?: boolean;
 }
 
 /** Keep one coherent playout snapshot per executing worker, discarded on authoritative invalidation. */
@@ -70,7 +87,7 @@ export class PlayoutPreparationReader {
 
 	/** Prepare optional assets or complete documents without transferring and reparsing the full guide. */
 	async read(request: PlayoutReadRequest): Promise<PlayoutPreparation | PreparedPlayoutDocuments> {
-		const key = JSON.stringify([request.channelId, request.timeZone, request.startDate, request.days]);
+		const key = JSON.stringify([request.channelId, request.timeZone, request.startDate, request.days, request.window]);
 		if (!this.snapshot || this.snapshot.key !== key) {
 			const [channel, guide, programs, settings] = await timeAsyncPhase('read', () => Promise.all([
 				this.repository.getChannel(request.channelId),
@@ -81,6 +98,7 @@ export class PlayoutPreparationReader {
 					request.startDate, 
 					request.days, 
 					request.days,
+					request.window,
 				),
 				this.repository.listPrograms(),
 				this.repository.getPlaybackSettings(),
@@ -92,9 +110,10 @@ export class PlayoutPreparationReader {
 		}
 		const { channel, guide, programs, audioPreferences } = this.snapshot;
 		if (request.kind === 'playout-documents') {
+			const activeGuide = guideForPlayout(guide, request.window);
 			const [streams, remoteMedia] = await timeAsyncPhase('read', () => Promise.all([
-				prepareMediaStreams(this.repository, channel, guide, programs, audioPreferences),
-				prepareExternalFileRevisions(this.repository, guide, request.remoteMedia),
+				prepareMediaStreams(this.repository, channel, activeGuide, programs, audioPreferences, request.window),
+				prepareExternalFileRevisions(this.repository, activeGuide, request.remoteMedia),
 			]));
 			const files = timePhase('compute', () => buildEtvPlayoutFiles(
 				[channel], 
@@ -104,8 +123,9 @@ export class PlayoutPreparationReader {
 				streams.audio, 
 				streams.video,
 				remoteMedia,
+				request.window,
 			));
-			return { files, remoteVideoGeometry: streams.remoteVideoGeometry };
+			return { files, remoteVideoGeometry: streams.remoteVideoGeometry, ...(streams.retry && { retryStreams: true }) };
 		}
 
 		// Retain only spans requiring physical subtitle or credit assets on the main thread.
@@ -114,6 +134,9 @@ export class PlayoutPreparationReader {
 			preview: { ...entry.preview, segments: entry.preview.segments.filter(segment => {
 				if (segment.externalSourceType) {
 					return true;
+				}
+				if (request.window && !intersectsPlayout(segment, request.window)) {
+					return false;
 				}
 				const ancestry = segment.programAncestry?.length ? segment.programAncestry : segment.programId ? [segment.programId] : [];
 				const resolved = resolveSubtitlePreferences(channel.subtitlePreferences, ancestry.map(id => preferences.get(id)));
@@ -134,7 +157,8 @@ export class PlayoutPreparationReader {
 			request.publicUrl ?? 'http://localhost',
 			() => graphicsPreparationBudget[request.live || (request.priority && Atomics.load(request.priority, 0)) ? 'live' : 'background'],
 			{ startDate: guide.startDate, days: guide.days },
+			request.window,
 		));
-		return { channel, guide: compact, programs: assetPrograms, ...(graphics ? { graphics } : {}) };
+		return { channel, guide: compact, programs: assetPrograms, subtitleMode: playoutSubtitleMode(channel, guide, programs), ...(graphics ? { graphics } : {}) };
 	}
 }

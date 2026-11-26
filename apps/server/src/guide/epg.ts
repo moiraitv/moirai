@@ -412,7 +412,7 @@ export class EpgService {
 		private readonly repository: Repository,
 		private readonly timeZone: string,
 		private readonly publicUrl: string,
-		private readonly ensureMaterialized: () => Promise<void> = async () => undefined,
+		private readonly ensureMaterialized: (channelIds: readonly string[]) => Promise<boolean | void> = async () => undefined,
 		private readonly warn: GuideTemplateWarn = () => undefined,
 		private readonly workers?: SchedulingWorkerPool,
 		private readonly guideDays = XMLTV_EPG_DAYS,

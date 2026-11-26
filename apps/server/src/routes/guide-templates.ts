@@ -115,7 +115,7 @@ export function registerGuideTemplateRoutes(app: FastifyInstance, dependencies: 
 			const result = await readCommittedGuideAfterMaterializing(
 				() => schedulingWorkers.read({ kind: 'guide-template', timeZone: config.timeZone,
 					publicUrl: config.publicUrl, startDate, guideDays: config.guideDays, days: 1, preview: input }, workerRequestSignal(reply)),
-				() => timelineMaterializer.runNow(),
+				channelIds => timelineMaterializer.repairCoverage(channelIds),
 			);
 			return sendWorkerJson(reply, result.body);
 		}

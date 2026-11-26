@@ -14,13 +14,16 @@ import { fixture } from '../semantic/fixtures.js';
 
 it.each([0, 1])('publishes tomorrow before midnight with a one-day EPG and %i workers', async (workerCount) => {
 	const f = await fixture();
+	// Keep native worker clocks and the main thread within two hours of local midnight.
+	const offset = (22 - Temporal.Now.zonedDateTimeISO('UTC').hour + 36) % 24 - 12;
+	const zone = offset === 0 ? 'UTC' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}`;
 	const workers = new SchedulingWorkerPool(workerCount, 4, { db: f.database.db, repository: f.repository });
 	const events = { publish: vi.fn() };
-	const materializer = new TimelineMaterializer(f.repository, events, 'UTC', workers, undefined, 1);
+	const materializer = new TimelineMaterializer(f.repository, events, zone, workers, undefined, 1);
 	const synchronizer = new PlayoutSynchronizer(
 		f.repository, 
 		path.join(f.root, 'playout'), 
-		'UTC', 
+		zone,
 		60,
 		() => materializer.runNow(), 
 		{ resolve: async () => null } as unknown as FallbackFillerStore,
@@ -42,14 +45,14 @@ it.each([0, 1])('publishes tomorrow before midnight with a one-day EPG and %i wo
 		const folder = await synchronizer.syncChannel(f.channel.id);
 		const files = (await readdir(folder)).filter(name => name.endsWith('.json')).sort();
 		expect(files).toHaveLength(2);
-		const tomorrow = Temporal.Now.plainDateISO('UTC').add({ days: 1 });
+		const tomorrow = Temporal.Now.plainDateISO(zone).add({ days: 1 });
 		expect(files[1]).toMatch(new RegExp(`^${tomorrow.toString().replaceAll('-', '')}T000000`));
 		const nextDay = JSON.parse(await readFile(path.join(folder, files[1]!), 'utf8'));
 		expect(nextDay.items.length).toBeGreaterThan(0);
-		expect(Temporal.Instant.compare(nextDay.items[0].start, tomorrow.toZonedDateTime('UTC').toInstant())).toBe(0);
+		expect(Temporal.Instant.compare(nextDay.items[0].start, tomorrow.toZonedDateTime(zone).toInstant())).toBe(0);
 
 		// The private rollover buffer must not expand the public XMLTV window.
-		const epg = new EpgService(f.repository, 'UTC', 'http://localhost', () => materializer.runNow(), undefined, workers, 1);
+		const epg = new EpgService(f.repository, zone, 'http://localhost', () => materializer.runNow(), undefined, workers, 1);
 		const xml = (await epg.document()).body;
 		const stops = [...xml.matchAll(/<programme\b[^>]*\bstop="(\d{14})/gu)].map(match => match[1]!);
 		expect(stops.sort().at(-1)).toBe(`${tomorrow.toString().replaceAll('-', '')}000000`);

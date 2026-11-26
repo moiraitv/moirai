@@ -1,7 +1,9 @@
 import { runHardwareProbeCommand, hardwareProbeFailureDetail } from './hardware-probe-command.js';
 export { runHardwareProbeCommand } from './hardware-probe-command.js';
 import { readdir, readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { HARDWARE_CACHE_ENTRIES, HardwareAccelerationCache, hardwareRuntimeIdentity, type CachedHardwareResolution } from './hardware-acceleration-cache.js';
 import type { FastifyBaseLogger } from 'fastify';
 import type {
 	ConcreteHardwareAcceleration,
@@ -15,10 +17,8 @@ import type {
 const CANDIDATE_TIMEOUT_MS = 2_000;
 /** Overall deadline for one uncached automatic-acceleration decision. */
 const RESOLUTION_TIMEOUT_MS = 8_000;
-/** Time for which one hardware result may be reused. */
-const CACHE_TTL_MS = 5 * 60_000;
-/** Maximum distinct target results retained by the resolver. */
-const MAX_CACHE_ENTRIES = 32;
+/** Recheck hardware support even if the executable and detected runtime remain unchanged. */
+export const HARDWARE_PROBE_CACHE_TTL_MS = 5 * 60_000;
 /** Maximum distinct active or queued targets retained by the resolver. */
 const MAX_PENDING_RESOLUTIONS = 8;
 /** Largest frame allocation permitted for an automatic hardware smoke test. */
@@ -75,10 +75,10 @@ interface HardwareCandidate {
 	vaapiDriver: VaapiDriver | null;
 }
 
-/** Cached automatic selection and its absolute expiration time. */
-interface CachedResolution {
-	expiresAt: number;
-	resolution: HardwareAccelerationResolution;
+/** Apply the original probe lifetime to in-memory and persisted results. */
+function freshProbe(entry: CachedHardwareResolution | undefined): entry is CachedHardwareResolution {
+	const age = entry ? Date.now() - entry.checkedAt : Infinity;
+	return age >= 0 && age < HARDWARE_PROBE_CACHE_TTL_MS;
 }
 
 /** Return the FFmpeg encoder name used by one concrete backend and target codec. */
@@ -276,9 +276,10 @@ export async function listLinuxVaapiDevices(): Promise<VaapiRenderDevice[]> {
 
 /** Resolve Moirai's automatic setting using the hardware visible to the server process. */
 export class HardwareAccelerationResolver {
-	private readonly cache = new Map<string, CachedResolution>();
+	private readonly cache = new Map<string, CachedHardwareResolution>();
 	private readonly pending = new Map<string, Promise<HardwareAccelerationResolution>>();
 	private probeQueue: Promise<void> = Promise.resolve();
+	private readonly durable: HardwareAccelerationCache | undefined;
 
 	constructor(
 		private readonly logger: FastifyBaseLogger,
@@ -288,16 +289,29 @@ export class HardwareAccelerationResolver {
 			listVaapiDevices: listLinuxVaapiDevices,
 			runCommand: runHardwareProbeCommand,
 		},
-	) {}
+		cacheFile?: string,
+		private readonly identifyRuntime = hardwareRuntimeIdentity,
+	) {
+		this.durable = cacheFile ? new HardwareAccelerationCache(cacheFile) : undefined;
+	}
 
 	/** Return a cached decision or serialize one bounded hardware probe operation. */
 	async resolve(
 		request: HardwareAccelerationPredictionRequest,
 	): Promise<HardwareAccelerationResolution> {
-		const key = JSON.stringify(request);
+		const deadline = Date.now() + RESOLUTION_TIMEOUT_MS;
+		const target = JSON.stringify([request.format, request.bitDepth, request.width, request.height,
+			request.vaapiDevice, request.vaapiDriver, request.ffmpegPath || 'ffmpeg']);
+		const runtime = this.durable ? await this.identifyRuntime(request.ffmpegPath || 'ffmpeg', request.vaapiDevice).catch(() => undefined) : undefined;
+		const key = createHash('sha256').update(JSON.stringify([runtime, target])).digest('hex');
+		const persisted = runtime ? await this.durable?.get(key) : undefined;
 		const cached = this.cache.get(key);
-		if (cached && cached.expiresAt > Date.now()) {
+		if (freshProbe(cached)) {
 			return cached.resolution;
+		}
+		if (freshProbe(persisted)) {
+			this.remember(key, persisted);
+			return persisted.resolution;
 		}
 
 		const active = this.pending.get(key);
@@ -308,11 +322,35 @@ export class HardwareAccelerationResolver {
 			return this.indeterminate('The automatic hardware probe queue is currently full.');
 		}
 
-		const deadline = Date.now() + RESOLUTION_TIMEOUT_MS;
 		const operation = this.resolveSerialized(request, deadline)
+			.then(async resolution => {
+				if (resolution.outcome !== 'indeterminate') {
+					const entry = { resolution, checkedAt: Date.now() };
+					this.remember(key, entry);
+					if (runtime && resolution.outcome === 'hardware') {
+						await this.durable?.remember(key, entry);
+					}
+				}
+				return resolution;
+			})
 			.finally(() => this.pending.delete(key));
 		this.pending.set(key, operation);
 		return operation;
+	}
+
+	/** Drain accepted cache writes after playback has stopped. */
+	async close(): Promise<void> {
+		await Promise.allSettled(this.pending.values());
+		await this.durable?.close();
+	}
+
+	/** Retain the most recently stored decisions under a bounded cache size. */
+	private remember(key: string, entry: CachedHardwareResolution): void {
+		this.cache.delete(key);
+		this.cache.set(key, entry);
+		if (this.cache.size > HARDWARE_CACHE_ENTRIES) {
+			this.cache.delete(this.cache.keys().next().value!);
+		}
 	}
 
 	/** Wait only until the request deadline for the preceding serialized probe target. */
@@ -353,21 +391,7 @@ export class HardwareAccelerationResolver {
 		}
 
 		try {
-			const resolution = await this.probe(request, deadline);
-			if (resolution.outcome !== 'indeterminate') {
-				this.cache.set(JSON.stringify(request), {
-					expiresAt: Date.now() + CACHE_TTL_MS,
-					resolution,
-				});
-				while (this.cache.size > MAX_CACHE_ENTRIES) {
-					const oldest = this.cache.keys().next().value;
-					if (oldest === undefined) {
-						break;
-					}
-					this.cache.delete(oldest);
-				}
-			}
-			return resolution;
+			return await this.probe(request, deadline);
 		}
 		finally {
 			release();

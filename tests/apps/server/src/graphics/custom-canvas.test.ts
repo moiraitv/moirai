@@ -19,6 +19,21 @@ const fullFrame: Extract<GraphicsLayer, { kind: 'custom' }> = {
 const channel = { ...channelCreateSchema.parse({ number: '1', name: 'Test' }), id: randomUUID() };
 const runtime = { get: () => undefined, timeZone: 'UTC' };
 
+it('keeps the Custom Layer canvas idle without published placements or context leases', async () => {
+	vi.useFakeTimers();
+	let canvas: Awaited<ReturnType<typeof openCustomGraphicsCanvas>> | undefined;
+	try {
+		canvas = await openCustomGraphicsCanvas(runtime);
+		canvas.replace(channel.id, []);
+		canvas.wake();
+		expect(vi.getTimerCount()).toBe(0);
+	}
+	finally {
+		await canvas?.close();
+		vi.useRealTimers();
+	}
+});
+
 it('reserves canvas context for an on-air layer and reclaims discarded preparations', async () => {
 	const canvas = await openCustomGraphicsCanvas(runtime);
 	const start = Date.now();

@@ -77,7 +77,7 @@ export function registerGuideRoutes(
 						startDate, guideDays: config.guideDays, days: query.days ?? config.guideDays },
 					input => schedulingWorkers.read(input, signal),
 				),
-				() => timelineMaterializer.runNow(),
+				channelIds => timelineMaterializer.repairCoverage(channelIds),
 			);
 			return sendWorkerJson(reply, body);
 		}

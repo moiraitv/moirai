@@ -21,6 +21,7 @@ import { sql } from 'drizzle-orm';
 import { CreditTemplateRepository } from './credit-templates.js';
 import { GuideTemplateRepository } from './guide-templates.js';
 import { guideBlockSlotsForIds, guideProgramsForIds } from './guide-listings.js';
+import { readMaterializationDeadlines, readMaterializationInputRevision, type MaterializationCheckpoint } from './materialization-wake-state.js';
 import type {
 	Channel,
 	ChannelCreate,
@@ -569,6 +570,16 @@ export class Repository extends LibraryRepository {
 		return this.scheduling.listMaterializationCheckpoints();
 	}
 
+	/** Retrieve only the persisted fields needed for the next materialization wakeup. */
+	materializationDeadlines(): MaterializationCheckpoint[] {
+		return readMaterializationDeadlines(this.database);
+	}
+
+	/** Read the durable version of scheduling inputs for missed-event recovery. */
+	materializationInputRevision(): string {
+		return readMaterializationInputRevision(this.database);
+	}
+
 	/** List committed timeline windows for all channels. */
 	async listTimelineMaterializations(): Promise<TimelineMaterializationRecord[]> {
 		return this.scheduling.listTimelineMaterializations();
@@ -601,8 +612,9 @@ export class Repository extends LibraryRepository {
 		rangeStart: string,
 		rangeEnd: string,
 		channelId?: string,
+		includeCursorState = true,
 	): Promise<MaterializedSegmentRecord[]> {
-		return this.scheduling.listMaterializedTimelineSegments(rangeStart, rangeEnd, channelId);
+		return this.scheduling.listMaterializedTimelineSegments(rangeStart, rangeEnd, channelId, includeCursorState);
 	}
 
 	/** Recover primary airing anchors by ID, scoped to their own channel. */

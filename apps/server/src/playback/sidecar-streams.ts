@@ -15,16 +15,19 @@ const streamsSchema = z.object({
 	})),
 });
 
-/** Expose each sidecar stream as a track for normal language and disposition selection. */
+/** Read selectable sidecar streams and wait for FFprobe to release its files on cancellation. */
 export async function probeSidecarStreams(
 	file: string,
 	track: MediaSubtitleTrack,
 	ffprobePath: string,
+	signal?: AbortSignal,
 ): Promise<MediaSubtitleTrack[]> {
-	const { stdout } = await execute(ffprobePath, [
+	const operation = execute(ffprobePath, [
 		'-v', 'error', '-select_streams', 's', '-show_entries',
 		'stream=index,codec_name:stream_tags=language:stream_disposition=default,forced', '-of', 'json', file,
-	], { timeout: 30_000, maxBuffer: 1_048_576 });
+	], { timeout: 30_000, maxBuffer: 1_048_576, signal, ...(signal && { killSignal: 'SIGKILL' }) });
+	const reaped = new Promise<void>(resolve => operation.child.once('close', () => resolve()));
+	const { stdout } = await operation.finally(() => reaped);
 	const document = streamsSchema.parse(JSON.parse(stdout));
 	return document.streams.map((stream) => ({
 		...track,

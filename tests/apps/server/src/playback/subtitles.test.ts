@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
 import { createDatabase } from '@server/db/index.js';
 import { Repository as ConcreteRepository } from '@server/repository/index.js';
 import { MediaStreamServer } from '@server/media-servers/stream-server.js';
@@ -20,6 +21,8 @@ import { creditContext } from '@server/playback/credit-context.js';
 import { previewCredits } from '@server/playback/credit-preview.js';
 import { MAX_SUBTITLE_TEXT_BYTES } from '@server/media/media-text.js';
 import { SubtitleAssets } from '@server/playback/subtitle-assets.js';
+import { SubtitleAssetDeferredError, SubtitleAssetQueue } from '@server/playback/subtitle-asset-queue.js';
+import { SubtitleSnapshotStore } from '@server/playback/subtitle-snapshots.js';
 import { buildEtvPlayoutFiles } from '@server/playback/playout-output.js';
 import type { Repository } from '@server/repository/index.js';
 
@@ -356,6 +359,57 @@ it('forces channel-wide Burn for inherited scheduled credits and restores Conver
 	expect(disabled.size).toBe(0);
 });
 
+it('defers a blocked credit render, preserves an active part, and uses the cached asset on the next airing', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-deferred-credit-'));
+	roots.push(root);
+	const configured = channel();
+	const media = item();
+	const template = { id: randomUUID(), source: MUSIC_VIDEO_CREDIT_TEMPLATE };
+	configured.subtitlePreferences = { creditsTemplateId: template.id };
+	const repository = {
+		listPrograms: async () => [],
+		creditTemplates: { media: async () => new Map([[media.id, media]]), list: async () => [template] },
+	} as unknown as Repository;
+	let release!: () => void;
+	const blocked = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	const render = vi.spyOn(creditRenderer, 'renderCreditTemplate').mockImplementation(async () => {
+		await blocked;
+		return '[Script Info]\n';
+	});
+	const ready = vi.fn();
+	const assets = new SubtitleAssets(root, repository, undefined, ready);
+	const now = Date.now();
+	const opening = { ...segment(configured, media), start: new Date(now - 1_000).toISOString(), finish: new Date(now + 179_000).toISOString() };
+	const following = { ...opening, id: randomUUID(), start: opening.finish, finish: new Date(now + 359_000).toISOString() };
+	const schedule = guide(configured, opening);
+	schedule.channels[0]!.preview.segments.push(following);
+	try {
+		const initial = await assets.prepare(configured, schedule, undefined, () => true);
+		expect(initial.subtitleMode).toBe('burn');
+		expect(initial.get(opening.id)).toEqual([null]);
+		expect(render).toHaveBeenCalledOnce();
+		expect(ready).not.toHaveBeenCalled();
+
+		release();
+		await vi.waitFor(() => expect(ready).toHaveBeenCalledExactlyOnceWith(configured.id));
+		const playback = { previous: initial, cursor: () => now };
+		const next = await assets.prepare(configured, schedule, undefined, () => true, undefined, undefined, playback);
+		expect(next.get(opening.id)).toEqual([null]);
+		const snapshot = next.get(following.id)?.[0]?.path;
+		expect(snapshot).toBeTruthy();
+		expect(await readFile(snapshot!, 'utf8')).toContain('[Script Info]');
+		const cold = await assets.prepare(configured, schedule, undefined, () => true);
+		expect(cold.get(opening.id)?.[0]?.path).toBe(snapshot);
+		expect(render).toHaveBeenCalledOnce();
+	}
+	finally {
+		release();
+		await assets.close();
+	}
+});
+
 it.each(['embedded', 'sidecar'] as const)('keeps a valid %s subtitle when a VobSub probe fails', async (sourceType) => {
 	const root = await mkdtemp(path.join(tmpdir(), 'moirai-vobsub-failure-'));
 	roots.push(root);
@@ -609,6 +663,50 @@ it.each(['uncertain', 'oversized'])('omits %s subtitle text with an actionable i
 	expect(assets.issues.get(configured.id)?.[0]).toContain(kind === 'uncertain' ? 'encoding' : '16 MiB');
 });
 
+
+it.each(['shutdown', 'channel removal'])('cancels a stalled sidecar copy during %s', async action => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-sidecar-cancellation-'));
+	roots.push(root);
+	const file = path.join(root, 'video.sup');
+	await writeFile(file, 'binary subtitle fixture');
+	const channelId = randomUUID();
+	const ready = vi.fn();
+	const queue = new SubtitleAssetQueue(ready);
+	const snapshots = new SubtitleSnapshotStore(root);
+	let startCopy!: () => void;
+	const copying = new Promise<void>(resolve => {
+		startCopy = resolve;
+	});
+	const stream = new Readable({ read: startCopy });
+	const originalOpen = sourceFiles.openSourceFile;
+	const handles: sourceFiles.OpenedSourceFile['handle'][] = [];
+	vi.spyOn(sourceFiles, 'openSourceFile').mockImplementation(async (...args) => {
+		const source = await originalOpen(...args);
+		handles.push(source.handle);
+		vi.spyOn(source.handle, 'createReadStream').mockReturnValue(stream as ReturnType<typeof source.handle.createReadStream>);
+		return source;
+	});
+
+	const now = Date.now();
+	const prepare = queue.at(channelId, now, now + 60_000, () => 0);
+	const subtitle = track({ sourceType: 'sidecar', format: 'sup', playbackPaths: [file] });
+	try {
+		await expect(snapshots.sidecar(channelId, subtitle, file, root, 'ffprobe', prepare))
+			.rejects.toBeInstanceOf(SubtitleAssetDeferredError);
+		await copying;
+
+		const stopped = action === 'shutdown' ? queue.close() : queue.remove(channelId);
+		await vi.waitFor(() => expect(stream.destroyed).toBe(true));
+		await stopped;
+		expect(handles.every(handle => handle.fd === -1)).toBe(true);
+		expect(await readdir(path.join(root, channelId, 'subtitles'))).toEqual([]);
+		expect(ready).not.toHaveBeenCalled();
+	}
+	finally {
+		stream.destroy();
+		await queue.close();
+	}
+});
 
 it.each(['sup', 'sub'])('preserves binary %s snapshots instead of trying to decode them as text', async extension => {
 	const root = await mkdtemp(path.join(tmpdir(), 'moirai-binary-subtitle-'));

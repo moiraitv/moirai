@@ -210,7 +210,10 @@ function workerFixture(root: string, external: boolean, detailedFallback = false
 	const events = { publish: vi.fn() };
 	const logger = {} as FastifyBaseLogger;
 	const playout = new PlayoutSynchronizer(repository, root, 'UTC', 60, async () => {}, {} as FallbackFillerStore, events, logger);
-	vi.spyOn(playout, 'syncChannel').mockResolvedValue(root);
+	vi.spyOn(playout, 'withTuneConfiguration').mockImplementation(async (channel, configure, launch) => {
+		const options = await configure(channel);
+		return playout.withChannelConfiguration(channel.id, () => launch(options, channel));
+	});
 	vi.spyOn(playout, 'hasExternalMedia').mockReturnValue(external);
 	const engine = new PlaybackEngine(
 		repository,
@@ -424,12 +427,11 @@ describe('playback engine fallback changes', () => {
 		}
 	});
 
-	it('requests live preparation once for concurrent tunes to the same channel', async () => {
+	it('launches only once for concurrent tunes to the same channel', async () => {
 		const channel = { id: randomUUID() } as Channel;
-		const syncChannel = vi.fn(async () => '/playout');
 		const engine = new PlaybackEngine(
 			{ getPlaybackSettings: vi.fn(async () => ({ maxActiveSessions: 4 })) } as unknown as Repository,
-			{ syncChannel } as unknown as PlayoutSynchronizer,
+			{} as PlayoutSynchronizer,
 			{ publish: vi.fn() },
 			{} as FastifyBaseLogger,
 			{} as HardwareAccelerationResolver,
@@ -444,7 +446,6 @@ describe('playback engine fallback changes', () => {
 		internals.engineError = null;
 		const launch = vi.spyOn(internals, 'launchSession').mockResolvedValue();
 		await Promise.all([engine.ensureSession(channel), engine.ensureSession(channel)]);
-		expect(syncChannel).toHaveBeenCalledExactlyOnceWith(channel.id, true);
 		expect(launch).toHaveBeenCalledOnce();
 	});
 
@@ -753,6 +754,10 @@ it.each(['configuration', 'spawn'] as const)('coordinates a subtitle mode change
 	const events = { publish: vi.fn() } as LiveEventPublisher;
 	const logger = { error: vi.fn(), warn: vi.fn() } as unknown as FastifyBaseLogger;
 	const playout = new PlayoutSynchronizer({} as Repository, root, 'UTC', 60, async () => {}, {} as FallbackFillerStore, events, logger);
+	vi.spyOn(playout, 'withTuneConfiguration').mockImplementation(async (channel, configure, launch) => {
+		const options = await configure(channel);
+		return playout.withChannelConfiguration(channel.id, () => launch(options, channel));
+	});
 	vi.spyOn(playout, 'subtitleMode').mockImplementation(() => mode);
 	const engine = new PlaybackEngine({} as Repository, playout, events, logger, {} as HardwareAccelerationResolver, '/engine', root, 'http://localhost', 1000, 1000);
 	let release!: () => void;
@@ -834,6 +839,10 @@ it.each([false, true])('keeps startup and unchanged-session fallback diagnostics
 	const events = { publish: vi.fn() } as LiveEventPublisher;
 	const logger = { error: vi.fn(), warn: vi.fn() } as unknown as FastifyBaseLogger;
 	const playout = new PlayoutSynchronizer(repository, root, 'UTC', 60, async () => {}, {} as FallbackFillerStore, events, logger);
+	vi.spyOn(playout, 'withTuneConfiguration').mockImplementation(async (channel, configure, launch) => {
+		const options = await configure(channel);
+		return playout.withChannelConfiguration(channel.id, () => launch(options, channel));
+	});
 	const engine = new PlaybackEngine(repository, playout, events, logger, {} as HardwareAccelerationResolver, '/engine', root, 'http://localhost', 1000, 1000, undefined, debug);
 	const end = vi.fn();
 	const internals = engine as unknown as {

@@ -192,6 +192,7 @@ const GRAPHICS_CONTEXT_BATCH_SIZE = 32;
 /** Pick the exact scrub time or sample each emitted physical playout item. */
 interface GraphicsContextPosition {
 	window?: GraphicsListingWindow;
+	playoutThrough?: number | undefined;
 	at?: number;
 	playout?: boolean;
 }
@@ -264,7 +265,7 @@ export async function prepareGraphicsContexts(
 				upcoming: reference?.upcoming.map(itemGuideEntry) ?? [],
 			};
 			const starts = position.playout ? graphicsPlayoutStarts(segment, timeZone, window) : [position.at ?? Date.parse(segment.start)];
-			return starts.map(at => {
+			return starts.filter(at => at < (position.playoutThrough ?? Infinity)).map(at => {
 				const guide = graphicsListingsAt(listings, at);
 				for (const entry of [guide.now, ...guide.upcoming, airings.now, ...airings.upcoming]) {
 					if (!entry || labels.has(listingKey(entry))) {

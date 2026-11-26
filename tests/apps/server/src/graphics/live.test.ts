@@ -272,7 +272,7 @@ it.skipIf(!engine || !existsSync(engine)).each([
 				});
 		}
 
-		const folder = sync.channelFolder(channel.id);
+		const folder = sync.playoutFolder(channel.id);
 		const files = (await readdir(folder)).filter(filename => filename.endsWith('.json') && !filename.startsWith('._'));
 		const documents = await Promise.all(files.map(async filename => JSON.parse(await readFile(path.join(folder, filename), 'utf8'))));
 		expect(documents.some(document => document.items.some((item: { id: string; graphics?: unknown[] }) =>

@@ -269,10 +269,13 @@ it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failur
 	const healthy = vi.fn(async () => online);
 	const settings = playbackSettingsSchema.parse({ maxActiveSessions: 1 });
 	const capacity = vi.fn(async () => settings);
-	const preparation = vi.fn().mockRejectedValueOnce(new Error('Preparing playout')).mockResolvedValue(undefined);
+	const channelRecord = { ...channelCreateSchema.parse({ number: '1', name: 'Live feed' }), id: channel };
+	const configuration = vi.fn(async () => ({ ready: Promise.resolve() }))
+		.mockRejectedValueOnce(new Error('Preparing playout'));
 	const engine = new PlaybackEngine(
-		{ listCurrentPlaybackSegments: async () => [record], getChannel: async () => ({ id: channel }), getPlaybackSettings: capacity } as unknown as Repository,
-		{ hasExternalMedia: () => true, syncChannel: preparation, channelFailure: () => undefined } as unknown as PlayoutSynchronizer,
+		{ listCurrentPlaybackSegments: async () => [record], getChannel: async () => channelRecord, getPlaybackSettings: capacity } as unknown as Repository,
+		{ hasExternalMedia: () => true, playoutFolder: () => '/playout', withTuneConfiguration: configuration,
+			channelFailure: () => undefined } as unknown as PlayoutSynchronizer,
 		{ publish: vi.fn() },
 		{} as FastifyBaseLogger,
 		{} as HardwareAccelerationResolver,
@@ -290,8 +293,10 @@ it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failur
 	const runtime = engine as unknown as {
 		running: boolean; engineError: string | null; sessions: Map<string, typeof session>; observeExit(session: unknown): void;
 		externalRecovery: ExternalMediaRecovery; launchSession(channel: unknown, timeout: number, client: unknown, clients: PlaybackClientTracker): Promise<void>;
+		waitUntilReady(session: unknown): Promise<void>;
 	};
-	const launch = vi.spyOn(runtime, 'launchSession').mockResolvedValue();
+	const launch = vi.spyOn(runtime, 'launchSession');
+	const ready = vi.spyOn(runtime, 'waitUntilReady').mockResolvedValue();
 	try {
 		runtime.running = true;
 		runtime.engineError = null;
@@ -313,13 +318,15 @@ it.each(['live.m3u8', 'live_sub.m3u8'])('retries capacity and preparation failur
 		await expect(engine.openSessionFile(channel, filename, viewer)).rejects.toThrow();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(capacity).toHaveBeenCalledOnce();
-		expect(preparation).not.toHaveBeenCalled();
+		expect(configuration).not.toHaveBeenCalled();
 		runtime.sessions.delete('competing-channel');
 		await vi.advanceTimersByTimeAsync(30_000);
-		expect(preparation).toHaveBeenCalledOnce();
-		expect(launch).not.toHaveBeenCalled();
+		expect(configuration).toHaveBeenCalledOnce();
+		expect(ready).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(30_000);
-		expect(launch).toHaveBeenCalledExactlyOnceWith({ id: channel }, settings.idleTimeoutSeconds, undefined, clients);
+		expect(configuration).toHaveBeenCalledTimes(2);
+		expect(ready).toHaveBeenCalledOnce();
+		expect(launch).toHaveBeenLastCalledWith(channelRecord, settings.idleTimeoutSeconds, undefined, clients);
 		expect(clients.active()).toHaveLength(1);
 	}
 	finally {

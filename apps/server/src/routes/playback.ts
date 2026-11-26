@@ -253,7 +253,7 @@ export function registerPlaybackRoutes(
 		return reply
 			.type('application/vnd.apple.mpegurl')
 			.header('Cache-Control', 'no-cache')
-			.send(masterPlaylist({ ...channel, subtitleMode: playback.subtitleMode(channel) }, publicUrl));
+			.send(masterPlaylist(playback.playlistChannel(channel), publicUrl));
 	});
 
 	app.get('/iptv/session/:channelId/:filename', {

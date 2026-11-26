@@ -38,7 +38,7 @@ type JobInput = { kind: 'generate'; input: GenerateTimelineInput }
 	| { kind: 'read'; input: { request: DatabaseReadRequest; revision: string } }
 	| { kind: 'playout-read'; input: { request: PlayoutReadRequest; revision: string } }
 	| { kind: 'playout'; input: Parameters<typeof buildEtvPlayoutFiles> }
-	| { kind: 'materialize'; input: { timeZone: string; revision: string; guideDays: number } };
+	| { kind: 'materialize'; input: { timeZone: string; revision: string; guideDays: number; excluded: string[] } };
 
 /** Main-connection fallback and invalidation source for database-backed preview jobs. */
 interface PreviewContext {
@@ -79,7 +79,7 @@ export interface SchedulingWorkerErrorPayload {
 	code?: string;
 	expose?: boolean;
 	limit?: number;
-	channelCount?: number;
+	channelIds?: readonly string[];
 	startDate?: string;
 	endDate?: string;
 	tvgId?: string;
@@ -88,7 +88,7 @@ export interface SchedulingWorkerErrorPayload {
 /** Restore expected domain errors that lose their prototype across a worker boundary. */
 export function schedulingWorkerError(payload: SchedulingWorkerErrorPayload): Error {
 	if (payload.name === 'CommittedGuideUnavailableError') {
-		return new CommittedGuideUnavailableError(payload.channelCount ?? 1);
+		return new CommittedGuideUnavailableError(payload.channelIds!);
 	}
 	if (payload.name === 'CommittedGuideRangeError') {
 		return new CommittedGuideRangeError(payload.startDate!, payload.endDate!);
@@ -149,8 +149,11 @@ export class SchedulingWorkerPool {
 	private readonly reads = new Map<string, SharedRead<DatabaseReadResult>>();
 
 	/** Refresh read caches while isolating channel publication from unrelated background progress. */
-	invalidateReads(event?: LiveEventInput): void {
+	invalidateReads(event?: LiveEventInput, outsidePlayoutContext = false): void {
 		this.readRevision += 1;
+		if (event?.type === 'timeline.changed' && (outsidePlayoutContext || event.data.status === 'pending')) {
+			return;
+		}
 		if (event?.type === 'timeline.changed' || event?.type === 'channel.changed') {
 			this.channelPlayoutRevisions.set(event.data.channelId, this.readRevision);
 		}
@@ -225,9 +228,9 @@ export class SchedulingWorkerPool {
 	}
 
 	/** Keep the complete background preparation pass off-thread and acknowledge ordered writes. */
-	materialize(timeZone: string, write: MaterializationWriter, event: (event: LiveEventInput) => void, guideDays = XMLTV_EPG_DAYS): Promise<boolean> {
+	materialize(timeZone: string, write: MaterializationWriter, event: (event: LiveEventInput) => void, guideDays = XMLTV_EPG_DAYS, excluded: string[] = []): Promise<boolean> {
 		const revision = `${this.previewContext!.repository.schedulingCatalogRevision}:${this.readRevision}`;
-		return this.enqueue<boolean>({ kind: 'materialize', input: { timeZone, revision, guideDays } }, undefined, { write, event });
+		return this.enqueue<boolean>({ kind: 'materialize', input: { timeZone, revision, guideDays, excluded } }, undefined, { write, event });
 	}
 
 	constructor(

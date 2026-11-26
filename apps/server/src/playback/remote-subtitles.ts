@@ -5,6 +5,7 @@ import type { EtvSubtitleSelection } from '@moirai/ersatztv-contract';
 import { mediaStreamUrl, signMediaStream } from '../media-servers/stream-url.js';
 import type { RemoteMediaPublishOptions } from './playout-output.js';
 import type { SubtitleSnapshotStore } from './subtitle-snapshots.js';
+import { SubtitleAssetDeferredError, type SubtitleAssetPreparation } from './subtitle-asset-queue.js';
 
 /** Total extraction budget for one background file, shared by its fallback subtitle candidates. */
 export const REMOTE_SUBTITLE_EXTRACTION_TIMEOUT_MS = 120_000;
@@ -13,7 +14,7 @@ export const REMOTE_SUBTITLE_EXTRACTION_TIMEOUT_MS = 120_000;
 const execute = promisify(execFile);
 
 /** A cache miss deferred until a background pass can prepare the asset. */
-export class RemoteSubtitleDeferredError extends Error {
+export class RemoteSubtitleDeferredError extends SubtitleAssetDeferredError {
 	constructor() {
 		super('Remote text subtitles are not ready; playback continues while background preparation is pending');
 	}
@@ -51,9 +52,10 @@ export class RemoteSubtitleAssets {
 		playbackPath: string,
 		sourceVersion: string,
 		remainingMilliseconds: () => number,
+		prepare?: SubtitleAssetPreparation,
 	): Promise<EtvSubtitleSelection> {
 		const key = JSON.stringify({ path: playbackPath, modified: sourceVersion, stream: track.streamIndex });
-		const file = await this.snapshots.asset(channel.id, key, '.ass', async (destination) => {
+		const file = await this.snapshots.asset(channel.id, key, '.ass', async (destination, signal) => {
 			const timeout = this.closed ? 0 : Math.min(REMOTE_SUBTITLE_EXTRACTION_TIMEOUT_MS, remainingMilliseconds());
 			if (timeout <= 0) {
 				throw new RemoteSubtitleDeferredError();
@@ -69,21 +71,23 @@ export class RemoteSubtitleAssets {
 			const operation = execute(channel.ffmpegPath ?? 'ffmpeg', [
 				'-nostdin', '-v', 'error', '-y', '-i', url, '-map', `0:${track.streamIndex}`,
 				'-c:s', 'ass', '-f', 'ass', destination,
-			], { timeout, maxBuffer: 1_048_576 });
+			], { timeout, maxBuffer: 1_048_576, signal });
 			this.active.set(channel.id, operation.child);
+			const reaped = new Promise<void>(resolve => operation.child.once('close', () => resolve()));
 			try {
 				await operation;
 			}
 			catch {
-				if (this.closed || operation.child.signalCode === 'SIGKILL') {
+				if (this.closed || signal?.aborted || operation.child.signalCode === 'SIGKILL') {
 					throw new RemoteSubtitleDeferredError();
 				}
 				throw new Error('Unable to extract the selected remote subtitle');
 			}
 			finally {
+				await reaped;
 				this.active.delete(channel.id);
 			}
-		});
+		}, prepare);
 		return { path: file };
 	}
 }

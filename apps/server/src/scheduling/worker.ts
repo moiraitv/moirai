@@ -42,7 +42,7 @@ parentPort.on('message', async (message: {
 | { id: number; kind: 'read'; input: { request: DatabaseReadRequest; revision: string } }
 | { id: number; kind: 'playout-read'; input: { request: PlayoutReadRequest; revision: string } }
 | { id: number; kind: 'playout'; input: Parameters<typeof buildEtvPlayoutFiles> }
-| { id: number; kind: 'materialize'; input: { timeZone: string; revision: string; guideDays: number } }
+| { id: number; kind: 'materialize'; input: { timeZone: string; revision: string; guideDays: number; excluded: string[] } }
 | { kind: 'write-result'; writeId: number; error?: SchedulingWorkerErrorPayload }) => {
 	if (message.kind === 'write-result') {
 		const pending = writes.get(message.writeId);
@@ -86,7 +86,7 @@ parentPort.on('message', async (message: {
 				}),
 				message.input.guideDays,
 			);
-			await materializer.runNow();
+			await materializer.runNow(true, new Set(message.input.excluded));
 			parentPort!.postMessage({ id: message.id, result: materializer.needsRefresh });
 			return;
 		}

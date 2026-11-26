@@ -1601,14 +1601,21 @@ custom preset management without adding queries to ordinary playback reads.
 
 ### Materialization and determinism
 
-Saved channel schedules become durable rolling timelines in SQLite. The advertised XMLTV and playout
-window uses `MOIRAI_GUIDE_DAYS` (1–14 local days, default 3), validated at startup and
-reported in server capabilities. Guide reads, XMLTV, playout, and local or worker materialization
-share this horizon. The stored window keeps one extra local day so that window still covers the
-advertised horizon after local midnight, before the next materialization pass replenishes the
-lookahead day. Shortening the horizon preserves existing commits until they age out; expanding it
-appends missing coverage without resetting selection progress. Private playout always publishes
-at least today and tomorrow, using the materialized lookahead when the public horizon is one day.
+Saved channel schedules become durable rolling timelines in SQLite. Guide reads, XMLTV, and local or
+worker materialization use `MOIRAI_GUIDE_DAYS` (1–14 local days, default 3), validated at startup and
+reported in server capabilities. The stored window keeps one extra local day so that it still covers
+the advertised horizon after local midnight, when the scheduled wakeup replenishes the lookahead
+day. Shortening the horizon preserves existing commits until they age out; expanding it
+appends missing coverage without resetting selection progress. Private Next playout uses two hours of
+upcoming coverage and refills with one hour remaining. It includes complete items that intersect the
+window and retains a five-minute lookback, or longer when an active worker reports an older cursor.
+The publisher includes tomorrow's private file when the window crosses midnight, even with a one-day
+public guide. It still uses the wider committed window for upcoming graphics labels and channel-wide
+playback requirements.
+The private read validates coverage for its playback range and uses the wider committed rows for
+context. If coverage is short, a tune can resume after its channel's commit while the materializer
+continues the ordered pass. A proven append beyond the private publication and its wider context
+refreshes Guide and XMLTV reads independently of the playback generation.
 Guide consumers reload capabilities on `system.ready` before their next guide request; failed
 capability refreshes remain pending for retry. Each commit atomically
 stores:
@@ -1758,8 +1765,13 @@ The local calendar boundary expires the prior day. A miss uses the ordinary comm
 read, which can also populate the snapshot when only one worker is configured. The guide JSON
 endpoint negotiates level-1 gzip, and presentation reuses formatted timestamps and parsed labels.
 
-Background materialization prepares catalogs, fingerprints, selection state, and commit payloads in a
-worker. Bulk checkpoints skip future application boundaries before catalog and occupancy work unless
+Programming changes, startup, and reads with missing coverage request materialization. One timer
+wakes at the next local midnight, pending application, coverage deadline, or retry. An overdue
+channel retries after one minute with exponential backoff up to 15 minutes. Guide and tune repairs
+honor those deadlines and can still repair newly missing coverage on other channels. A 30-minute
+recovery check compares lightweight checkpoints and input revisions before dispatching a pass.
+Background materialization prepares catalogs, fingerprints, selection state, and commits in a worker.
+Bulk checkpoints skip future application boundaries before catalog and occupancy work unless
 failed-channel or empty-timeline recovery is eligible. Each pass generates only for channels included
 in its catalog scope. A channel that becomes due during a pass waits for the next pass and its fresh
 catalog. Unchanged, covered channels do not reconstruct selection state. A pass-local canonical
@@ -1771,8 +1783,11 @@ one worker from background work when multiple workers are enabled, and admits ba
 at most three queued interactive dispatches with one worker when no playback jobs are waiting.
 Live tune preparation and document jobs take priority over periodic playout, guide, preview, and
 materialization work and may use the worker reserved from background work. Periodic playout shares
-the background worker allowance. A tune promotes already queued preparation for its channel and
-shares that pass without requiring another pass solely for the tune. Ordinary admission retains its
+the background worker allowance. A tune can open an intact publication with current required
+inputs and at least five minutes of playable coverage while a refill or optional asset retry runs.
+A tune that needs fresh playout promotes already queued preparation for its channel and waits
+through activation. Cleanup and later reconciliation can finish after worker launch. Ordinary
+admission retains its
 configured limit; live jobs can use up to one additional admission per configured worker (at least
 one), keeping total accepted work bounded. Running jobs finish without preemption.
 Identical reads and previews share a job;
@@ -1780,17 +1795,33 @@ disconnected consumers release queued work only when no other consumer needs it.
 work is not cancelled by an HTTP disconnect.
 
 Private playout reads and daily ErsatzTV document generation also use the pool, including fallback-only
-output for unassigned channels. Stream metadata reads and audio/video selection run in the read worker,
+output for unassigned channels. Reconciliation reuses intact publications while revisions, effective
+fallback, assets, and coverage still match. The timer wakes for the earliest refill or retry deadline
+and prioritizes channels closest to exhausting published coverage. Stream metadata reads and audio/video
+selection run in the read worker,
 memoizing physical paths and effective audio preferences within one preparation. The worker retains
 the full committed guide and returns only subtitle/credit spans and inherited preferences needed by
 the owning asset service. Document generation reuses that snapshot or reloads against the
 authoritative read revision. Publication checks a separate revision for the tuned channel and shared
 playback inputs: other channels' timeline changes, scan progress, and embedding progress do not restart
 live preparation. Changes to the channel, shared media facts, or Program/credit preferences retain
-the preparation retry. Subtitle asset preparation, configuration reconciliation, and atomic file publication
-remain with the owning playout service. Daily fallback clipping rejects out-of-range
+the preparation retry. The playout service prepares assets, generates documents, and stages files
+while the current publication can still serve new tunes. It serializes activation and effective worker
+configuration with worker launch. A tune racing a channel edit reloads launch settings for the
+new publication. Next reads a stable `current` directory. The publisher preserves
+documents whose selectable items are identical, replaces safely distant files atomically, and switches
+a staged directory for near-term changes. Recent generations and their assets have a reader grace
+period. RTSP overlay callbacks stay available while their documents remain selectable and through
+reader grace after retirement. Filesystems that lack atomic directory link replacement use per-file replacement with the same
+rolling window. Daily fallback clipping rejects out-of-range
 items before constructing Temporal objects, preserving loop phase and exact output. Playout jobs share
 the queue limit and shutdown lifecycle, with priority over other queued work.
+Missing subtitle and credit assets use a shared queue ordered by airtime with one active operation.
+Queued jobs expire when their last known airing ends. Shutdown and channel removal cancel active
+sidecar copies and probes before cleaning up their files.
+Cold tunes can wait up to 120 ms for optional opening assets. Late assets can be published at a
+subsequent item or part boundary while a launched worker's usable selection is held. If a published
+snapshot or its VobSub companion is lost, the next publication can omit that optional subtitle.
 
 After startup migrations, one dedicated worker owns runtime mutations for file-backed databases.
 The main SQLite connection rejects writes with `query_only`, and computational workers open read-only
@@ -2017,13 +2048,17 @@ renders a card and suppresses FFmpeg reports for commands that contain those val
 the external schedule window leaves compatible workers running. On other runtimes, workers with
 external media in the published playout disable detailed cards and reports.
 
-New channels default to Moirai's `Automatic` hardware-acceleration setting. Immediately before
-playback, Moirai runs bounded one-frame FFmpeg encoder probes for the configured codec, bit depth,
-and output dimensions, preferring discrete devices and then platform-integrated backends. The
+New channels default to Moirai's `Automatic` hardware-acceleration setting. On a cache miss,
+Moirai runs bounded one-frame FFmpeg encoder probes for the configured codec, bit depth, and output
+dimensions, preferring discrete devices and then platform-integrated backends. The
 verified result is converted to a concrete ErsatzTV-Next acceleration value; if no compatible
-encoder is found, playback receives `None`. Channel and encoding-profile editor predictions use the same server-visible probe and
-five-minute bounded cache. Read-only profile views also predict Automatic acceleration using the
-server-default FFmpeg; channel predictions retain their channel-specific FFmpeg override. Automatic probes support 8-bit and 10-bit targets through 8K UHD, while
+encoder is found, playback receives `None`. Playback and editor predictions share a bounded private
+cache. Conclusive results can be reused for five minutes from the original check. Successful results
+can be reused after a restart within that window while the target, FFmpeg executable, and detectable
+runtime identity match. Legacy entries without probe times require a fresh check. An uncached check
+can overlap private playout preparation. Read-only profile views
+predict Automatic acceleration using the server-default FFmpeg. Channel predictions retain their
+channel-specific FFmpeg override. Automatic probes support 8-bit and 10-bit targets through 8K UHD, while
 explicit backend selections remain available for other configurations. Existing channels that store
 `None` are not migrated. Distinct probes share a bounded queue whose eight-second deadline includes
 queue time. Indeterminate results and source-sized outputs are not cached, allowing playback to retry
@@ -2166,7 +2201,9 @@ background coordinator shares GET responses by definition revision, resolves pix
 committed item and context, and bounds render concurrency and cached bytes. Each publication starts
 warming current and upcoming Custom Layers, including at boot. Idle channels use one of the two
 render slots and keep upcoming images warm within at least a 60-second window. Opening and
-full-opacity rasters use the bounded poster cache. A tune can join or promote that work before the
+full-opacity rasters use the bounded poster cache. Publication, definition edits, reader demand,
+and job completion wake the coordinator. Between those events, it waits for the next appearance,
+authored refresh, or context expiry. A tune can join or promote that work before the
 worker starts. The first visible frame can wait up to 1.5 seconds for the image and fitted pixels.
 Prepared contexts expire after a short lease unless a publication can
 expose them. Future contexts use at most three quarters of the cache, leaving room for imminent
@@ -2278,8 +2315,11 @@ minutes. It uses one spare raster slot at a time and pauses new poster preparati
 startup. Unused prewarmed posters can occupy up to 4 MiB of the existing poster cache.
 
 The weather coordinator consumes published item assignments, including idle channels and eligible
-filler on enabled channels. It discovers locations used in the next hour on publication and every
-30 seconds. Hour-ahead refreshes share the configured refresh interval and may use at most two of
+filler on enabled channels. Publication and upcoming appearance deadlines drive discovery of
+locations used in the next hour. Weather fetches and posters wake for approaching airtime,
+freshness, retries, and available capacity. With no assigned layers, the background timers park.
+Custom and weather preparation coalesce closely spaced appearance deadlines.
+Hour-ahead refreshes share the configured refresh interval and may use at most two of
 the four provider slots. Within 120 seconds of airtime, requests take priority and normally finish
 prefetch 50 seconds ahead. During longer appearances it also plans refreshes around cache expiry, allowing for
 engine work-ahead and retries. Healthy short-lived readings remain eligible for an early refresh.

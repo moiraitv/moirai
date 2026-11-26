@@ -7,7 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { customGraphicsConfigSchema, customGraphicsInterval, sampleGraphicsContext, type CustomGraphicsConfig } from '@moirai/shared';
 import { applyNextMigration, applyPendingMigrations, readMigrationJournal } from '@server/db/migrations.js';
 import type { MoiraiDatabase } from '@server/db/index.js';
-import { CustomGraphicsRefreshes, type CustomGraphicsTarget } from '@server/graphics/custom-refresh.js';
+import { CustomGraphicsRefreshes, customGraphicsHorizon, type CustomGraphicsTarget } from '@server/graphics/custom-refresh.js';
 import { renderCustomGraphics } from '@server/graphics/custom-runtime.js';
 import { CustomGraphicsError } from '@server/repository/custom-graphics.js';
 import { Repository } from '@server/repository/index.js';
@@ -105,6 +105,69 @@ function deferred<T>() {
 	});
 	return { promise, resolve };
 }
+
+it('parks Custom Layer refreshes and wakes at the prewarm horizon and authored interval', async () => {
+	const start = 1_000_000;
+	const horizon = customGraphicsHorizon();
+	const period = customGraphicsInterval.min * 1_000;
+	const id = randomUUID();
+	const definition = { version: 1, controller: new AbortController(),
+		record: { id, nameKey: 'scoreboard', config, credentials: null } };
+	vi.useFakeTimers();
+	vi.setSystemTime(start);
+	const render = vi.fn(async () => Buffer.from('image'));
+	const refreshes = new CustomGraphicsRefreshes({ get: () => definition, timeZone: 'UTC' }, undefined, Date.now, undefined, render);
+	try {
+		expect(vi.getTimerCount()).toBe(0);
+		const placement = target('idle', id, start + 2 * horizon);
+		const release = refreshes.watch(placement);
+		await vi.advanceTimersByTimeAsync(horizon - 1);
+		expect(render).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(render).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(period - 1);
+		expect(render).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(render).toHaveBeenCalledTimes(2);
+		release();
+		expect(vi.getTimerCount()).toBe(0);
+	}
+	finally {
+		refreshes.close();
+		vi.useRealTimers();
+	}
+});
+
+it('resumes Custom Layer prewarming after a tune and admits another idle job when a slot frees', async () => {
+	const start = 1_000_000;
+	const id = randomUUID();
+	const definition = { version: 1, controller: new AbortController(),
+		record: { id, nameKey: 'scoreboard', config, credentials: null } };
+	const firstImage = deferred<Buffer>();
+	const render = vi.fn<typeof renderCustomGraphics>(async () => Buffer.from('image')).mockImplementationOnce(() => firstImage.promise);
+	let canStart = false;
+	vi.useFakeTimers();
+	vi.setSystemTime(start);
+	const refreshes = new CustomGraphicsRefreshes({ get: () => definition, timeZone: 'UTC' }, () => canStart, Date.now, undefined, render);
+	try {
+		refreshes.watch({ ...target('first', id, start), idle: true });
+		refreshes.watch({ ...target('second', id, start), idle: true });
+		await vi.advanceTimersByTimeAsync(customGraphicsHorizon());
+		expect(render).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+		canStart = true;
+		refreshes.wake();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(render).toHaveBeenCalledTimes(1);
+		firstImage.resolve(Buffer.from('first'));
+		await vi.advanceTimersByTimeAsync(2);
+		expect(render).toHaveBeenCalledTimes(2);
+	}
+	finally {
+		refreshes.close();
+		vi.useRealTimers();
+	}
+});
 
 it.each(['hide', 'last-known'] as const)('shares endpoint reads across distinct contexts and recovers after interval failure with %s', async onFailure => {
 	const id = randomUUID();

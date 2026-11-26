@@ -419,7 +419,12 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 	}
 
 	/** Give opening posters first use of the idle slot, then prepare the requested artwork. */
-	function preparePosters(targets: WeatherPosterDemand[], canStart: boolean, now: number): Promise<Buffer | undefined> | undefined {
+	function preparePosters(
+		targets: WeatherPosterDemand[],
+		canStart: boolean,
+		now: number,
+		revisit?: (at: number) => void,
+	): Promise<Buffer | undefined> | undefined {
 		if (!rasters || !canStart && targets.length) {
 			return undefined;
 		}
@@ -437,8 +442,14 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 				continue;
 			}
 			styles.add(selection);
-			const view = select(settings, at)?.view;
+			const selected = select(settings, at);
+			const view = selected?.view;
 			if (view) {
+				for (const changeAt of [selected.recheckAt, selected.nextProjectionAt]) {
+					if (changeAt > at && changeAt < demand.finish) {
+						revisit?.(changeAt);
+					}
+				}
 				const parts: readonly (WeatherComponent | undefined)[] = demand.components ? weatherComponents : [undefined];
 				for (const component of parts) {
 					const part = component ? { ...settings, component } : settings;
@@ -476,7 +487,12 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 			return undefined;
 		}
 		for (const [key, render] of needed) {
-			if (rasters.hasPoster(key) || (retryPosters.get(key) ?? -Infinity) > now) {
+			if (rasters.hasPoster(key)) {
+				continue;
+			}
+			const retry = retryPosters.get(key) ?? -Infinity;
+			if (retry > now) {
+				revisit?.(retry);
 				continue;
 			}
 			const controller = new AbortController();
@@ -680,9 +696,12 @@ export async function createWeatherSampleRenderer(serverTimeZone: string) {
 }
 
 /** Open a signed loopback weather renderer. Provider requests remain outside the frame path. */
-export async function openGraphicsWeather(coordinator?: WeatherFrameCache & Pick<WeatherDemandCoordinator, 'warm'>, serverTimeZone?: string) {
+export async function openGraphicsWeather(
+	coordinator?: WeatherFrameCache & Pick<WeatherDemandCoordinator, 'warm'> & Partial<Pick<WeatherDemandCoordinator, 'wake'>>,
+	serverTimeZone?: string,
+) {
 	const secret = randomBytes(32);
-	const rasters = new WeatherRasters();
+	const rasters = new WeatherRasters(() => coordinator?.wake?.());
 	const animation = new WeatherAnimationCache();
 	const { frames, preparePosters } = await createWeatherFrames(serverTimeZone, coordinator, rasters, animation);
 	const active = new Set<AbortController>();

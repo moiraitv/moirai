@@ -87,3 +87,35 @@ it('returns graphics metadata for committed primary spans and authored rolls wit
 	expect(result.graphics?.segments[1]).toMatchObject({ role: 'filler', airing: roll.airing });
 	expect(result.graphics?.segments[0]).not.toHaveProperty('playbackPath');
 });
+
+it('limits track selection to the runway while keeping channel-wide credit mode', async () => {
+	const channel = channelSchema.parse({ id: '00000000-0000-4000-8000-000000000001', number: '1', name: 'Window', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' });
+	const parts = ['/first.mp4', '/second.mp4', '/third.mp4'];
+	const segment = { id: 'film', channelId: channel.id, mediaItemId: 'film-media', playbackPath: parts[0], role: 'primary', title: 'Film',
+		start: '2026-01-01T09:00:00Z', finish: '2026-01-01T12:00:00Z', sourceStartSeconds: 0, sourceFinishSeconds: 10_800,
+		playbackParts: parts.map(playbackPath => ({ playbackPath, durationSeconds: 3600 })) } as TimelineSegment;
+	const future = { ...segment, id: 'later', mediaItemId: 'later-media', programId: 'credits',
+		start: '2026-01-01T17:00:00Z', finish: '2026-01-01T20:00:00Z' };
+	const guide = { timeZone: 'UTC', startDate: '2026-01-01', days: 1,
+		channels: [{ channelId: channel.id, preview: { segments: [segment, future] } }] } as ScheduleGuide;
+	vi.spyOn(guides, 'readCommittedChannelScheduleGuide').mockResolvedValue(guide);
+	const audioMetadata = vi.fn(async () => new Map(parts.map((file, index) => [file, { streams: [{ type: 'video', index }] }])));
+	const repository = { graphics: { assignments: () => new Map() }, getChannel: async () => channel,
+		getPlaybackSettings: async () => playbackSettingsSchema.parse({}), audioMetadata,
+		listPrograms: async () => [{ id: 'credits', config: { subtitlePreferences: { creditsTemplateId: 'future-template' } } }],
+	} as unknown as Repository;
+	const reader = new PlayoutPreparationReader(repository);
+	const request = { channelId: channel.id, startDate: '2026-01-01', days: 1, timeZone: 'UTC',
+		window: { start: Date.parse('2026-01-01T10:15:00Z'), finish: Date.parse('2026-01-01T11:15:00Z') } };
+	const preparation = await reader.read({ ...request, kind: 'playout-preparation' }) as PlayoutPreparation;
+	expect(preparation.guide.channels[0]?.preview.segments).toEqual([]);
+	expect(preparation.subtitleMode).toBe('burn');
+	const { files } = await reader.read({ ...request, kind: 'playout-documents' }) as PreparedPlayoutDocuments;
+	const items = JSON.parse([...files.values()][0]!).items;
+	expect(audioMetadata).toHaveBeenCalledExactlyOnceWith([segment.mediaItemId]);
+	expect(items.map((item: { source: { path: string }; tracks: { video: { stream_index: number } }; finish: string }) =>
+		[item.source.path, item.tracks.video.stream_index, Date.parse(item.finish)])).toEqual([
+		[parts[1], 1, Date.parse('2026-01-01T11:00:00Z')],
+		[parts[2], 2, Date.parse('2026-01-01T12:00:00Z')],
+	]);
+});

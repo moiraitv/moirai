@@ -884,6 +884,7 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 		rangeStart: string,
 		rangeEnd: string,
 		channelId?: string,
+		includeCursorState = true,
 	): Promise<MaterializedSegmentRecord[]> {
 		const range = and(
 			gt(instantMilliseconds(materializedTimelineSegments.finishesAt), Date.parse(rangeStart)),
@@ -893,8 +894,9 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 		const rows = await this.db
 			.select({
 				...timelineSegmentColumns,
-				stateDelta: materializedTimelineSegments.stateDelta,
-				continuation: materializedTimelineSegments.continuation,
+				...(includeCursorState && {
+					stateDelta: materializedTimelineSegments.stateDelta, continuation: materializedTimelineSegments.continuation,
+				}),
 			})
 			.from(materializedTimelineSegments)
 			.where(range)

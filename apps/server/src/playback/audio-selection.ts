@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { parseRemotePlaybackReference, type AudioPreferences, type Channel, type ScheduleGuide, type SchedulingProgram, type TimelineSegment } from '@moirai/shared';
 import type { Repository } from '../repository/index.js';
 import { displayedVideoGeometry, type DisplayedVideoGeometry } from '../media/video-geometry.js';
+import { playoutPartIndexes, type PlayoutWindow } from './playout-window.js';
 import { primaryVideoStream } from '../media/video-stream.js';
 import { subtitleLanguageKey } from './subtitle-selection.js';
 
@@ -26,6 +27,7 @@ export interface PreparedMediaStreams {
 	audio: PreparedAudio;
 	video: PreparedAudio;
 	remoteVideoGeometry: RemoteVideoGeometry;
+	retry?: boolean;
 }
 
 /** Selected video geometry for remote library files, in physical part order for each segment. */
@@ -109,7 +111,7 @@ export function selectAudio(metadata: unknown, preferences: AudioPreferences): n
 }
 
 /** Select indexed streams in bounded batches, preserving worker defaults if preparation fails. */
-export async function prepareMediaStreams(repository: Repository, channel: Channel, guide: ScheduleGuide, programs: SchedulingProgram[], defaults: AudioPreferences = {}): Promise<PreparedMediaStreams> {
+export async function prepareMediaStreams(repository: Repository, channel: Channel, guide: ScheduleGuide, programs: SchedulingProgram[], defaults: AudioPreferences = {}, window?: PlayoutWindow): Promise<PreparedMediaStreams> {
 	const result: PreparedMediaStreams = { audio: new Map(), video: new Map(), remoteVideoGeometry: new Map() };
 	const preferences = new Map(programs.map((program) => [program.id, program.config.audioPreferences ?? {}]));
 	const selected = guide.channels.flatMap((entry) => entry.preview.segments)
@@ -124,8 +126,9 @@ export async function prepareMediaStreams(repository: Repository, channel: Chann
 		const audioByPath = new Map<string, number | null>();
 		for (const { segment, preference } of selected) {
 			const paths = segment.playbackParts?.length ? segment.playbackParts.map((part) => part.playbackPath) : [segment.playbackPath];
-			result.audio.set(segment.id, paths.map(file => {
-				if (!file) {
+			const parts = playoutPartIndexes(segment, window);
+			result.audio.set(segment.id, paths.map((file, index) => {
+				if (!file || (parts && !parts.has(index))) {
 					return null;
 				}
 				const key = JSON.stringify([file, preference.language ?? null, preference.title ?? null]);
@@ -136,7 +139,7 @@ export async function prepareMediaStreams(repository: Repository, channel: Chann
 			}));
 			let remoteGeometry: Array<DisplayedVideoGeometry | null> | undefined;
 			result.video.set(segment.id, paths.map((file, index) => {
-				if (!file) {
+				if (!file || (parts && !parts.has(index))) {
 					return null;
 				}
 				if (!videoByPath.has(file)) {
@@ -159,6 +162,7 @@ export async function prepareMediaStreams(repository: Repository, channel: Chann
 	}
 	catch {
 		// Optional preferences must not prevent publication of playable media.
+		result.retry = true;
 		return result;
 	}
 	return result;

@@ -11,7 +11,7 @@ import { createWeatherSampleRenderer, openGraphicsWeather } from '@server/graphi
 import { loadWeatherArt, rasterWeather, WeatherAnimationCache, weatherArtworkFrames, weatherLoopFrameMs, weatherLoopFrames, WeatherRasterCache, weatherRasterBytes } from '@server/graphics/weather-art.js';
 import * as weatherArt from '@server/graphics/weather-art.js';
 import { runGraphicsProcess } from '@server/graphics/assets.js';
-import { retryWeather, WeatherDemandCoordinator, weatherAppearance, WEATHER_ATTEMPT_MS, WEATHER_LEAD_MS, WEATHER_PREFETCH_MS, WEATHER_PREFETCH_SCAN_MS, WEATHER_READY_LEAD_MS, type WeatherLayer } from '@server/weather/demand.js';
+import { retryWeather, WeatherDemandCoordinator, weatherAppearance, WEATHER_ATTEMPT_MS, WEATHER_LEAD_MS, WEATHER_PREFETCH_MS, WEATHER_READY_LEAD_MS, type WeatherLayer } from '@server/weather/demand.js';
 import { normalizeWeatherKit, WeatherKit, WeatherProviderError } from '@server/weather/weatherkit.js';
 import { solarDay } from '@server/weather/solar.js';
 
@@ -146,7 +146,7 @@ describe('weather products and scheduled demand', () => {
 			const demand = { start: scheduled, finish: scheduled + 720_000, layer: { ...layer, timing: { mode: 'always' } as const } };
 			coordinator.replace('unwatched', [demand]);
 			expect(fetch).not.toHaveBeenCalled();
-			now += WEATHER_PREFETCH_SCAN_MS;
+			now = scheduled - WEATHER_PREFETCH_MS;
 			const fetchedAt = now;
 			coordinator.tick();
 			coordinator.replace('another-channel', [demand]);
@@ -165,6 +165,110 @@ describe('weather products and scheduled demand', () => {
 		}
 		finally {
 			coordinator.close();
+		}
+	});
+
+	it('parks weather without demand and wakes when a delayed appearance enters the hour-ahead window', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(start);
+		const fetch = vi.fn(async () => observations(Date.now()));
+		const coordinator = new WeatherDemandCoordinator({ active: () => ({ refreshMinutes: config.refreshMinutes, fetch }), available: () => true });
+		try {
+			coordinator.start();
+			expect(vi.getTimerCount()).toBe(0);
+			const tick = vi.spyOn(coordinator, 'tick');
+			const phase = 120_000;
+			const begins = start + WEATHER_PREFETCH_MS;
+			const timing = { mode: 'once', phase, hold: 60_000, fade: 0 } as const;
+			coordinator.replace('idle', [{ start: begins, finish: begins + phase + timing.hold, layer: { ...layer, timing } }]);
+			tick.mockClear();
+			await vi.advanceTimersByTimeAsync(phase - 1);
+			expect(tick).not.toHaveBeenCalled();
+			expect(fetch).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			coordinator.replace('idle', []);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(vi.getTimerCount()).toBe(0);
+		}
+		finally {
+			coordinator.close();
+			vi.useRealTimers();
+		}
+	});
+
+	it('refreshes on-air weather at its freshness deadline and parks after airtime', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(start);
+		const fetch = vi.fn(async () => observations(Date.now()));
+		const coordinator = new WeatherDemandCoordinator({ active: () => ({ refreshMinutes: config.refreshMinutes, fetch }), available: () => true });
+		try {
+			coordinator.start();
+			const readyMargin = WEATHER_READY_LEAD_MS + 3 * WEATHER_ATTEMPT_MS + 3_000 + 7_000 + 1_000;
+			const due = config.refreshMinutes * 60_000 - readyMargin;
+			const finish = start + config.refreshMinutes * 60_000 + 1;
+			coordinator.replace('on-air', [{ start, finish, layer: { ...layer, timing: { mode: 'always' } } }]);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(due - 1);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(finish - Date.now());
+			expect(vi.getTimerCount()).toBe(0);
+		}
+		finally {
+			coordinator.close();
+			vi.useRealTimers();
+		}
+	});
+
+	it('wakes on the provider cooldown and only prepares a poster once readings arrive', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(start);
+		const retryAfter = 100_000;
+		const fetch = vi.fn(async () => observations(Date.now())).mockRejectedValueOnce(new WeatherProviderError(401, retryAfter));
+		const coordinator = new WeatherDemandCoordinator({ active: () => ({ refreshMinutes: config.refreshMinutes, fetch }), available: () => true });
+		const render = vi.fn(async () => {});
+		coordinator.preparePosters = targets => targets.length && coordinator.read(layer.weather, targets[0]!.at) && !render.mock.calls.length
+			? render() : undefined;
+		try {
+			coordinator.start();
+			coordinator.replace('on-air', [{ start, finish: start + 2 * retryAfter, size: { width: 160, height: 90 },
+				layer: { ...layer, timing: { mode: 'always' } } }]);
+			await vi.advanceTimersByTimeAsync(retryAfter - 1);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(render).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(2);
+			expect(render).toHaveBeenCalledOnce();
+			coordinator.replace('on-air', []);
+			expect(vi.getTimerCount()).toBe(0);
+		}
+		finally {
+			coordinator.close();
+			vi.useRealTimers();
+		}
+	});
+
+	it('coalesces closely spaced weather appearance deadlines', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(start);
+		const coordinator = new WeatherDemandCoordinator({ active: () => undefined, available: () => true });
+		try {
+			coordinator.start();
+			const tick = vi.spyOn(coordinator, 'tick');
+			const timing = { mode: 'periodic', clock: 'content', phase: 0, hold: 5, fade: 5, frequency: 20 } as const;
+			coordinator.replace('on-air', [{ start, finish: start + 10_000, layer: { ...layer, timing } }]);
+			tick.mockClear();
+			await vi.advanceTimersByTimeAsync(999);
+			expect(tick).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(tick).toHaveBeenCalledOnce();
+		}
+		finally {
+			coordinator.close();
+			vi.useRealTimers();
 		}
 	});
 

@@ -28,6 +28,7 @@ interface PlayoutDocument {
 interface DecoratedPlayout {
 	files: Map<string, string>;
 	issue?: string;
+	retry: boolean;
 	used: Map<string, number>;
 	rtspSizes: Map<string, GraphicsSize>;
 	rtspGraphics: Map<string, PublishedRtspGraphics>;
@@ -89,9 +90,11 @@ export async function decorateGraphics(
 	remote?: RemoteMediaPublishOptions,
 	remoteVideoGeometry?: RemoteVideoGeometry,
 	custom?: Pick<CustomGraphicsCanvas, 'layer' | 'resume'>,
+	keepFrom = Date.now(),
 ): Promise<DecoratedPlayout> {
 	const started = performance.now();
 	let issue: string | undefined;
+	let retry = false;
 	const segmentById = new Map(segments.map(segment => [segment.id, segment]));
 	const renderPresets = new Map([...presets].map(([id, { document, assets }]) => [id, { layers: graphicsRenderLayers(document.layers), assets }]));
 	const output = new Map<string, string>();
@@ -107,7 +110,8 @@ export async function decorateGraphics(
 
 	const documents = [...files].map(([filename, json]) => ({ filename, document: JSON.parse(json) as PlayoutDocument }));
 	const candidates = documents.flatMap(({ filename, document }) => document.items
-		.filter(item => Date.parse(item.finish) > now).map(item => ({ filename, item })));
+		.filter(item => Date.parse(item.finish) > keepFrom).map(item => ({ filename, item })))
+		.sort((left, right) => Number(Date.parse(left.item.finish) <= now) - Number(Date.parse(right.item.finish) <= now));
 	for (const { filename, item } of candidates) {
 		// Physical parts and daily clips append their identifiers to the original segment ID.
 		const suffix = /:\d{4}-\d{2}-\d{2}(?::(\d+))?$/u.exec(item.id);
@@ -134,6 +138,7 @@ export async function decorateGraphics(
 			const labelsDelayed = needsLabels && contexts !== undefined && !preparedContext;
 			const layers = labelsDelayed ? preset.layers.filter(layer => !needsGraphicsContext(layer)) : preset.layers;
 			if (labelsDelayed) {
+				retry = true;
 				issue ??= 'Graphics guide labels are still being prepared';
 			}
 			const primary = item.source?.path ? { path: item.source.path, streamIndex: item.tracks?.video?.stream_index ?? null } : undefined;
@@ -150,6 +155,7 @@ export async function decorateGraphics(
 						continue;
 					}
 					if (!preparedContext) {
+						retry = true;
 						issue ??= 'Custom Layer program context is still being prepared.';
 						continue;
 					}
@@ -177,6 +183,7 @@ export async function decorateGraphics(
 							customCanvases.set(filename, canvases);
 						}
 						else if (!canvas && canvas !== null) {
+							retry ||= Boolean(custom);
 							issue ??= 'A Custom Layer is still being prepared.';
 						}
 					}
@@ -245,6 +252,7 @@ export async function decorateGraphics(
 							}
 						}
 						else if (prepared === undefined) {
+							retry ||= Boolean(weather);
 							issue ??= 'The weather overlay is still being prepared.';
 						}
 					}
@@ -255,6 +263,7 @@ export async function decorateGraphics(
 				}
 				if (layer.kind === 'clock') {
 					if (remainingBudget(started, live) <= 0) {
+						retry = true;
 						issue ??= 'Some graphics are still being prepared';
 						continue;
 					}
@@ -268,6 +277,7 @@ export async function decorateGraphics(
 							|| (layer.withinSource && channel.video.scalingMode === 'scale_and_pad');
 						const canvas = needsProbe ? await prepareWithinBudget(started, live, prepare) : await prepare();
 						if (canvas === undefined) {
+							retry = true;
 							issue ??= 'Some graphics are still being prepared';
 						}
 						if (canvas) {
@@ -292,6 +302,7 @@ export async function decorateGraphics(
 							() => advanced ? transformed(layer, duration) : prepareGraphicsLayer(root, layer, preset.assets, context, duration, snapshots, channel.video, probe, channel.ffmpegPath),
 						);
 						if (prepared === undefined) {
+							retry = true;
 							issue ??= 'Some graphics are still being prepared';
 							continue;
 						}
@@ -308,6 +319,7 @@ export async function decorateGraphics(
 					}
 				}
 				catch (error) {
+					retry ||= error instanceof GraphicsSnapshotBusyError;
 					issue ??= error instanceof GraphicsSnapshotBusyError ? 'Some graphics are still being prepared'
 						: error instanceof GraphicsAttachmentBoundsUnavailable ? error.message
 							: 'An overlay could not be prepared. Check its assets and template in Graphics.';
@@ -321,6 +333,7 @@ export async function decorateGraphics(
 		const size = await prepareWithinBudget(started, live, () => graphicsDimensions(file, /\.(?:mkv|mp4|webm)$/iu.test(file), channel.ffprobePath ?? ffprobe)
 			.catch(() => null));
 		if (size === undefined) {
+			retry = true;
 			break;
 		}
 		if (size?.width && size.height) {
@@ -346,5 +359,5 @@ export async function decorateGraphics(
 		validateEtvDocument('playout', published);
 		output.set(filename, `${JSON.stringify(published, null, 2)}\n`);
 	}
-	return { files: output, used, rtspSizes, rtspGraphics, weatherDemands, customCanvases, ...(issue ? { issue } : {}) };
+	return { files: output, used, rtspSizes, rtspGraphics, weatherDemands, customCanvases, retry, ...(issue ? { issue } : {}) };
 }

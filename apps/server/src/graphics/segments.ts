@@ -1,5 +1,6 @@
 import { prepareGraphicsContexts } from './context.js';
 import type { GraphicsListingWindow } from './guide-listings.js';
+import { intersectsPlayout, type PlayoutWindow } from '../playback/playout-window.js';
 import { needsCustomGraphicsContext, needsGraphicsContext } from './render.js';
 import type { Repository } from '../repository/index.js';
 import { graphicsRenderLayers, type Channel, type GraphicsAssignment, type GraphicsContext, type TimelineSegment } from '@moirai/shared';
@@ -117,13 +118,14 @@ export async function preparePlayoutGraphicsLabels(
 	publicUrl: string,
 	budgetMs: number | (() => number),
 	window?: GraphicsListingWindow,
+	playout?: PlayoutWindow,
 ): Promise<PlayoutGraphics | undefined> {
-	const graphics = preparePlayoutGraphics(repository.graphics, channel, committed);
+	const graphics = preparePlayoutGraphics(repository.graphics, channel, playout ? committed.filter(segment => intersectsPlayout(segment, playout)) : committed);
 	if (!graphics) {
 		return undefined;
 	}
 
-	const now = Date.now();
+	const now = playout?.start ?? Date.now();
 	const textPresets = new Set([...graphics.presets].flatMap(([id, preset]) =>
 		graphicsRenderLayers(preset.document.layers).some(needsGraphicsContext) ? [id] : []));
 	const customPresets = new Set([...graphics.presets].flatMap(([id, preset]) =>
@@ -145,7 +147,7 @@ export async function preparePlayoutGraphicsLabels(
 			timeZone,
 			publicUrl,
 			() => (typeof budgetMs === 'number' ? budgetMs : budgetMs()) - (performance.now() - started),
-			{ ...(window ? { window } : {}), playout: true },
+			{ ...(window ? { window } : {}), playout: true, playoutThrough: playout?.finish },
 		);
 	}
 	catch {

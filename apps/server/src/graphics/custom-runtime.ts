@@ -120,6 +120,7 @@ export class CustomGraphicsRuntime {
 	private version = 0;
 	private readonly previewing = new Set<'explicit' | 'layout'>();
 	private readonly lifetime = new AbortController();
+	private readonly listeners = new Set<() => void>();
 
 	constructor(private readonly repository: CustomGraphicsRepository, readonly timeZone: string) {
 		this.reload();
@@ -128,6 +129,14 @@ export class CustomGraphicsRuntime {
 	/** Read the committed generation without a database lookup on the frame or refresh path. */
 	get(id: string): CustomGraphicsDefinition | undefined {
 		return this.definitions.get(id);
+	}
+
+	/** Notify live graphics when the set of committed definitions changes. */
+	subscribe(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
 	}
 
 	/** List safe, named references in the repository's canonical order. */
@@ -181,11 +190,13 @@ export class CustomGraphicsRuntime {
 	/** Stop HTTP and sandbox work when the application closes. */
 	close(): void {
 		this.lifetime.abort();
+		this.listeners.clear();
 	}
 
 	/** Preserve unchanged generations and abort attempts attached to edited definitions. */
 	private reload(): void {
 		const next = new Map<string, CustomGraphicsDefinition>();
+		const previousVersion = this.version;
 		for (const record of this.repository.all()) {
 			const previous = this.definitions.get(record.id);
 			const same = previous && JSON.stringify(previous.record) === JSON.stringify(record);
@@ -196,7 +207,13 @@ export class CustomGraphicsRuntime {
 				previous.controller.abort();
 			}
 		}
+		const changed = next.size !== this.definitions.size || this.version !== previousVersion;
 		this.definitions = next;
+		if (changed) {
+			for (const listener of this.listeners) {
+				listener();
+			}
+		}
 	}
 
 	/** Fail safely when a definition moved or was removed while a draft was open. */

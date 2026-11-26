@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { channelCreateSchema, FALLBACK_FILLER_MIN_DURATION_MILLISECONDS, remotePlaybackReference, type Channel, type ScheduleGuide } from '@moirai/shared';
 import { buildEtvPlayoutFiles } from '@server/playback/playout-output.js';
+import { PLAYOUT_READER_GRACE_MS, PLAYOUT_RUNWAY_MS } from '@server/playback/playout-window.js';
 
 /** Build a channel with validated normalization defaults. */
 function channel(): Channel {
@@ -36,6 +37,24 @@ function sourceOffsetAt(document: { items: Array<{
 }
 
 describe('ErsatzTV playout output', () => {
+	it.each([
+		['UTC', '2026-08-23', '2026-08-23T23:40:00Z'],
+		['America/Los_Angeles', '2026-03-08', '2026-03-08T09:30:00Z'],
+		['America/Los_Angeles', '2026-11-01', '2026-11-01T08:30:00Z'],
+	])('preserves fallback fragment IDs and offsets for a rolling window in %s starting on %s', (timeZone, startDate, instant) => {
+		const configured = channel();
+		const guide: ScheduleGuide = { timeZone, startDate, days: 3, requestedDays: 3, segmentLimitApplied: false, channels: [] };
+		const now = Date.parse(instant);
+		const window = { start: now - PLAYOUT_READER_GRACE_MS, finish: now + PLAYOUT_RUNWAY_MS };
+		const assets = fallback(configured, { durationMilliseconds: 392_133 });
+		const complete = buildEtvPlayoutFiles([configured], guide, assets);
+		const rolling = buildEtvPlayoutFiles([configured], guide, assets, undefined, undefined, undefined, undefined, window);
+		const upcoming = (text: string) => JSON.parse(text).items.filter(({ start, finish }: { start: string; finish: string }) =>
+			Date.parse(start) < window.finish && Date.parse(finish) > window.start);
+		const expected = [...complete].map(([filename, content]) => [filename, upcoming(content)] as const).filter(([, items]) => items.length);
+		expect([...rolling].map(([filename, content]) => [filename, JSON.parse(content).items])).toEqual(expected);
+	});
+
 	it('splits cross-midnight media into non-overlapping daily files with continued offsets', () => {
 		const configured = channel();
 		const guide: ScheduleGuide = {

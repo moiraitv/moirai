@@ -1,6 +1,7 @@
 import { weatherLastKnownUntil, type WeatherPresentation, type WeatherProduct, type WeatherSnapshot } from '@moirai/shared';
 import type { GraphicsLayer, GraphicsSize } from '@moirai/shared';
 import { setTimeout as delay } from 'node:timers/promises';
+import { DeadlineWakeup } from '../deadline-wakeup.js';
 import type { ActiveWeatherSource, WeatherRegistry } from './registry.js';
 import { canonicalWeatherLocation, WeatherProviderError, weatherProviderStatus } from './weatherkit.js';
 
@@ -25,10 +26,10 @@ export interface WeatherPosterDemand {
 export const WEATHER_LEAD_MS = 120_000;
 /** Populate snapshots for weather scheduled within the next hour. */
 export const WEATHER_PREFETCH_MS = 60 * 60_000;
-/** Rebuild hour-ahead demand as the window moves. */
-export const WEATHER_PREFETCH_SCAN_MS = 30_000;
-/** Stagger poster selection while allowing new readings and publications to wake it sooner. */
-const posterScanMs = 5_000;
+/** Stagger successive background poster renders. */
+const posterSpacingMs = 5_000;
+/** Coalesce densely spaced scheduled deadlines within the former weather cadence. */
+const weatherWakeSpacingMs = 1_000;
 /** Leave the engine work-ahead and graphics preparation time before airtime. */
 export const WEATHER_READY_LEAD_MS = 50_000;
 /** An unsuccessful attempt has time to wait for the provider and parse its products. */
@@ -119,17 +120,24 @@ export function weatherOpacity(appearance: WeatherAppearance, instant: number): 
 }
 
 /** Find a full-opacity frame in the current or next imminent appearance. */
-function posterInstant(demand: WeatherDemand, appearance: WeatherAppearance, now: number): number | undefined {
+function posterInstant(demand: WeatherDemand, appearance: WeatherAppearance, now: number, revisit: (at: number) => void): number | undefined {
 	const at = Math.max(now, appearance.start, appearance.origin + appearance.fade);
-	if (at <= now + WEATHER_LEAD_MS && weatherOpacity(appearance, at) === 1) {
-		return at;
+	if (weatherOpacity(appearance, at) === 1) {
+		revisit(appearance.end - appearance.fade + Number(appearance.fade > 0));
+		if (at <= now + WEATHER_LEAD_MS) {
+			return at;
+		}
+		revisit(at - WEATHER_LEAD_MS);
 	}
 	const next = demand.layer.timing.mode === 'periodic' ? weatherAppearance(demand, appearance.finish) : undefined;
 	if (!next) {
 		return undefined;
 	}
 	const nextAt = Math.max(next.start, next.origin + next.fade);
-	return nextAt <= now + WEATHER_LEAD_MS && weatherOpacity(next, nextAt) === 1 ? nextAt : undefined;
+	if (weatherOpacity(next, nextAt) === 1) {
+		revisit(nextAt - WEATHER_LEAD_MS);
+		return nextAt <= now + WEATHER_LEAD_MS ? nextAt : undefined;
+	}
 }
 
 /** Canonical key shared across channels, layers, and refresh attempts. */
@@ -262,10 +270,11 @@ export class WeatherDemandCoordinator {
 	private hourly: ScheduledWeather[] = [];
 	private scanAt = -Infinity;
 	private postersAt = -Infinity;
-	private timer: NodeJS.Timeout | undefined;
+	private readonly wakeup: DeadlineWakeup;
+	private running = false;
 	private settingsRevision = 0;
 	/** Offer current and imminent committed rasters to the live renderer. */
-	preparePosters?: (targets: WeatherPosterDemand[], now: number) => void;
+	preparePosters?: (targets: WeatherPosterDemand[], now: number, revisit: (at: number) => void) => Promise<unknown> | undefined;
 
 	/** Distinguish snapshots held by existing streams across settings changes. */
 	get revision(): number {
@@ -281,7 +290,9 @@ export class WeatherDemandCoordinator {
 		private readonly settings: Pick<WeatherRegistry, 'active' | 'available'>,
 		private readonly now = Date.now,
 		private readonly onUnavailable?: (diagnostic: WeatherUnavailableDiagnostic) => void,
-	) {}
+	) {
+		this.wakeup = new DeadlineWakeup(() => this.tick(), now);
+	}
 
 	/** Identify channels whose committed graphics reference the changed source. */
 	channelsUsingSource(id: string): string[] {
@@ -296,10 +307,17 @@ export class WeatherDemandCoordinator {
 		return minutes === undefined ? undefined : minutes * 60_000;
 	}
 
-	/** Start checking only committed demand, including channels without a worker. */
+	/** Enable deadline wakes for committed demand, including channels without a worker. */
 	start(): void {
-		this.timer ??= setInterval(() => this.tick(), 1_000);
-		this.timer.unref();
+		this.running = true;
+		this.wake();
+	}
+
+	/** Reconsider committed demand after a reader, provider result, or available slot changes it. */
+	wake(): void {
+		if (this.running && this.channels.size) {
+			this.wakeup.sooner();
+		}
 	}
 
 	/** Replace one channel's registered appearances only after publication. */
@@ -351,8 +369,8 @@ export class WeatherDemandCoordinator {
 
 	/** Stop coordinator work and prevent requests from publishing after shutdown. */
 	close(): void {
-		clearInterval(this.timer);
-		this.timer = undefined;
+		this.running = false;
+		this.wakeup.schedule(Infinity);
 		this.channels.clear();
 		this.invalidate();
 	}
@@ -432,9 +450,13 @@ export class WeatherDemandCoordinator {
 	/** Ask for a cold-tune refresh without delaying the frame path. */
 	warm(demand: WeatherDemand, instant: number): void {
 		const appearance = weatherAppearance(demand, instant);
-		const settings = this.settings.active(demand.layer.weather.source);
 		const now = this.now();
-		if (!settings || !appearance || appearance.start > now + WEATHER_LEAD_MS) {
+		if (!appearance || appearance.start > now + WEATHER_LEAD_MS) {
+			return;
+		}
+		this.wake();
+		const settings = this.settings.active(demand.layer.weather.source);
+		if (!settings) {
 			return;
 		}
 		this.promote(demand.layer.weather);
@@ -447,12 +469,19 @@ export class WeatherDemandCoordinator {
 	/** Check schedule eligibility and admit the earliest useful refreshes first. */
 	tick(): void {
 		const now = this.now();
+		let next = Infinity;
+		const revisit = (at: number) => {
+			if (at > now) {
+				next = Math.min(next, at);
+			}
+		};
 		const pending = new Map<string, Refresh>();
 		const posters: WeatherPosterDemand[] = [];
 		const planPosters = this.preparePosters && now >= this.postersAt ? this.preparePosters : undefined;
 		if (now >= this.scanAt) {
 			this.discoverHourly(now);
 		}
+		revisit(this.scanAt);
 
 		// Keep last-known products while dropping expired cache and retry bookkeeping.
 		for (const [key, snapshot] of this.cache) {
@@ -475,11 +504,12 @@ export class WeatherDemandCoordinator {
 		}
 
 		// Prepare imminent demand first, promoting matching speculative work in place.
-		for (const { demand, appearance } of this.appearances(now, WEATHER_LEAD_MS)) {
+		for (const { demand, appearance } of this.appearances(now, WEATHER_LEAD_MS, revisit)) {
+			revisit(appearance.finish);
 			const weather = demand.layer.weather;
 			this.promote(weather);
 			if (planPosters && demand.size) {
-				const at = posterInstant(demand, appearance, now);
+				const at = posterInstant(demand, appearance, now, revisit);
 				if (at !== undefined) {
 					posters.push({ demand: { ...demand, size: demand.size }, at });
 				}
@@ -488,11 +518,14 @@ export class WeatherDemandCoordinator {
 			if (!settings) {
 				continue;
 			}
-			let candidate = this.candidate(weather, appearance, settings, now, now + freshnessLead);
+			let candidate = this.candidate(weather, appearance, settings, now, now + freshnessLead, revisit, freshnessLead);
 			if (!candidate && demand.layer.timing.mode === 'periodic' && appearance.start <= now) {
 				const next = weatherAppearance(demand, appearance.finish);
-				if (next && next.start <= now + WEATHER_LEAD_MS) {
-					candidate = this.candidate(weather, next, settings, now, next.start);
+				if (next) {
+					revisit(next.start - WEATHER_LEAD_MS);
+					if (next.start <= now + WEATHER_LEAD_MS) {
+						candidate = this.candidate(weather, next, settings, now, next.start, revisit);
+					}
 				}
 			}
 			if (candidate && candidate.airtime < (pending.get(candidate.key)?.airtime ?? Infinity)) {
@@ -508,23 +541,39 @@ export class WeatherDemandCoordinator {
 				break;
 			}
 		}
-		this.prefetchHourly(now);
+		this.prefetchHourly(now, revisit);
 		if (planPosters) {
-			this.postersAt = now + posterScanMs;
-			planPosters(posters.sort((first, second) => first.at - second.at), now);
+			const job = planPosters(posters.sort((first, second) => first.at - second.at), now, revisit);
+			if (job) {
+				this.postersAt = now + posterSpacingMs;
+				void job.then(() => this.wake(), () => this.wake());
+			}
+		}
+		else {
+			revisit(this.postersAt);
+		}
+		if (this.running) {
+			this.wakeup.schedule(Math.max(next, now + weatherWakeSpacingMs));
 		}
 	}
 
-	/** Walk only the part of each committed schedule inside the requested horizon. */
-	private *appearances(now: number, lead: number): Generator<ScheduledWeather> {
+	/** Visit the visible portion of each schedule and track when more demand enters the horizon. */
+	private *appearances(now: number, lead: number, revisit: (at: number) => void): Generator<ScheduledWeather> {
 		for (const items of this.channels.values()) {
 			for (const demand of items) {
 				if (demand.start > now + lead) {
+					revisit(demand.start - lead);
 					break;
 				}
 				const appearance = weatherAppearance(demand, now);
-				if (appearance && appearance.start <= now + lead) {
+				if (!appearance) {
+					continue;
+				}
+				if (appearance.start <= now + lead) {
 					yield { demand, appearance };
+				}
+				else {
+					revisit(appearance.start - lead);
 				}
 			}
 		}
@@ -532,8 +581,20 @@ export class WeatherDemandCoordinator {
 
 	/** Keep the earliest appearance per location and product between hour-ahead scans. */
 	private discoverHourly(now: number): void {
+		for (const [channel, items] of this.channels) {
+			const upcoming = items.filter(demand => demand.finish > now);
+			if (!upcoming.length) {
+				this.channels.delete(channel);
+			}
+			else if (upcoming.length < items.length) {
+				this.channels.set(channel, upcoming);
+			}
+		}
+		this.scanAt = Infinity;
 		const keys = new Map<string, ScheduledWeather>();
-		for (const scheduled of this.appearances(now, WEATHER_PREFETCH_MS)) {
+		for (const scheduled of this.appearances(now, WEATHER_PREFETCH_MS, at => {
+			this.scanAt = Math.min(this.scanAt, at);
+		})) {
 			const weather = scheduled.demand.layer.weather;
 			const solar = weather.fields.some(field => field === 'sunrise' || field === 'sunset');
 			const key = locationKey(weather) + ':' + primaryProduct(weather) + ':' + solar;
@@ -542,7 +603,9 @@ export class WeatherDemandCoordinator {
 			}
 		}
 		this.hourly = [...keys.values()].sort((first, second) => first.appearance.start - second.appearance.start);
-		this.scanAt = now + WEATHER_PREFETCH_SCAN_MS;
+		for (const { appearance } of this.hourly) {
+			this.scanAt = Math.min(this.scanAt, appearance.finish);
+		}
 	}
 
 	/** Reuse an hour-ahead snapshot or flight once its location is needed for playback. */
@@ -556,7 +619,7 @@ export class WeatherDemandCoordinator {
 	}
 
 	/** Fill spare provider slots without repeatedly polling a location far from airtime. */
-	private prefetchHourly(now: number): void {
+	private prefetchHourly(now: number, revisit: (at: number) => void): void {
 		let occupied = [...this.flights.values()].filter(flight => flight.speculative).length;
 		for (const { demand, appearance } of this.hourly) {
 			if (occupied >= speculativeConcurrency || this.flights.size >= concurrency) {
@@ -567,13 +630,27 @@ export class WeatherDemandCoordinator {
 			}
 			const weather = demand.layer.weather;
 			const settings = this.settings.active(weather.source);
-			const refresh = settings && this.candidate(weather, appearance, settings, now, now);
-			if (!settings || !refresh || (this.speculativeUntil.get(refresh.key) ?? 0) > now) {
+			if (!settings) {
+				continue;
+			}
+			const key = locationKey(weather);
+			const due = this.speculativeUntil.get(key) ?? 0;
+			if (due > now) {
+				revisit(due);
+				continue;
+			}
+			const refresh = this.candidate(weather, appearance, settings, now, now, revisit);
+			if (!refresh) {
 				continue;
 			}
 			const snapshot = this.cache.get(refresh.key);
 			const interval = settings.refreshMinutes * 60_000;
-			if (snapshot ? (snapshot[refresh.product]?.receivedAt ?? snapshot.fetchedAt) + interval > now : this.cache.size >= cacheLimit) {
+			const freshEnough = snapshot ? (snapshot[refresh.product]?.receivedAt ?? snapshot.fetchedAt) + interval : 0;
+			if (freshEnough > now) {
+				revisit(freshEnough);
+				continue;
+			}
+			if (!snapshot && this.cache.size >= cacheLimit) {
 				continue;
 			}
 
@@ -587,14 +664,36 @@ export class WeatherDemandCoordinator {
 	}
 
 	/** Choose an on-time deadline or a short late-discovery window. */
-	private candidate(weather: WeatherPresentation, appearance: WeatherAppearance, settings: ActiveWeatherSource, now: number, through: number): Refresh | undefined {
+	private candidate(
+		weather: WeatherPresentation,
+		appearance: WeatherAppearance,
+		settings: ActiveWeatherSource,
+		now: number,
+		through: number,
+		revisit?: (at: number) => void,
+		lead = 0,
+	): Refresh | undefined {
 		const key = locationKey(weather);
-		if (this.flights.has(key) || (this.suppressed.get(key) ?? 0) > now) {
+		if (this.flights.has(key)) {
 			return undefined;
 		}
 		const snapshot = this.cache.get(key);
-		const eligibleExpiry = (product: Refresh['product']): number =>
-			(this.suppressed.get(key + ':' + product) ?? 0) > now ? Infinity : freshUntil(snapshot, product, settings);
+		const eligibleExpiry = (product: Refresh['product']): number => {
+			const expiry = freshUntil(snapshot, product, settings);
+			if (expiry >= appearance.finish) {
+				return Infinity;
+			}
+			const eligibleAt = Math.max(
+				this.suppressed.get(key) ?? 0,
+				this.suppressed.get(key + ':' + product) ?? 0,
+				expiry > Math.max(appearance.start, through) ? expiry - lead : 0,
+			);
+			if (eligibleAt > now) {
+				revisit?.(eligibleAt);
+				return Infinity;
+			}
+			return expiry;
+		};
 		let product = primaryProduct(weather);
 		let expiry = eligibleExpiry(product);
 		if (needsSolar(weather, settings)) {
@@ -693,6 +792,7 @@ export class WeatherDemandCoordinator {
 			signal.throwIfAborted();
 			const now = this.now();
 			const merged = this.remember(key, snapshot, now, settings.refreshMinutes, flight.speculative);
+			this.wake();
 			if (!snapshot[product] && freshUntil(merged, product, settings) <= Math.max(now, airtime)) {
 				throw new IncompleteWeatherRefresh(snapshot.retryAfterMs);
 			}
@@ -731,6 +831,7 @@ export class WeatherDemandCoordinator {
 			.finally(() => {
 				if (this.flights.get(key) === flight) {
 					this.flights.delete(key);
+					this.wake();
 				}
 			});
 	}

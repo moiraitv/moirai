@@ -10,10 +10,12 @@ import type { Repository } from '../repository/index.js';
 import { probeSidecarStreams } from './sidecar-streams.js';
 import { creditContext } from './credit-context.js';
 import { renderCreditTemplate } from './credit-renderer.js';
+import { OPENING_SUBTITLE_BUDGET_MS, SubtitleAssetDeferredError, SubtitleAssetExpiredError, SubtitleAssetQueue, type SubtitleAssetPreparation } from './subtitle-asset-queue.js';
 import { isImageSubtitle, resolveSubtitlePreferences, subtitleCandidates, MAX_SUBTITLE_PREPARATION_ATTEMPTS } from './subtitle-selection.js';
 
 import { RemoteSubtitleAssets, RemoteSubtitleDeferredError, REMOTE_SUBTITLE_EXTRACTION_TIMEOUT_MS } from './remote-subtitles.js';
-import { SubtitleSnapshotStore } from './subtitle-snapshots.js';
+import { isSubtitleSnapshot, subtitleSnapshotFiles, SubtitleSnapshotStore } from './subtitle-snapshots.js';
+import { playoutPartIndexes, type PlayoutWindow } from './playout-window.js';
 
 /** Only inherited subtitle fields are needed for main-thread asset preparation. */
 export interface SubtitleProgram {
@@ -37,7 +39,17 @@ function subtitlePreparationRank(segment: TimelineSegment, now: number): number 
 	return Date.parse(segment.finish) <= now ? 2 : Date.parse(segment.start) <= now ? 0 : 1;
 }
 /** Concrete selections indexed by segment and physical part. */
-export type PreparedSubtitles = Map<string, Array<EtvSubtitleSelection | null>> & { subtitleMode?: Channel['subtitleMode'] };
+export type PreparedSubtitles = Map<string, Array<EtvSubtitleSelection | null>> & {
+	subtitleMode?: Channel['subtitleMode'];
+	retry?: boolean;
+	changeBefore?: number;
+};
+
+/** Keep selections stable through the part a playback worker may already have opened. */
+export interface SubtitlePlaybackState {
+	previous: PreparedSubtitles;
+	cursor: () => number;
+}
 
 /**
  * Prepare immutable subtitle assets before publishing playout. Assets live in per-channel folders;
@@ -47,9 +59,13 @@ export class SubtitleAssets {
 	readonly issues = new Map<string, string[]>();
 	private readonly snapshots: SubtitleSnapshotStore;
 	private readonly remoteSubtitles: RemoteSubtitleAssets;
-	constructor(root: string, private readonly repository: Repository, remoteMedia?: RemoteMediaPublishOptions) {
+	private readonly queue: SubtitleAssetQueue | undefined;
+	private readonly verifiedSidecars = new Map<string, MediaSubtitleTrack[]>();
+
+	constructor(root: string, private readonly repository: Repository, remoteMedia?: RemoteMediaPublishOptions, assetReady?: (channelId: string) => void) {
 		this.snapshots = new SubtitleSnapshotStore(root);
 		this.remoteSubtitles = new RemoteSubtitleAssets(this.snapshots, remoteMedia);
+		this.queue = assetReady ? new SubtitleAssetQueue(assetReady) : undefined;
 	}
 
 	/** Interrupt optional remote work when a viewer promotes an existing background pass. */
@@ -58,8 +74,20 @@ export class SubtitleAssets {
 	}
 
 	/** Stop remote extraction before the synchronizer waits for active preparation to finish. */
-	close(): void {
+	async close(): Promise<void> {
 		this.remoteSubtitles.close();
+		await this.queue?.close();
+	}
+
+	/** Give newly prepared snapshots time to reach a publication before collecting them. */
+	protects(channelId: string): boolean {
+		return this.queue?.protects(channelId) ?? false;
+	}
+
+	/** Stop preparing files owned by a deleted channel. */
+	async remove(channelId: string): Promise<void> {
+		this.remoteSubtitles.promote(channelId);
+		await this.queue?.remove(channelId);
 	}
 
 	/** Resolve inherited preferences against the program path captured by materialization. */
@@ -69,18 +97,35 @@ export class SubtitleAssets {
 	}
 
 	/** Resolve selections while limiting uncached remote work to one background file per pass. */
-	async prepare(channel: Channel, guide: ScheduleGuide, programs?: Promise<SubtitleProgram[]>, isLive: () => boolean = () => false): Promise<PreparedSubtitles> {
+	async prepare(
+		channel: Channel,
+		guide: ScheduleGuide,
+		programs?: Promise<SubtitleProgram[]>,
+		isLive: () => boolean = () => false,
+		mode?: Channel['subtitleMode'],
+		window?: PlayoutWindow,
+		playback?: SubtitlePlaybackState,
+	): Promise<PreparedSubtitles> {
 		try {
-			return await this.prepareSelections(channel, guide, programs, isLive);
+			return await this.prepareSelections(channel, guide, programs, isLive, mode, window, playback);
 		}
 		catch {
 			this.issues.set(channel.id, ['Unable to prepare optional subtitles; playback will continue without them']);
-			return new Map();
+			return Object.assign(new Map(), { retry: true, ...(mode && { subtitleMode: mode }) });
 		}
 	}
 
 	/** Resolve metadata and prepare selections, omitting individual failed subtitles. */
-	private async prepareSelections(channel: Channel, guide: ScheduleGuide, suppliedPrograms: Promise<SubtitleProgram[]> | undefined, isLive: () => boolean): Promise<PreparedSubtitles> {
+	private async prepareSelections(
+		channel: Channel,
+		guide: ScheduleGuide,
+		suppliedPrograms: Promise<SubtitleProgram[]> | undefined,
+		isLive: () => boolean,
+		mode?: Channel['subtitleMode'],
+		window?: PlayoutWindow,
+		playback?: SubtitlePlaybackState,
+	): Promise<PreparedSubtitles> {
+		const openingDeadline = performance.now() + OPENING_SUBTITLE_BUDGET_MS;
 		const result: PreparedSubtitles = new Map();
 		const programs = new Map((await (suppliedPrograms ?? this.repository.listPrograms())).map((program) => [program.id, program.config.subtitlePreferences ?? {}]));
 		const segments = guide.channels.flatMap((entry) => entry.preview.segments)
@@ -89,13 +134,14 @@ export class SubtitleAssets {
 			const preferences = this.preferences(channel, segment, programs);
 			return preferences.creditsTemplateId || (preferences.policy && preferences.policy !== 'off');
 		});
-		const subtitleMode = channel.subtitlePreferences?.creditsTemplateId || selected.some((segment) => this.preferences(channel, segment, programs).creditsTemplateId)
-			? 'burn' : channel.subtitleMode;
+		const subtitleMode = mode ?? (channel.subtitlePreferences?.creditsTemplateId || selected.some((segment) => this.preferences(channel, segment, programs).creditsTemplateId)
+			? 'burn' : channel.subtitleMode);
 		result.subtitleMode = subtitleMode;
 		channel = { ...channel, subtitleMode };
 		const issues = new Set<string>();
 		const sidecarStreams = new Map<string, Promise<MediaSubtitleTrack[]>>();
 		const prepared = new Map<string, Promise<EtvSubtitleSelection | null>>();
+		const retainedSnapshots = new Map<string, Promise<boolean>>();
 		if (selected.length === 0) {
 			this.issues.set(channel.id, []);
 			return result;
@@ -126,9 +172,22 @@ export class SubtitleAssets {
 			}
 			const preferences = this.preferences(channel, segment, programs);
 			const parts = segment.playbackParts?.length ? segment.playbackParts : [{ playbackPath: item.playbackPath, durationSeconds: item.durationSeconds ?? 0 }];
+			const included = playoutPartIndexes(segment, window);
 			const choices: Array<EtvSubtitleSelection | null> = [];
+			const previous = playback?.previous.get(segment.id);
 			let partStartMs = 0;
 			for (const [index, part] of parts.entries()) {
+				const duration = Math.round(part.durationSeconds * 1_000);
+				if (included && !included.has(index)) {
+					choices.push(null);
+					partStartMs += duration;
+					continue;
+				}
+				const sourceStart = Date.parse(segment.start) + partStartMs - Math.round(segment.sourceStartSeconds * 1_000);
+				const partStart = Math.max(Date.parse(segment.start), sourceStart);
+				const partFinish = Math.min(Date.parse(segment.finish), sourceStart + duration);
+				const prepare = this.queue?.at(channel.id, partStart, partFinish, () =>
+					isLive() && partStart <= Date.now() && partFinish > Date.now() ? openingDeadline - performance.now() : 0);
 				try {
 					if (preferences.creditsTemplateId && item.kind === 'music-video') {
 						const template = templates.get(preferences.creditsTemplateId);
@@ -139,7 +198,7 @@ export class SubtitleAssets {
 						const key = JSON.stringify({ source: template.source, context });
 						const file = await this.snapshots.asset(channel.id, key, '.ass', async (destination) => {
 							await writeFile(destination, await renderCreditTemplate(template.source, context));
-						});
+						}, prepare);
 						choices.push({ path: file, offsetMs: partStartMs });
 					}
 					else {
@@ -156,10 +215,16 @@ export class SubtitleAssets {
 								}
 								let streams = sidecarStreams.get(candidate.id);
 								if (!streams) {
-									streams = this.snapshots.sidecar(channel.id, candidate, file, subtitleRoot(file, roots.get(item.libraryId)), channel.ffprobePath ?? 'ffprobe').then((snapshot) => probeSidecarStreams(snapshot, { ...candidate, playbackPaths: [snapshot] }, channel.ffprobePath ?? 'ffprobe')).catch(() => {
-										issues.add(`${item.title}: unable to read a VobSub sidecar; other subtitle tracks remain available`);
-										return [];
-									});
+									streams = this.snapshots.sidecar(channel.id, candidate, file, subtitleRoot(file, roots.get(item.libraryId)), channel.ffprobePath ?? 'ffprobe', prepare)
+										.then(snapshot => this.sidecarStreams(snapshot, { ...candidate, playbackPaths: [snapshot] }, channel.ffprobePath ?? 'ffprobe', prepare)).catch(error => {
+											if (error instanceof SubtitleAssetDeferredError || error instanceof SubtitleAssetExpiredError) {
+												sidecarStreams.delete(candidate.id);
+												throw error;
+											}
+											issues.add(`${item.title}: unable to read a VobSub sidecar; other subtitle tracks remain available`);
+											result.retry = true;
+											return [];
+										});
 									sidecarStreams.set(candidate.id, streams);
 								}
 								tracks.push(...await streams);
@@ -181,14 +246,16 @@ export class SubtitleAssets {
 								let preparation = prepared.get(key);
 								if (!preparation) {
 									preparation = this.prepareTrack(channel, track, part.playbackPath, subtitleRoot(track.playbackPaths[0] ?? '', roots.get(item.libraryId)), item.fileModifiedAt ?? item.updatedAt, () => {
-										const partFinish = Date.parse(segment.start) + partStartMs + part.durationSeconds * 1_000 - segment.sourceStartSeconds * 1_000;
 										const now = Date.now();
+										if (prepare) {
+											return partFinish > now ? REMOTE_SUBTITLE_EXTRACTION_TIMEOUT_MS : 0;
+										}
 										if (isLive() || partFinish <= now || (remoteExtraction && remoteExtraction.path !== part.playbackPath)) {
 											return 0;
 										}
 										remoteExtraction ??= { path: part.playbackPath, deadline: now + REMOTE_SUBTITLE_EXTRACTION_TIMEOUT_MS };
 										return Math.max(0, remoteExtraction.deadline - now);
-									});
+									}, prepare);
 									prepared.set(key, preparation);
 								}
 								choice = await preparation;
@@ -200,26 +267,62 @@ export class SubtitleAssets {
 								}
 							}
 							catch (cause) {
+								if (cause instanceof SubtitleAssetExpiredError) {
+									// The same source may still be needed by a later airing in this pass.
+									prepared.delete(key);
+									break;
+								}
+								if (cause instanceof SubtitleAssetDeferredError && (prepare || !(cause instanceof RemoteSubtitleDeferredError))) {
+									prepared.delete(key);
+									issues.add(cause.message);
+									result.retry = true;
+									break;
+								}
 								if (cause instanceof RemoteSubtitleDeferredError) {
 									deferred = true;
 									continue;
 								}
 								const message = cause instanceof Error && !('cmd' in cause) ? cause.message : 'Unable to prepare the selected subtitle';
 								issues.add(`${item.title}: ${message}`);
+								result.retry = true;
 							}
 						}
 						if (!choice && deferred) {
 							issues.add(new RemoteSubtitleDeferredError().message);
+							result.retry = true;
 						}
 						choices.push(choice);
 					}
 				}
 				catch (cause) {
 					choices.push(null);
-					const message = cause instanceof Error && !('cmd' in cause) ? cause.message : 'Unable to prepare the selected subtitle';
-					issues.add(`${item.title}: ${message}`);
+					if (!(cause instanceof SubtitleAssetExpiredError)) {
+						const message = cause instanceof Error && !('cmd' in cause) ? cause.message : 'Unable to prepare the selected subtitle';
+						issues.add(`${item.title}: ${message}`);
+						result.retry = true;
+					}
 				}
-				partStartMs += Math.round(part.durationSeconds * 1_000);
+				if (playback && previous && index < previous.length && JSON.stringify(previous[index]) !== JSON.stringify(choices[index])) {
+					const prior = previous[index];
+					let available = true;
+					if (prior?.path) {
+						let complete = retainedSnapshots.get(prior.path);
+						if (!complete) {
+							complete = Promise.all(subtitleSnapshotFiles(prior.path).map(isSubtitleSnapshot)).then(files => files.every(Boolean));
+							retainedSnapshots.set(prior.path, complete);
+						}
+						available = await complete;
+					}
+					if (available) {
+						if (partStart <= playback.cursor()) {
+							choices[index] = prior ?? null;
+						}
+						else {
+							result.changeBefore = Math.min(result.changeBefore ?? Infinity, partStart);
+						}
+					}
+				}
+				partStartMs += duration;
 			}
 			result.set(segment.id, choices);
 		}
@@ -227,8 +330,36 @@ export class SubtitleAssets {
 		return result;
 	}
 
+	/** Reuse inspection of immutable sidecars and share uncached probes with other optional assets. */
+	private async sidecarStreams(file: string, track: MediaSubtitleTrack, ffprobe: string, prepare?: SubtitleAssetPreparation): Promise<MediaSubtitleTrack[]> {
+		if (!prepare) {
+			return probeSidecarStreams(file, track, ffprobe);
+		}
+		const key = JSON.stringify([file, track, ffprobe]);
+		const cached = this.verifiedSidecars.get(key);
+		if (cached) {
+			return cached;
+		}
+		return prepare(key, async signal => {
+			const streams = await probeSidecarStreams(file, track, ffprobe, signal);
+			if (this.verifiedSidecars.size >= 128) {
+				this.verifiedSidecars.delete(this.verifiedSidecars.keys().next().value!);
+			}
+			this.verifiedSidecars.set(key, streams);
+			return streams;
+		});
+	}
+
 	/** Prepare one candidate without timing offsets; part modification versions invalidate remote assets. */
-	private async prepareTrack(channel: Channel, track: MediaSubtitleTrack, playbackPath: string, root: string | undefined, sourceVersion = '', remoteTimeBudget: () => number = () => 0): Promise<EtvSubtitleSelection | null> {
+	private async prepareTrack(
+		channel: Channel,
+		track: MediaSubtitleTrack,
+		playbackPath: string,
+		root: string | undefined,
+		sourceVersion = '',
+		remoteTimeBudget: () => number = () => 0,
+		prepare?: SubtitleAssetPreparation,
+	): Promise<EtvSubtitleSelection | null> {
 		const remote = parseRemotePlaybackReference(playbackPath);
 		if (remote) {
 			if (track.sourceType === 'sidecar') {
@@ -236,7 +367,7 @@ export class SubtitleAssets {
 			}
 
 			if (channel.subtitleMode === 'burn' && !isImageSubtitle(track) && track.streamIndex !== null) {
-				return this.remoteSubtitles.prepare(channel, track, remote, playbackPath, sourceVersion, remoteTimeBudget);
+				return this.remoteSubtitles.prepare(channel, track, remote, playbackPath, sourceVersion, remoteTimeBudget, prepare);
 			}
 
 			return track.streamIndex === null ? null : { streamIndex: track.streamIndex };
@@ -249,8 +380,8 @@ export class SubtitleAssets {
 			}
 			await stat(file);
 			if (track.format !== 'vobsub') {
-				file = await this.snapshots.sidecar(channel.id, track, file, root, channel.ffprobePath ?? 'ffprobe');
-				const streams = await probeSidecarStreams(file, track, channel.ffprobePath ?? 'ffprobe');
+				file = await this.snapshots.sidecar(channel.id, track, file, root, channel.ffprobePath ?? 'ffprobe', prepare);
+				const streams = await this.sidecarStreams(file, track, channel.ffprobePath ?? 'ffprobe', prepare);
 				if (track.streamIndex === null ? streams.length !== 1 : !streams.some(stream => stream.streamIndex === track.streamIndex)) {
 					throw new Error('Selected sidecar has no unambiguous subtitle stream');
 				}
@@ -260,9 +391,20 @@ export class SubtitleAssets {
 		if (channel.subtitleMode === 'burn' && !isImageSubtitle(track)) {
 			const source = await stat(playbackPath);
 			const key = JSON.stringify({ path: playbackPath, size: source.size, modified: source.mtimeMs, stream: track.streamIndex });
-			const file = await this.snapshots.asset(channel.id, key, '.ass', async destination => {
-				await execute(channel.ffmpegPath ?? 'ffmpeg', ['-nostdin', '-v', 'error', '-y', '-i', playbackPath, '-map', `0:${track.streamIndex}`, '-c:s', 'ass', '-f', 'ass', destination], { timeout: SUBTITLE_EXTRACTION_TIMEOUT_MS, maxBuffer: 1_048_576 });
-			});
+			const file = await this.snapshots.asset(channel.id, key, '.ass', async (destination, signal) => {
+				const operation = execute(
+					channel.ffmpegPath ?? 'ffmpeg',
+					['-nostdin', '-v', 'error', '-y', '-i', playbackPath, '-map', `0:${track.streamIndex}`, '-c:s', 'ass', '-f', 'ass', destination],
+					{ timeout: SUBTITLE_EXTRACTION_TIMEOUT_MS, maxBuffer: 1_048_576, signal, killSignal: 'SIGKILL' },
+				);
+				const reaped = new Promise<void>(resolve => operation.child.once('close', () => resolve()));
+				try {
+					await operation;
+				}
+				finally {
+					await reaped;
+				}
+			}, prepare);
 			return { path: file };
 		}
 		return track.streamIndex === null ? null : { streamIndex: track.streamIndex };

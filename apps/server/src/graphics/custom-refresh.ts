@@ -1,4 +1,5 @@
 import { customGraphicsInterval, type GraphicsContext, type GraphicsLayer } from '@moirai/shared';
+import { DeadlineWakeup } from '../deadline-wakeup.js';
 import { CustomGraphicsError } from '../repository/custom-graphics.js';
 import { weatherAppearance, type WeatherAppearance } from '../weather/demand.js';
 import { fetchCustomGraphics, renderCustomGraphics, type CustomGraphicsDefinition, type CustomGraphicsResponse, type CustomGraphicsRuntime } from './custom-runtime.js';
@@ -52,6 +53,8 @@ interface Flight {
 const capacity = { active: 2, images: 128, bytes: 32 * 1024 * 1024, sources: 64 } as const;
 /** Limit how long a prior image can remain visible after a failed refresh. */
 const graceMs = 120_000;
+/** Coalesce densely spaced appearance deadlines within the former refresh cadence. */
+const refreshWakeSpacingMs = 200;
 /** Prepare the next appearance before its first frame whenever the stream is already open. */
 export const customCanvasWarmMs = 5_000;
 /** Match the playout encoder's read-ahead with room for an initial burst. */
@@ -73,11 +76,14 @@ export class CustomGraphicsRefreshes {
 	private readonly targets = new Set<CustomGraphicsTarget>();
 	private readonly entries = new Map<string, Entry>();
 	private readonly flights = new Map<number, Flight>();
-	private readonly timer: NodeJS.Timeout;
+	private readonly wakeup: DeadlineWakeup;
+	private closed = false;
 	private active = 0;
 	private bytes = 0;
 	private previousImages = 0;
 	private sequence = 0;
+	/** Notify the canvas when a new image is ready to fit. */
+	onReady?: () => void;
 
 	constructor(
 		private readonly runtime: Pick<CustomGraphicsRuntime, 'get' | 'timeZone'>,
@@ -86,17 +92,30 @@ export class CustomGraphicsRefreshes {
 		private readonly fetch = fetchCustomGraphics,
 		private readonly render = renderCustomGraphics,
 	) {
-		this.timer = setInterval(() => this.update(), 200);
-		this.timer.unref();
+		this.wakeup = new DeadlineWakeup(() => this.update(), now);
 	}
 
 	/** Retain refresh demand until the warm placement or reader releases it. */
 	watch(target: CustomGraphicsTarget): () => void {
 		this.targets.add(target);
+		this.wake();
 		return () => {
 			this.targets.delete(target);
 			this.cancelUnused();
+			this.wake();
 		};
+	}
+
+	/** Reconsider retained demand after a definition, priority, or available slot changes. */
+	wake(): void {
+		if (!this.closed) {
+			if (this.targets.size) {
+				this.wakeup.sooner();
+			}
+			else {
+				this.wakeup.schedule(Infinity);
+			}
+		}
 	}
 
 	/** Promote the first needed image even while a tune has paused speculative work. */
@@ -227,7 +246,8 @@ export class CustomGraphicsRefreshes {
 
 	/** Stop pending jobs and release all retained images on shutdown. */
 	close(): void {
-		clearInterval(this.timer);
+		this.closed = true;
+		this.wakeup.schedule(Infinity);
 		this.targets.clear();
 		this.cancelUnused();
 		this.entries.clear();
@@ -237,10 +257,12 @@ export class CustomGraphicsRefreshes {
 	/** Admit current and imminent appearances in time order without blocking the frame generator. */
 	update(): void {
 		this.cancelUnused();
-		if (!this.canStart()) {
+		if (this.closed || !this.canStart()) {
+			this.wakeup.schedule(Infinity);
 			return;
 		}
 		const now = this.now();
+		let next = Infinity;
 		const pending = [];
 		for (const target of this.targets) {
 			const definition = this.runtime.get(target.layer.customLayerId);
@@ -249,14 +271,26 @@ export class CustomGraphicsRefreshes {
 			}
 			const { refresh } = definition.record.config;
 			const scope = this.scope(target, definition);
-			const through = now + customGraphicsHorizon(target.readAheadMs);
+			const horizon = customGraphicsHorizon(target.readAheadMs);
+			const through = now + horizon;
 			let appearance = weatherAppearance(target, Math.min(now, target.cursor ?? now));
 			let candidates = 0;
-			while (appearance && appearance.start <= through) {
+			while (appearance) {
+				if (appearance.start > through) {
+					next = Math.min(next, appearance.start - horizon);
+					break;
+				}
+				if (appearance.finish > now) {
+					next = Math.min(next, appearance.finish);
+				}
 				const entry = this.entries.get(this.key(scope, refresh.mode, appearance));
-				if (!entry || entry.at === -Infinity || refresh.mode === 'interval' && !entry.pending && now >= entry.at + refresh.seconds * 1000) {
+				const due = entry && refresh.mode === 'interval' && !entry.pending ? entry.at + refresh.seconds * 1000 : Infinity;
+				if (!entry || entry.at === -Infinity || due <= now) {
 					pending.push({ target, definition, appearance, hasAttempt: Number(entry !== undefined && entry.at !== -Infinity) });
 					candidates++;
+				}
+				else {
+					next = Math.min(next, due);
 				}
 				if (refresh.mode === 'interval' || candidates >= (target.idle ? 1 : capacity.active)) {
 					break;
@@ -274,6 +308,7 @@ export class CustomGraphicsRefreshes {
 				this.schedule(target, definition, appearance, now);
 			}
 		}
+		this.wakeup.schedule(Math.max(next, now + refreshWakeSpacingMs));
 	}
 
 	/** Use the committed original item, metadata, and definition revision as the render identity. */
@@ -369,6 +404,7 @@ export class CustomGraphicsRefreshes {
 				this.previousImages += addedImages;
 				this.bytes += addedBytes;
 				delete entry.issue;
+				this.onReady?.();
 			}
 		}).catch(error => {
 			if (!operation.aborted) {
@@ -379,6 +415,7 @@ export class CustomGraphicsRefreshes {
 			delete entry.idle;
 			delete entry.pending;
 			this.active--;
+			this.wake();
 		});
 		entry.pending = pending;
 		return pending;

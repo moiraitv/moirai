@@ -134,8 +134,9 @@ it('admits a cold poster while an unrelated background raster is still running',
 	}
 });
 
-it('gives artwork warming the shared prefetch slot while admitting cold posters', async () => {
-	const rasters = new WeatherRasters();
+it('wakes blocked prefetch after artwork releases its slot while admitting cold posters immediately', async () => {
+	const available = vi.fn();
+	const rasters = new WeatherRasters(available);
 	const signal = new AbortController().signal;
 	const png = Buffer.from('poster');
 	let release!: () => void;
@@ -147,10 +148,13 @@ it('gives artwork warming the shared prefetch slot while admitting cold posters'
 		expect(warming).toBeDefined();
 		expect(rasters.prefetch('speculative', signal, async () => png)).toBeUndefined();
 		expect(await rasters.request('poster', 'live', signal, async () => png)).toBe(png);
+		expect(available).not.toHaveBeenCalled();
 
 		release();
 		await warming;
+		expect(available).toHaveBeenCalledOnce();
 		expect(await rasters.prefetch('speculative', signal, async () => png)).toBe(png);
+		expect(available).toHaveBeenCalledOnce();
 	}
 	finally {
 		release();

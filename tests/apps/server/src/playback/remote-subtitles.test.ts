@@ -112,7 +112,7 @@ it('prepares one uncached file per background pass, prioritizes the current airi
 	}
 });
 
-it('promotes shared background extraction and publishes live playout without completing the blocked read', async () => {
+it('publishes playout while a remote subtitle read is blocked and drains it at shutdown', async () => {
 	const f = await fixture(true);
 	const filename = '20260901T000000.000000000+0000_20260902T000000.000000000+0000.json';
 	const workers = {
@@ -141,14 +141,13 @@ it('promotes shared background extraction and publishes live playout without com
 	try {
 		await vi.waitFor(async () => expect(await f.requests()).toHaveLength(1));
 		const pid = (await f.requests())[0]!.pid;
-		const live = synchronizer.syncChannel(f.channel.id, true);
-		expect(live).toBe(periodic);
-		const folder = await live;
+		const folder = await periodic;
 		expect(JSON.parse(await readFile(path.join(folder, filename), 'utf8'))).toEqual({ items: [] });
 		expect((await f.requests()).map(request => request.part)).toEqual(['current']);
-		expect(await readdir(path.join(f.root, f.channel.id, 'subtitles'))).toEqual([]);
-		expect(() => process.kill(pid, 0)).toThrow();
+		expect(() => process.kill(pid, 0)).not.toThrow();
 		expect(workers.playoutRead).toHaveBeenCalledTimes(2);
+		await synchronizer.close();
+		expect(await readdir(path.join(f.root, f.channel.id, 'subtitles'))).toEqual([]);
 	}
 	finally {
 		await synchronizer.close();

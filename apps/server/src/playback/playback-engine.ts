@@ -161,6 +161,7 @@ export class PlaybackEngine {
 			.filter(session => (session.state === 'ready' || session.state === 'stale') && session.clients.active().length > 0)
 			.map(session => session.channel), logger);
 		playout.consumerProgress = id => this.sessions.get(id)?.completedPlayout;
+		playout.readerActive = id => this.sessions.has(id);
 		playout.consumerActive = (id) => this.sessions.has(id) || this.starts.has(id);
 		playout.beforeSubtitleModeChange = async (id, mode, external = false, sourceTypeCutover = false) => {
 			const session = this.sessions.get(id);
@@ -183,6 +184,7 @@ export class PlaybackEngine {
 	async start(): Promise<void> {
 		this.running = true;
 		this.idleExternalProbes?.kick();
+		this.wakeGraphics();
 		const settings = await this.repository.getPlaybackSettings();
 		this.viewingPreferences = new ViewingPreferenceObserver(
 			this.repository,
@@ -397,7 +399,18 @@ export class PlaybackEngine {
 			if (this.starts.get(channel.id) === operation) {
 				this.starts.delete(channel.id);
 				this.idleExternalProbes?.kick();
+				if (!this.starts.size) {
+					this.wakeGraphics();
+				}
 			}
+		}
+	}
+
+	/** Resume optional graphics work once live startup no longer owns priority. */
+	private wakeGraphics(): void {
+		if (this.running) {
+			this.playout.customGraphics?.wake();
+			this.playout.weatherDemand?.wake();
 		}
 	}
 
@@ -472,18 +485,7 @@ export class PlaybackEngine {
 				}
 				this.logger.info({ channelId: victim.channel.id, tuningChannelId: channel.id, idleMs }, 'Reclaimed idle playback slot');
 			}
-			await this.playout.syncChannel(channel.id, true);
-			if (!this.running) {
-				throw new PlaybackUnavailableError('Playback engine is stopping');
-			}
-
-			const releaseOpening = this.playout.customGraphics?.prepareOpening(channel.id);
-			try {
-				await this.launchSession(channel, settings.idleTimeoutSeconds, client, recentClients);
-			}
-			finally {
-				releaseOpening?.();
-			}
+			await this.launchSession(channel, settings.idleTimeoutSeconds, client, recentClients);
 		}
 		finally {
 			this.reservations.delete(channel.id);
@@ -492,73 +494,87 @@ export class PlaybackEngine {
 
 	/** Spawn one configured worker and wait for its readiness marker. */
 	private async launchSession(channel: Channel, idleTimeoutSeconds: number, client?: PlaybackClientObservation, recentClients?: PlaybackClientTracker): Promise<void> {
-		const playoutFolder = this.playout.channelFolder(channel.id);
-		const effectiveChannel = await this.effectiveChannel(channel, true);
-		const session = await this.playout.withChannelConfiguration(channel.id, async () => {
-			effectiveChannel.subtitleMode = this.playout.subtitleMode(channel);
-			const externalMedia = Boolean(this.externalRecovery && this.playout.hasExternalMedia(channel.id));
-			const showFallbackError = this.showFallbackError && (supportsDiagnosticLaunchers || !externalMedia);
-			let config = `${JSON.stringify(toEtvChannelConfig(effectiveChannel, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
-			const configDigest = this.configDigest(channel, config);
-			const outputFolder = this.outputFolder(channel.id);
-			await rm(outputFolder, { recursive: true, force: true });
-			await mkdir(outputFolder, { recursive: true });
-			const env = { ...process.env };
-			if (supportsDiagnosticLaunchers && (showFallbackError || env.FFREPORT !== undefined)) {
-				const diagnostics = await createDiagnosticLaunchers(effectiveChannel, playoutFolder, outputFolder, showFallbackError);
-				config = `${JSON.stringify(toEtvChannelConfig({ ...effectiveChannel, ...diagnostics }, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
-			}
-			else if (externalMedia) {
-				delete env.FFREPORT;
-			}
-			if (!this.running) {
-				throw new PlaybackUnavailableError('Playback engine is stopping');
-			}
-
-			let resolveReady = (): void => undefined;
-			let rejectReady: (error: Error) => void = () => undefined;
-			const ready = new Promise<void>((resolve, reject) => {
-				resolveReady = resolve;
-				rejectReady = reject;
-			});
-			const child = await this.spawnEngine(
-				['run', '--output-folder', outputFolder, '--number', channel.number, '-'],
-				process.platform !== 'win32',
-				env,
-			);
-			const session: ActiveSession = {
+		const playoutFolder = this.playout.playoutFolder(channel.id);
+		let releaseOpening: (() => void) | undefined;
+		try {
+			const session = await this.playout.withTuneConfiguration(
 				channel,
-				generation: randomUUID(),
-				sourceDiagnosticsEnabled: showFallbackError || env.FFREPORT !== undefined,
-				liveExternalMedia: externalMedia && this.playout.hasLiveExternalMediaAt(channel.id, Date.now()),
-				subtitleMode: effectiveChannel.subtitleMode,
-				child,
-				clients: recentClients ?? new PlaybackClientTracker(),
-				acceleration: 'pending',
-				configDigest,
-				idleTimeoutSeconds,
-				lastActivityMs: performance.now(),
-				startedAt: currentTimestamp(),
-				state: 'starting',
-				ready,
-				resolveReady,
-				rejectReady,
-			};
-			this.externalRecovery?.cancel(channel.id);
-			if (client) {
-				this.observeClient(session, client);
-			}
-			this.sessions.set(channel.id, session);
-			this.reservations.delete(channel.id);
-			this.failures.delete(channel.id);
-			this.logChildOutput(session);
-			this.observeExit(session);
-			child.stdin.end(config);
-			this.events.publish({ type: 'playback.changed', data: { channelId: channel.id, reason: 'started' } });
-			return session;
-		});
-		void this.waitUntilReady(session);
-		await session.ready;
+				current => this.effectiveChannel(current, true),
+				async (effectiveChannel, currentChannel) => {
+					if (!this.running) {
+						throw new PlaybackUnavailableError('Playback engine is stopping');
+					}
+					releaseOpening = this.playout.customGraphics?.prepareOpening(channel.id);
+
+					effectiveChannel.subtitleMode = this.playout.subtitleMode(currentChannel);
+					const externalMedia = Boolean(this.externalRecovery && this.playout.hasExternalMedia(channel.id));
+					const showFallbackError = this.showFallbackError && (supportsDiagnosticLaunchers || !externalMedia);
+					let config = `${JSON.stringify(toEtvChannelConfig(effectiveChannel, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
+					const configDigest = this.configDigest(currentChannel, config);
+					const outputFolder = this.outputFolder(channel.id);
+					await rm(outputFolder, { recursive: true, force: true });
+					await mkdir(outputFolder, { recursive: true });
+					const env = { ...process.env };
+					if (supportsDiagnosticLaunchers && (showFallbackError || env.FFREPORT !== undefined)) {
+						const diagnostics = await createDiagnosticLaunchers(effectiveChannel, this.playout.channelFolder(channel.id), outputFolder, showFallbackError);
+						config = `${JSON.stringify(toEtvChannelConfig({ ...effectiveChannel, ...diagnostics }, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
+					}
+					else if (externalMedia) {
+						delete env.FFREPORT;
+					}
+					if (!this.running) {
+						throw new PlaybackUnavailableError('Playback engine is stopping');
+					}
+
+					let resolveReady = (): void => undefined;
+					let rejectReady: (error: Error) => void = () => undefined;
+					const ready = new Promise<void>((resolve, reject) => {
+						resolveReady = resolve;
+						rejectReady = reject;
+					});
+					const child = await this.spawnEngine(
+						['run', '--output-folder', outputFolder, '--number', currentChannel.number, '-'],
+						process.platform !== 'win32',
+						env,
+					);
+					const session: ActiveSession = {
+						channel: currentChannel,
+						generation: randomUUID(),
+						sourceDiagnosticsEnabled: showFallbackError || env.FFREPORT !== undefined,
+						liveExternalMedia: externalMedia && this.playout.hasLiveExternalMediaAt(channel.id, Date.now()),
+						subtitleMode: effectiveChannel.subtitleMode,
+						child,
+						clients: recentClients ?? new PlaybackClientTracker(),
+						acceleration: 'pending',
+						configDigest,
+						idleTimeoutSeconds,
+						lastActivityMs: performance.now(),
+						startedAt: currentTimestamp(),
+						state: 'starting',
+						ready,
+						resolveReady,
+						rejectReady,
+					};
+					this.externalRecovery?.cancel(channel.id);
+					if (client) {
+						this.observeClient(session, client);
+					}
+					this.sessions.set(channel.id, session);
+					this.reservations.delete(channel.id);
+					this.failures.delete(channel.id);
+					this.logChildOutput(session);
+					this.observeExit(session);
+					child.stdin.end(config);
+					this.events.publish({ type: 'playback.changed', data: { channelId: channel.id, reason: 'started' } });
+					return session;
+				},
+			);
+			void this.waitUntilReady(session);
+			await session.ready;
+		}
+		finally {
+			releaseOpening?.();
+		}
 	}
 
 	/** Resume after playout changes, retaining failed restarts for reconciliation to retry. */
@@ -577,9 +593,11 @@ export class PlaybackEngine {
 		}
 	}
 
-	/** Report the active worker mode so playlist renditions agree with its output. */
-	subtitleMode(channel: Channel): Channel['subtitleMode'] {
-		return this.sessions.get(channel.id)?.subtitleMode ?? this.playout.subtitleMode(channel);
+	/** Use the active worker's channel settings to advertise the rendition it actually produces. */
+	playlistChannel(channel: Channel): Channel {
+		const session = this.sessions.get(channel.id);
+		return session ? { ...session.channel, subtitleMode: session.subtitleMode }
+			: { ...channel, subtitleMode: this.playout.subtitleMode(channel) };
 	}
 
 	/** Mark an active session stale when its effective runtime configuration changes. */
@@ -607,7 +625,7 @@ export class PlaybackEngine {
 		const effectiveChannel = await this.effectiveChannel(channel);
 		const document = toEtvChannelConfig(
 			effectiveChannel,
-			this.playout.channelFolder(channel.id),
+			this.playout.playoutFolder(channel.id),
 			this.showFallbackError && session.sourceDiagnosticsEnabled,
 			session.idleTimeoutSeconds,
 		);
@@ -973,6 +991,7 @@ export class PlaybackEngine {
 
 			this.sessions.delete(session.channel.id);
 			this.idleExternalProbes?.kick();
+			this.playout.customGraphics?.wake();
 			this.mediaServerReporting.wake();
 			this.logger.error({ error, channelId: session.channel.id }, 'Playback worker failed to start');
 			const failure = new PlaybackUnavailableError('Playback worker could not be started');
@@ -995,6 +1014,7 @@ export class PlaybackEngine {
 
 			this.sessions.delete(session.channel.id);
 			this.idleExternalProbes?.kick();
+			this.playout.customGraphics?.wake();
 			this.mediaServerReporting.wake();
 			// Next reports idle expiry as a successful exit. Cancel retries before they can revive it.
 			const expiredIdle = code === 0 && (session.state === 'ready' || session.state === 'stale');

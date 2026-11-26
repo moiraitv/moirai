@@ -1,19 +1,22 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { Temporal } from '@js-temporal/polyfill';
 import Fastify from 'fastify';
 import sensible from '@fastify/sensible';
 import { validatorCompiler } from 'fastify-type-provider-zod';
 import { expect, it, vi } from 'vitest';
-import { PLAYBACK_IDLE_TIMEOUT, PLAYBACK_RECLAIM_GRACE_SECONDS, channelCreateSchema, playbackSettingsSchema } from '@moirai/shared';
+import { PLAYBACK_IDLE_TIMEOUT, PLAYBACK_RECLAIM_GRACE_SECONDS, channelCreateSchema, playbackSettingsSchema, type Channel } from '@moirai/shared';
 import { PlaybackEngine } from '@server/playback/playback-engine.js';
 import type { HardwareAccelerationResolver } from '@server/playback/hardware-acceleration.js';
+import { FALLBACK_ITEM_MAX_MILLISECONDS } from '@server/playback/playout-output.js';
 import type { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
+import { PLAYOUT_REFILL_MS } from '@server/playback/playout-window.js';
 import type { Repository } from '@server/repository/index.js';
 import { responseSerializerCompiler } from '@server/routes/contracts.js';
 import { registerPlaybackRoutes } from '@server/routes/playback.js';
@@ -65,9 +68,13 @@ async function createFixture(root: string, maxActiveSessions: number, stopGraceM
 	const playout = {
 		syncChannel,
 		channelFolder: () => root,
+		playoutFolder: () => root,
 		channelFailure: () => null,
 		subtitleMode: () => 'burn',
-		withChannelConfiguration: async (_id: string, launch: () => unknown) => launch(),
+		withTuneConfiguration: async (channel: Channel, configure: (channel: Channel) => Promise<unknown>, launch: (options: unknown, channel: Channel) => unknown) => {
+			await syncChannel(channel.id, true);
+			return launch(await configure(channel), channel);
+		},
 	} as unknown as PlayoutSynchronizer;
 	const engine = new PlaybackEngine(
 		repository,
@@ -257,6 +264,157 @@ it('rejects a replacement while the victim is stuck and releases its reservation
 		expect((await tune('3')).statusCode).toBe(200);
 	}, 25);
 });
+
+it.skipIf(!process.env.MOIRAI_TEST_PLAYBACK_ENGINE || !process.env.MOIRAI_TEST_FFMPEG)(
+	'decodes a segment from the existing generation while a due refill is still running',
+	async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-tune-during-refill-'));
+		const ffmpeg = process.env.MOIRAI_TEST_FFMPEG!;
+		const ffprobe = path.join(path.dirname(ffmpeg), 'ffprobe');
+		// Put the real worker at local midday so advancing only the server cannot move the guide to tomorrow.
+		const offset = 12 - Temporal.Now.zonedDateTimeISO('UTC').hour;
+		const timeZone = offset === 0 ? 'UTC' : `Etc/GMT${offset > 0 ? '-' : '+'}${Math.abs(offset)}`;
+		const config = loadConfig({ dataDir: root, logLevel: 'silent', timeZone, guideDays: 1,
+			schedulingWorkerCount: 1, playbackEnginePath: process.env.MOIRAI_TEST_PLAYBACK_ENGINE!, ffprobePath: ffprobe,
+			playbackReadyTimeoutMs: 30_000, migrationsDir: path.resolve('drizzle') });
+		const database = createDatabase(config.databasePath, config.migrationsDir);
+		const now = Date.now.bind(Date);
+		try {
+			const { app, services } = await buildApp(config, database.db);
+			let release!: () => void;
+			const gateReleased = new Promise<void>(resolve => {
+				release = resolve;
+			});
+			let refill: Promise<string> | undefined;
+			try {
+				await app.ready();
+				const channel = await services.repository.createChannel(channelCreateSchema.parse({
+					number: '1', name: 'Warm channel', ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+					video: { width: 320, height: 180, accel: null },
+				}));
+				const folder = await services.playout.syncChannel(channel.id);
+				const generation = await realpath(folder);
+				const workers = services.schedulingWorkers;
+				const read = workers.playoutRead.bind(workers);
+				const reached = vi.fn();
+				const gate = vi.spyOn(workers, 'playoutRead').mockImplementation(async (request, live) => {
+					if (request.kind === 'playout-documents' && request.channelId === channel.id) {
+						reached();
+						await gateReleased;
+					}
+					return read(request, live);
+				});
+
+				// Advance Moirai past the refill deadline without changing Next's playback clock.
+				const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + PLAYOUT_REFILL_MS + FALLBACK_ITEM_MAX_MILLISECONDS);
+				try {
+					let settled = false;
+					refill = services.playout.syncChannel(channel.id, false, true);
+					void refill.catch(() => undefined).then(() => {
+						settled = true;
+					});
+					await Promise.race([vi.waitFor(() => expect(reached).toHaveBeenCalledOnce(), { timeout: 5_000 }), refill]);
+					expect(reached).toHaveBeenCalledOnce();
+
+					const tune = await app.inject({ url: '/iptv/channel/1.m3u8', signal: AbortSignal.timeout(40_000) });
+					expect(tune.statusCode, tune.body).toBe(200);
+					const playlist = await app.inject(`/iptv/session/${channel.id}/live.m3u8`);
+					expect(playlist.statusCode).toBe(200);
+					const member = playlist.body.split('\n').find(line => line.trim() && !line.startsWith('#'));
+					expect(member).toBeDefined();
+					const segment = await app.inject(`/iptv/session/${channel.id}/${member}`);
+					expect(segment.statusCode).toBe(200);
+					const file = path.join(root, 'delivered.ts');
+					await writeFile(file, segment.rawPayload);
+					await promisify(execFile)(ffmpeg, ['-v', 'error', '-xerror', '-i', file, '-map', '0:v:0', '-frames:v', '1',
+						'-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], { encoding: 'buffer', timeout: 5_000 })
+						.then(({ stdout }) => expect(stdout).toHaveLength(3));
+					expect(settled).toBe(false);
+					expect(await realpath(folder)).toBe(generation);
+				}
+				finally {
+					release();
+					await refill?.catch(() => undefined);
+					clock.mockRestore();
+					gate.mockRestore();
+				}
+				await refill;
+			}
+			finally {
+				await app.close();
+			}
+		}
+		finally {
+			database.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	},
+	60_000,
+);
+
+it.skipIf(!process.env.MOIRAI_TEST_PLAYBACK_ENGINE || !process.env.MOIRAI_TEST_FFMPEG)(
+	'decodes a cold tune while its initial publication cleanup is still blocked',
+	async () => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-tune-before-cleanup-'));
+		const ffmpeg = process.env.MOIRAI_TEST_FFMPEG!;
+		const ffprobe = path.join(path.dirname(ffmpeg), 'ffprobe');
+		const config = loadConfig({ dataDir: root, logLevel: 'silent', timeZone: 'UTC', guideDays: 1,
+			schedulingWorkerCount: 1, playbackEnginePath: process.env.MOIRAI_TEST_PLAYBACK_ENGINE!, ffprobePath: ffprobe,
+			playbackReadyTimeoutMs: 30_000, migrationsDir: path.resolve('drizzle') });
+		const database = createDatabase(config.databasePath, config.migrationsDir);
+		try {
+			const { app, services } = await buildApp(config, database.db);
+			let release!: () => void;
+			const paused = new Promise<void>(resolve => {
+				release = resolve;
+			});
+			try {
+				await app.ready();
+				const playout = services.playout as unknown as {
+					background: Promise<void> | null;
+					cleanPublication(id: string, folder: string, state: unknown): Promise<void>;
+				};
+				await playout.background;
+				const channel = await services.repository.createChannel(channelCreateSchema.parse({
+					number: '1', name: 'Cold channel', ffmpegPath: ffmpeg, ffprobePath: ffprobe,
+					video: { width: 320, height: 180, accel: null },
+				}));
+				const clean = playout.cleanPublication.bind(playout);
+				let completed = false;
+				const cleanup = vi.spyOn(playout, 'cleanPublication').mockImplementation(async (...args) => {
+					await paused;
+					await clean(...args);
+					completed = true;
+				});
+				const tune = app.inject({ url: '/iptv/channel/1.m3u8', signal: AbortSignal.timeout(40_000) }).then(response => response);
+				void tune.catch(() => undefined);
+				await vi.waitFor(() => expect(cleanup).toHaveBeenCalledWith(channel.id, expect.any(String), expect.any(Object)), { timeout: 10_000 });
+				expect((await tune).statusCode).toBe(200);
+				const playlist = await app.inject(`/iptv/session/${channel.id}/live.m3u8`);
+				expect(playlist.statusCode).toBe(200);
+				const member = playlist.body.split('\n').find(line => line.trim() && !line.startsWith('#'));
+				expect(member).toBeTruthy();
+				const segment = await app.inject(`/iptv/session/${channel.id}/${member}`);
+				expect(segment.statusCode).toBe(200);
+				const file = path.join(root, 'delivered.ts');
+				await writeFile(file, segment.rawPayload);
+				const { stdout } = await promisify(execFile)(ffmpeg, ['-v', 'error', '-xerror', '-i', file, '-map', '0:v:0', '-frames:v', '1',
+					'-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], { encoding: 'buffer', timeout: 5_000 });
+				expect(stdout).toHaveLength(3);
+				expect(completed).toBe(false);
+			}
+			finally {
+				release();
+				await app.close();
+			}
+		}
+		finally {
+			database.close();
+			await rm(root, { recursive: true, force: true });
+		}
+	},
+	60_000,
+);
 
 it.skipIf(!process.env.MOIRAI_TEST_PLAYBACK_ENGINE || !process.env.MOIRAI_TEST_FFMPEG)(
 	'delivers a decodable segment from a real worker after reclaiming the only slot',

@@ -40,6 +40,9 @@ export class WeatherRasters {
 	private active = 0;
 	private activeMotion = 0;
 	private closed = false;
+	private prefetchBlocked = false;
+
+	constructor(private readonly onPrefetchSlot?: () => void) {}
 
 	/** Read a finished raster and keep frequently reused frames resident. */
 	get(kind: WeatherRasterKind, key: string): Buffer | undefined {
@@ -107,10 +110,13 @@ export class WeatherRasters {
 
 	/** Start one unqueued poster when at least two other live slots can remain free. */
 	prefetch(key: string, signal: AbortSignal, render: () => Promise<Buffer>): Promise<Buffer | undefined> | undefined {
-		if (!this.canPrefetch() || signal.aborted
-			|| this.ready.poster.has(key) || this.jobs.has('poster:' + key)
+		if (signal.aborted || this.ready.poster.has(key)
 			|| this.prefetchedBytes >= prefetchLimits.bytes || this.prefetched.size >= prefetchLimits.entries
 			|| this.bytes.poster >= cacheLimits.poster.bytes || this.ready.poster.size >= cacheLimits.poster.entries) {
+			return undefined;
+		}
+		if (!this.canPrefetch() || this.jobs.has('poster:' + key)) {
+			this.prefetchBlocked = true;
 			return undefined;
 		}
 		const job = this.createJob('poster', key, signal, render);
@@ -123,7 +129,11 @@ export class WeatherRasters {
 
 	/** Share the poster prefetch slot with an optional decode of source artwork. */
 	prefetchArtwork(decode: () => Promise<void> | undefined): Promise<void> | undefined {
-		const pending = this.canPrefetch() ? decode() : undefined;
+		if (!this.canPrefetch()) {
+			this.prefetchBlocked = true;
+			return undefined;
+		}
+		const pending = decode();
 		if (pending) {
 			this.prefetchActive = true;
 			this.active++;
@@ -200,6 +210,10 @@ export class WeatherRasters {
 		if (next) {
 			this.waiting.delete(next);
 			this.start(next);
+		}
+		if (this.prefetchBlocked && this.canPrefetch()) {
+			this.prefetchBlocked = false;
+			this.onPrefetchSlot?.();
 		}
 	}
 

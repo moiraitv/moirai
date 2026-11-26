@@ -22,6 +22,7 @@ import type {
 import { indexSchedulingCatalog } from '@server/scheduling/catalog.js';
 import { generateTimelineDetailed } from '@server/scheduling/engine.js';
 import { SchedulingWorkerPool } from '@server/scheduling/worker-pool.js';
+import { MATERIALIZATION_RECOVERY_MS, MATERIALIZATION_RETRY_MS } from '@server/scheduling/materialization-deadlines.js';
 import { timelineIssuesInRange } from '@server/scheduling/timeline-issues.js';
 import {
 	mergeTimelineIssues,
@@ -246,6 +247,142 @@ function fixture() {
 
 afterEach(() => {
 	vi.useRealTimers();
+});
+
+function scheduledFixture(at: string, zone = 'UTC') {
+	vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+	vi.setSystemTime(new Date(at));
+	const test = fixture();
+	test.repository.materializationDeadlines = vi.fn(() => {
+		const checkpoint = test.materialization();
+		return [{
+			channelId: test.channelId,
+			health: checkpoint?.health ?? null,
+			windowEnd: checkpoint?.windowEnd ?? null,
+			continuationAt: checkpoint?.continuationAt ?? null,
+			applyAfter: checkpoint?.applyAfter ?? null,
+			cutover: 0,
+		}];
+	});
+	test.repository.materializationInputRevision = vi.fn(() => test.programs.map(program => program.updatedAt).join());
+	test.repository.invalidateSchedulingCatalog = vi.fn();
+	const materializer = new TimelineMaterializer(test.repository, test.events, zone);
+	return { ...test, materializer };
+}
+
+it('uses only lightweight recovery reads on a healthy lineup and repairs a missed edit', async () => {
+	const test = scheduledFixture('2026-08-22T12:00:00Z');
+	test.materializer.start();
+	try {
+		await vi.waitFor(() => expect(test.repository.materializationDeadlines).toHaveBeenCalledOnce());
+		test.materializer.handleEvent({
+			type: 'embeddings.changed', data: { pending: 1, failed: 0, status: 'model-missing' },
+			eventId: randomUUID(), protocolVersion: 1, occurredAt: new Date().toISOString(),
+		});
+		await vi.advanceTimersByTimeAsync(MATERIALIZATION_RECOVERY_MS);
+		expect(test.repository.materializationDeadlines).toHaveBeenCalledTimes(2);
+		expect(test.repository.getSchedulingCatalog).toHaveBeenCalledOnce();
+		expect(test.repository.commitMaterializedTimeline).toHaveBeenCalledOnce();
+
+		test.changeStrategy();
+		await vi.advanceTimersByTimeAsync(MATERIALIZATION_RECOVERY_MS);
+		await vi.waitFor(() => expect(test.materialization()?.health).toBe('pending'));
+		expect(test.repository.invalidateSchedulingCatalog).toHaveBeenCalledOnce();
+		expect(test.repository.getSchedulingCatalog).toHaveBeenCalledTimes(2);
+	}
+	finally {
+		await test.materializer.close();
+	}
+});
+
+it('stages a programming event promptly and wakes at local midnight after a DST transition', async () => {
+	const test = scheduledFixture('2026-11-02T07:50:00Z', 'America/Los_Angeles');
+	test.materializer.start();
+	try {
+		await vi.waitFor(() => expect(test.repository.materializationDeadlines).toHaveBeenCalledOnce());
+		test.changeStrategy();
+		test.materializer.handleEvent({
+			type: 'scheduling.changed', data: { entity: 'program', change: 'updated', id: test.programs[0]!.id },
+			eventId: randomUUID(), protocolVersion: 1, occurredAt: new Date().toISOString(),
+		});
+		await vi.waitFor(() => expect(test.materialization()?.health).toBe('pending'));
+		const midnight = Date.parse('2026-11-02T08:00:00Z');
+		expect(Date.parse(test.materialization()?.applyAfter ?? '')).toBe(midnight);
+		await vi.advanceTimersByTimeAsync(midnight - Date.now() - 1);
+		expect(test.repository.commitMaterializedTimeline).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(1);
+		await vi.waitFor(() => expect(test.materialization()?.health).toBe('ready'));
+		expect(Date.parse(test.materialization()?.windowStart ?? '')).toBe(midnight);
+	}
+	finally {
+		await test.materializer.close();
+	}
+});
+
+it('honors a persisted afternoon application deadline after startup', async () => {
+	const test = scheduledFixture('2026-08-22T12:00:00Z');
+	await test.materializer.runNow();
+	const due = Date.now() + 5 * 60_000;
+	test.repository.markTimelinePending([test.channelId], new Date(due).toISOString(), new Date().toISOString());
+	test.materializer.start();
+	try {
+		await vi.waitFor(() => expect(test.repository.materializationDeadlines).toHaveBeenCalledOnce());
+		await vi.advanceTimersByTimeAsync(due - Date.now() - 1);
+		expect(test.materialization()?.health).toBe('pending');
+		await vi.advanceTimersByTimeAsync(1);
+		await vi.waitFor(() => expect(test.materialization()?.health).toBe('ready'));
+	}
+	finally {
+		await test.materializer.close();
+	}
+});
+
+it('backs off failed channel attempts and stops retrying after the checkpoint is healthy', async () => {
+	const test = scheduledFixture('2026-08-22T12:00:00Z');
+	const commit = vi.mocked(test.repository.commitMaterializedTimeline);
+	for (let attempt = 0; attempt < 2; attempt++) {
+		commit.mockImplementationOnce(() => {
+			throw new Error('Temporary write failure');
+		});
+	}
+	test.materializer.start();
+	try {
+		await vi.waitFor(() => expect(test.repository.materializationDeadlines).toHaveBeenCalledOnce());
+		expect(commit).toHaveBeenCalledOnce();
+		await expect(test.materializer.repairCoverage([test.channelId])).resolves.toBe(false);
+		await expect(test.materializer.waitForChannel(test.channelId)).resolves.toBe(false);
+		expect(commit).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(MATERIALIZATION_RETRY_MS);
+		await vi.waitFor(() => expect(test.repository.materializationDeadlines).toHaveBeenCalledTimes(2));
+		expect(commit).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(MATERIALIZATION_RETRY_MS);
+		await expect(test.materializer.repairCoverage([test.channelId])).resolves.toBe(false);
+		expect(commit).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(MATERIALIZATION_RETRY_MS);
+		await vi.waitFor(() => expect(test.materialization()?.health).toBe('ready'));
+		await vi.advanceTimersByTimeAsync(3 * MATERIALIZATION_RETRY_MS);
+		expect(commit).toHaveBeenCalledTimes(3);
+	}
+	finally {
+		await test.materializer.close();
+	}
+});
+
+it('repairs missing coverage on request immediately after a successful pass', async () => {
+	const test = scheduledFixture('2026-08-22T12:00:00Z');
+	await test.materializer.runNow();
+	test.truncateCommittedTail('2026-08-22T13:00:00Z');
+	await expect(test.materializer.repairCoverage([test.channelId])).resolves.toBe(true);
+	expect(test.repository.commitMaterializedTimeline).toHaveBeenCalledTimes(2);
+	expect(Date.parse(test.materialization()!.continuationAt)).toBeGreaterThan(Date.parse('2026-08-22T13:00:00Z'));
+});
+
+it('follows an automatic pass with a repair once excluded live coverage is eligible', async () => {
+	const test = scheduledFixture('2026-08-22T12:00:00Z');
+	const automatic = test.materializer.runNow(true, new Set([test.channelId]));
+	await Promise.all([automatic, test.materializer.waitForChannel(test.channelId)]);
+	expect(test.repository.getSchedulingCatalog).toHaveBeenCalledOnce();
+	expect(test.repository.commitMaterializedTimeline).toHaveBeenCalledOnce();
 });
 
 describe('durable timeline materializer', () => {
@@ -1237,6 +1374,68 @@ it.each([false, true])('recovers expired coverage before midnight with an existi
 	expect(test.materialization()).toMatchObject({ health: 'ready', applyAfter: null, windowStart: `${today}T00:00:00Z` });
 	expect(test.segments()[0]?.segment.start).toBe(`${today}T00:00:00Z`);
 	expect(test.segments().some(({ segment }) => Date.parse(segment.start) <= Date.now() && Date.parse(segment.finish) > Date.now())).toBe(true);
+});
+
+it('releases a channel after its acknowledged commit while the next channel is still writing', async () => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	const today = Temporal.PlainDate.from('2026-08-22');
+	vi.setSystemTime(new Date(today.toString() + 'T12:00:00Z'));
+	const test = fixture();
+	const secondId = randomUUID();
+	vi.mocked(test.repository.listChannelSchedules).mockResolvedValue([test.schedule, { ...test.schedule, channelId: secondId }]);
+	const ids = [test.channelId, secondId].sort((left, right) => left.localeCompare(right));
+	const rotation = Temporal.PlainDate.from('1970-01-01').until(today, { largestUnit: 'days' }).days % ids.length;
+	const requested = ids[rotation]!;
+	const materializer = new TimelineMaterializer(test.repository, test.events, 'UTC');
+	let release!: () => void;
+	const blocked = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	const committed: string[] = [];
+	const write = vi.mocked(test.repository.commitMaterializedTimeline);
+	const original = write.getMockImplementation()!;
+	write.mockImplementation(async input => {
+		if (input.channelId !== requested) {
+			await blocked;
+		}
+		await original(input);
+		committed.push(input.channelId);
+	});
+	try {
+		await materializer.waitForChannel(requested);
+		expect(committed).toEqual([requested]);
+		expect(test.events.publish).toHaveBeenCalledWith({ type: 'timeline.changed', data: { channelId: requested, status: 'ready' } });
+		await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+		expect(committed).toEqual([requested]);
+	}
+	finally {
+		release();
+		await materializer.close();
+	}
+});
+
+it('identifies a rolling append only after the commit preserving the old tail is acknowledged', async () => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(new Date('2026-08-22T12:00:00Z'));
+	const test = fixture();
+	const materializer = new TimelineMaterializer(test.repository, test.events, 'UTC');
+	const appends: Array<number | undefined> = [];
+	test.events.publish.mockImplementation((event) => {
+		if (event.type === 'timeline.changed' && event.data.status === 'ready') {
+			appends.push(materializer.takeTailAppend(event.data.channelId));
+		}
+	});
+	try {
+		await materializer.runNow();
+		const first = test.materialization()!;
+		vi.setSystemTime(new Date('2026-08-23T12:00:00Z'));
+		await materializer.runNow();
+		expect(appends).toEqual([undefined, Date.parse(first.continuationAt)]);
+		expect(Date.parse(test.materialization()!.continuationAt)).toBeGreaterThan(Date.parse(first.continuationAt));
+	}
+	finally {
+		await materializer.close();
+	}
 });
 
 it('does not reconstruct state-bearing spans for unchanged channels with complete coverage', async () => {
