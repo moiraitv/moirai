@@ -17,6 +17,7 @@ Open **Graphics** in the sidebar and select **Graphics Presets**. The built-in c
 
 A layer is one element of the design: an image or video, a shape, a block of text, a live clock, or a weather display. Combine layers to build the complete graphic, such as text above a translucent shape with a logo beside it.
 
+Select a layer and use the up and down arrows in the **Layers** toolbar to change its order.
 
 Click the eye at the right of a layer to hide its artwork, or click the slashed eye to show it again. You can still select and edit a hidden layer in the list. The draft preview updates immediately. Click **Save** to apply the visibility change to the preset gallery and on-air graphics.
 
@@ -31,7 +32,7 @@ The **Layout** group controls placement and appearance. YAML field names are inc
 | Layer name | `name` | Optional editor label, up to 80 characters. It does not appear in the video. |
 | Eye toggle | `hidden` | Set `true` to hide the layer. Omit the field or set `false` to show it according to its timing. |
 | Anchor | `anchor` | The point on the layer used to align it with the frame, source picture, or another layer. Choose one of the nine positions below. |
-| Horizontal and vertical margins | `horizontalMargin`, `verticalMargin` | Inset from the chosen frame or source anchor, from 0–100%. For example, `4` leaves a 4% margin. Attached layers use offsets instead. |
+| Horizontal and vertical margins | `horizontalMargin`, `verticalMargin` | Signed offsets from the frame or source anchor, from −100% to 100%. At an edge, a positive value moves inward and a negative value moves outward. Along a centered axis, positive moves right or down and negative moves left or up. Attached layers use their own offsets. |
 | Width | `width` | Set the size to 1–100% of the output width. Leave blank to use the original width where available. Clock layers require 4–25%. |
 | Height | `height` | Set the shape or weather box height to 1–100% of the output height. Leave a shape's height blank to keep its proportions. |
 | Opacity | `opacity` | Overall transparency, from 0% invisible to 100% opaque. Fades and any transparency in the artwork also affect the result. |
@@ -44,7 +45,7 @@ The nine anchors are `top_left`, `top_center`, `top_right`, `center_left`, `cent
 
 ### Move, resize, and rotate
 
-Drag a layer in the editable preview to move it. Media, text, and clocks can be resized proportionally via corner handles. Shapes and weather also have side handles for independent width and height changes. Resizing keeps the layer’s placement anchor fixed.
+Drag a layer in the editable preview to move it. You can cross the center or move artwork partially outside the frame with any anchor. The final video shows only the part inside the frame. Media, text, and clocks resize proportionally with their corner handles. Shapes, weather, and custom layers also have side handles for independent width and height changes. Each cursor shows the direction of its handle, even on a rotated layer. Resize by dragging an edge or corner toward or away from its opposite side. The editor keeps the selected anchor and adjusts the margins or attachment offsets within their allowed ranges.
 
 For media, shapes, and text, drag the circular handle to rotate around the object’s center. Press **Escape** during a gesture to restore the previous position or size. With a handle focused, use the arrow keys to adjust it, or hold **Shift** for a larger step. The numeric layout controls offer the same adjustments without dragging.
 
@@ -108,14 +109,14 @@ Select **Precipitation** to show the provider’s reported rain or snowfall. Mix
 
 Use **Layout style** to arrange the readings and artwork inside the Weather layer's box. Moirai centers the configured graphic and scales it proportionally to the nearest pair of box edges. Each style keeps the artwork anchored as conditions change.
 
-Secondary readings automatically reflow into columns based on the available space. Turning off a reading frees its space. Turning on a reading reserves a slot so the layout stays steady when its value changes or is temporarily missing. Matching forecast days share a reading grid so their rows align.
+Secondary readings reflow based on the layout and available space. For Current Conditions, the temperature and artwork stay prominent as more readings are enabled, and the attribution sits in the lower-left of the weather box. Turning off a reading frees its space. Turning on a reading reserves a slot so the layout stays steady when its value changes or is temporarily missing. Matching forecast days share a reading grid so their rows align.
 
-- **Adaptive** wraps forecast days into rows that fit the box.
-- **Broadcast** keeps the forecast in one row. Each day shows the condition below the day heading, stacked highs and lows, and additional readings below. Current Conditions places the condition under the artwork, **Feels Like** under the temperature when selected, and the other readings to the right of the divider. Each additional reading has its own icon.
-- **Lower Third** uses a shallow horizontal strip with inline highs and lows and thin dividers between days. Current Conditions shows **Feels Like** under the condition when selected.
-- **Side Rail** stacks the readings or forecast days in a narrow column. Each forecast day places the artwork under the day heading, with temperatures and the condition alongside it.
-- **Today Focus** gives the first selected forecast day a larger area beside the remaining days. In Current Conditions, it gives the artwork and temperature a larger area beside the selected readings.
-- **Corner Card** fits current conditions into a compact layout and shows up to four forecast days per row.
+- **Adaptive** wraps forecast days into rows that fit the box. Current Conditions places the artwork beside the temperature and condition, with secondary readings grouped below the temperature.
+- **Broadcast** keeps the forecast in one row. Each day shows the condition below the day heading, stacked highs and lows, and additional readings below. Current Conditions places the condition under the artwork and left-aligns the temperature and **Feels Like** next to it. When other readings are selected, they appear with icons and extra space to the right of the divider.
+- **Lower Third** uses a shallow horizontal strip with inline highs and lows and thin dividers between forecast days. Current Conditions puts **Feels Like** directly under the condition and groups the other selected readings on the right.
+- **Side Rail** keeps current-condition readings in one centered column under the artwork and temperature. Each forecast day places the artwork under the day heading, with temperatures and the condition alongside it.
+- **Today Focus** gives the first selected forecast day a larger area beside the remaining days. In Current Conditions, the artwork and temperature lead, with quieter secondary readings to the right.
+- **Corner Card** puts the artwork and temperature side by side, with a compact grid below for the selected readings. Forecasts show up to four days per row.
 
 A droplet marks rain or a general precipitation amount, and a snowflake marks snowfall. Positive amounts below a tenth of the displayed unit appear as `<0.1`.
 
@@ -136,6 +137,10 @@ Weather is cached and reused so long as it is fresh for the requested video fram
 Open **Graphics → Custom Layers** and choose **New Custom Layer**. Name the layer, edit its JavaScript, and choose **Test Layer** to preview the draft with sample channel and program data. After saving, open a preset and choose **Add layer → Add Custom** to select the saved layer. Each preset placement has its own size, position, opacity, and timing. Editing the shared script updates every preset that uses it. Remove those references before deleting the shared layer.
 
 ![Custom Layer editor with a rendered sample next to Test Layer](/screenshots/graphics-custom-layer.png)
+
+Choose **Duplicate** to start a new layer with the same script and settings. Enter any required request headers for the copy, then choose **Add**. Choose **Save** when editing an existing layer.
+
+Reload the editor’s URL to recover your draft in the same browser. The browser saves script and layer settings locally. If you entered a different endpoint URL or request headers, re-enter those fields after reload or choose **Use original URL and headers** before saving or testing.
 
 Your script must define a synchronous `render(context, response)` function that returns one SVG string. The context includes the [channel and schedule values](#channel-and-schedule-placeholders), `refreshAt` in Unix milliseconds, `timeZone` as the broadcast time zone, and `refreshLocalTime` as a display label such as `09:30 PST`. The label uses the configured broadcast time zone and the offset in effect at `refreshAt`. During playback the channel and program values come from the original playout item. Escape dynamic text before putting it in SVG markup.
 
@@ -367,7 +372,7 @@ Gallery clocks use a deterministic sample time that advances in the looping clip
 3. Name and arrange the layers. Adjust their settings, drag or resize them on the canvas, and set visibility timing where needed.
 4. Use **Preview channel** to choose the sample channel or one of your channels. Move the **Elapsed time** slider to inspect another position. A real channel supplies its committed schedule labels to the editable canvas; the sample channel uses the bundled mountain image and Alpine schedule.
 5. Choose **Preview** to render a frame with the playback engine. The frame uses the selected channel’s scheduled video, or the mountain still for the sample channel. A progress overlay keeps the current picture and controls in place. Choose **Edit** to return to direct manipulation.
-6. Choose **Save** to keep the preset. **Reset** restores the saved draft after confirmation. Closing with unsaved changes offers Save, Discard, and Cancel.
+6. Choose **Add** for a new preset or **Save** for an existing one. **Reset** restores the starting draft after confirmation. The browser keeps recoverable edits so you can close or reload the editor and resume. When recovery is unavailable, closing offers to commit or discard the changes, or keep editing.
 
 For a real channel, elapsed time is measured from the start of the reference airing selected from its committed schedule. When the selected Program uses a live HLS or RTSP feed, **Preview** captures a current frame from that feed and uses the selected elapsed time for graphics timing. An external video file uses the frame at the selected position. Preview positions without playable main video cannot produce a rendered frame. Choose another position or channel if a gap or unavailable video prevents rendering.
 

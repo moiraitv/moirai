@@ -92,7 +92,7 @@ test('opens Graphics below Filler and edits a protected example through visual a
 	await yaml.fill('version: 1\nlayers: [');
 	await expect(editor.getByRole('alert')).toBeVisible();
 	await expect(editor.getByRole('button', { name: 'Visual' })).toBeDisabled();
-	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
 
 	await yaml.fill(`# Operator note\n${source}`);
 	await editor.getByRole('button', { name: 'Visual' }).click();
@@ -103,7 +103,7 @@ test('opens Graphics below Filler and edits a protected example through visual a
 	await expect(yaml).toHaveValue(/verticalMargin: 9/);
 	const name = `Watermark ${randomUUID().slice(0, 8)}`;
 	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 	await editor.getByRole('button', { name: 'Close graphics preset' }).click();
 	await expect(page.getByRole('heading', { name })).toBeVisible();
@@ -528,9 +528,16 @@ test('selects, positions, and reorders layers and previews the resulting draft',
 	await expect(bottomCenter).toBeChecked();
 	await expect(bottomCenter).toBeFocused();
 	await expect(bottomCenter.locator('..')).toHaveCSS('outline-style', 'solid');
-	await layers.getByRole('button', { name: 'Move lower' }).click();
+	const tools = layers.getByRole('group', { name: 'Layer actions' });
+	const moveLower = tools.getByRole('button', { name: 'Move lower' });
+	const moveHigher = tools.getByRole('button', { name: 'Move higher' });
+	await expect(moveLower).toHaveText('');
+	await expect(moveHigher).toHaveText('');
+	await expect(moveHigher).toBeDisabled();
+	await moveLower.click();
 	await expect(layers.getByRole('button', { name: '2. Text', exact: true })).toHaveAttribute('aria-pressed', 'true');
-	await layers.getByRole('button', { name: 'Move higher' }).click();
+	await expect(moveLower).toBeDisabled();
+	await moveHigher.click();
 	await expect(layers.getByRole('button', { name: '1. Text', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
 	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
@@ -554,6 +561,15 @@ test('selects, positions, and reorders layers and previews the resulting draft',
 	await expect(editor.getByRole('img', { name: 'Frame rendered by Next' })).toBeHidden();
 	await expect(editor.getByRole('button', { name: 'Preview', exact: true })).toBeFocused();
 
+	await page.evaluate(() => {
+		const write = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value) {
+			if (key.includes(':graphics-preset:')) {
+				throw new Error('Fixture: draft storage unavailable');
+			}
+			write.call(this, key, value);
+		};
+	});
 	await page.keyboard.press('Escape');
 	const confirmation = page.getByRole('alertdialog');
 	await expect(confirmation).toBeVisible();
@@ -636,7 +652,7 @@ test('uses the available width and keeps the editor inside the viewport', async 
 			element.scrollTop = 0;
 		});
 		await expect(title).toBeInViewport({ ratio: 0.9 });
-		await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+		await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeInViewport();
 		await textScale.evaluate(element => element.parentNode?.removeChild(element));
 	}
 });
@@ -682,6 +698,8 @@ test('adds, duplicates, and removes layers from the list footer', async ({ page 
 	await name.press('Tab');
 	await duplicate.click();
 	await expect(list.getByRole('button', { name: '1. Station ID copy' })).toHaveAttribute('aria-pressed', 'true');
+	await expect(tools.getByRole('button', { name: 'Move higher' })).toBeInViewport({ ratio: 1 });
+	await expect(tools.getByRole('button', { name: 'Move lower' })).toBeInViewport({ ratio: 1 });
 
 	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
 	const source = await editor.getByRole('textbox', { name: 'Graphics YAML' }).inputValue();
@@ -870,7 +888,7 @@ test('saves a radial gradient behind sample weather', async ({ page }) => {
 	await editor.getByRole('button', { name: 'Visual', exact: true }).click();
 	await expect(mode).toHaveValue('radial');
 	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill(`Radial backdrop ${randomUUID().slice(0, 8)}`);
-	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 	const id = new URL(page.url()).pathname.split('/').at(-1)!;
 	try {

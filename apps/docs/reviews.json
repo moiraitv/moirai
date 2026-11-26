@@ -488,20 +488,20 @@
       }
     },
     "playback.graphics": {
-      "digest": "1aa80d581bbd81521c28ea9a7fca4164e0d442a3c8e7661f8ea87c5c2206b8bb",
-      "reviewedAt": "2026-11-25T20:08:24.362Z",
+      "digest": "1d9755124338a17527968cec0668c775af5d6b099ec15de91078e974607e5ae3",
+      "reviewedAt": "2026-11-26T15:42:49.081Z",
       "components": {
         "text": {
-          "digest": "8fbd41d1284bebaa4b1729b9035d0fa56460d45b2f5c2e2f73fed6d3a0793945",
-          "reviewedAt": "2026-11-25T20:08:24.362Z"
+          "digest": "f392ff56429ba9bf06664393d7575b5bacfb267951ab3dbd8bc7abbfdc957c23",
+          "reviewedAt": "2026-11-26T15:42:49.081Z"
         },
         "screenshots": {
           "digest": "6ea3ca070ca7dd486eb11afb2d774f8ab0ab7489a8dc31b40bedfc7aad37812d",
-          "reviewedAt": "2026-11-25T20:08:24.362Z"
+          "reviewedAt": "2026-11-26T15:42:49.081Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-25T20:08:24.362Z"
+          "reviewedAt": "2026-11-26T15:42:49.081Z"
         }
       }
     },

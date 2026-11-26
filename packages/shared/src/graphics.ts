@@ -16,6 +16,9 @@ export type GraphicsAssignment = z.infer<typeof graphicsAssignmentSchema>;
 /** Anchors accepted by the pinned playout engine. */
 export const graphicsAnchors = ['top_left', 'top_center', 'top_right', 'center_left', 'center', 'center_right', 'bottom_left', 'bottom_center', 'bottom_right'] as const;
 
+/** The maximum frame margin or centered offset, as a percentage of the reference dimension. */
+export const MAX_GRAPHICS_MARGIN_PERCENT = 100;
+
 /** IDs of the protected, bundled examples. */
 export const graphicsExampleIds = [
 	'2cd52ff4-16dc-4349-9000-166b643d1001',
@@ -30,6 +33,8 @@ export const graphicsExampleIds = [
 
 /** The visual editor's percentage domain. */
 const percent = z.number().min(0).max(100);
+/** Allow signed frame offsets on either axis at every anchor. */
+const marginPercent = z.number().min(-MAX_GRAPHICS_MARGIN_PERCENT).max(MAX_GRAPHICS_MARGIN_PERCENT);
 /** Bounded milliseconds accepted from an author. */
 const milliseconds = z.number().int().min(0).max(86_400_000);
 /** A positive fade avoids FFmpeg's default frame-count fade for zero duration. */
@@ -66,8 +71,8 @@ const common = {
 		offsetX: z.number().min(-100).max(100),
 		offsetY: z.number().min(-100).max(100),
 	}).strict().optional(),
-	horizontalMargin: percent,
-	verticalMargin: percent,
+	horizontalMargin: marginPercent,
+	verticalMargin: marginPercent,
 	width: percent.min(1).optional(),
 	opacity: percent,
 	withinSource: z.boolean(),

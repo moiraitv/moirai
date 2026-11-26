@@ -22,8 +22,11 @@ interface MetricGrid {
 /** Describe how a layout places labels and readings within its metric cells. */
 interface MetricStyle {
 	columns: number;
+	maxColumns?: number;
 	layout: 'aligned' | 'split' | 'inline' | 'centered-inline' | 'stacked' | 'centered-stack';
 	columnGap?: number;
+	rowGap?: number;
+	fontRatio?: number;
 	broadcast?: boolean;
 	spanPrecipitation?: boolean;
 }
@@ -241,7 +244,8 @@ function fitMetricColumns(
 	const precipitation = cells.find(cell => cell.precip);
 	const spanWidth = precipitation ? Math.ceil(measureCell(precipitation, 'centered-stack').value + 2) : 0;
 	const spanChoices = !precipitation ? [false] : style.spanPrecipitation ? [true] : space && !stacked && !layout.endsWith('inline') ? [false, true] : [false];
-	const columnChoices = space ? fields.map((_, index) => index + 1) : [Math.min(style.columns, fields.length)];
+	const columnLimit = Math.min(style.maxColumns ?? fields.length, fields.length);
+	const columnChoices = space ? Array.from({ length: columnLimit }, (_, index) => index + 1) : [Math.min(style.columns, columnLimit)];
 	let best: (ReturnType<typeof metricTracks> & ReturnType<typeof metricPositions> & { columns: number; scale: number }) | undefined;
 
 	for (const columns of columnChoices) {
@@ -278,9 +282,9 @@ export function weatherMetricGrid(
 	const inline = layout === 'inline' || layout === 'centered-inline';
 	const centered = layout.startsWith('centered');
 	const valueSize = stacked ? 16 : labelSize;
-	const rowHeight = Math.ceil(valueSize * 1.18) + (stacked ? 18 : 0) + 6;
+	const rowHeight = Math.ceil(valueSize * 1.18) + (stacked ? 18 : 0) + (style.rowGap ?? 6);
 	const cells = fields.map(field => referenceCell(field, settings.units, valueSize, inline, style.broadcast ?? false));
-	const cap = primarySize * .9 / Math.max(labelSize, valueSize);
+	const cap = primarySize * (style.fontRatio ?? .9) / Math.max(labelSize, valueSize);
 	const available = space && space.width > 0 && space.height > 0 ? space : undefined;
 	const { width, height, scale, positions, tracks } = fitMetricColumns(cells, fields, style, rowHeight, cap, available);
 

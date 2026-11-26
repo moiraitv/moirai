@@ -9,7 +9,7 @@ export { weatherFieldLabels } from './weather-graphic-text.js';
 export { weatherArtworkGeometry, weatherArtworkGeometryRevision } from './weather-artwork.js';
 
 /** Invalidate saved weather previews when the shared rendering or artwork geometry changes. */
-export const weatherGraphicRevision = `weather-layouts-11:${weatherArtworkGeometryRevision}`;
+export const weatherGraphicRevision = `weather-layouts-13:${weatherArtworkGeometryRevision}`;
 
 /** A file stem for one condition's daylight or night illustration. */
 export function weatherArtwork(condition: string, daylight: boolean): string {
@@ -31,6 +31,9 @@ const credit = { markWidth: 72, markHeight: 15, fontSize: 10.5, characterWidth: 
 /** Separate the footer from the weather, and the notice from any credit that follows it. */
 const footerGap = 6;
 
+/** Keep a proportional clear edge inside every current-conditions box. */
+export const WEATHER_CURRENT_INSET_RATIO = .035;
+
 /** Fit visible credit and status text to the body's width and omit empty footer rows. */
 function weatherFooter(view: WeatherView, settings: WeatherPresentation, bodyWidth: number) {
 	const logo = settings.showAttributionLogo === false ? undefined : view.logo;
@@ -45,7 +48,7 @@ function weatherFooter(view: WeatherView, settings: WeatherPresentation, bodyWid
 	const markOffset = stacked ? markHeight + 2 : 0;
 	const creditHeight = Math.max(logo ? markHeight : 0, markOffset + lines.length * rowHeight);
 	const notice = view.sample ? SAMPLE_WEATHER_NAME : view.asOf;
-	const noticeSize = 14;
+	const noticeSize = view.mode === 'current' ? 11 : 14;
 	const noticeLines = notice ? wrapWeatherText(notice, available, noticeSize, 2) : [];
 	const noticeHeight = noticeLines.length * weatherLineHeight(noticeSize);
 	const between = noticeHeight && creditHeight ? footerGap : 0;
@@ -75,6 +78,9 @@ function measureWeatherGraphic(view: WeatherView, settings: WeatherPresentation,
 	const message = 'Weather Unavailable';
 	const messageSize = 25;
 	const current = view.mode === 'current';
+	const inset = current ? Math.max(0, Math.min(width, height)) * WEATHER_CURRENT_INSET_RATIO : 0;
+	const innerWidth = width - 2 * inset;
+	const innerHeight = height - 2 * inset;
 	const candidates = current || view.unavailable ? [1] : forecastColumnChoices(settings, view.tiles.length);
 
 	/** Keep the candidate score and the painter based on the same content dimensions. */
@@ -86,15 +92,17 @@ function measureWeatherGraphic(view: WeatherView, settings: WeatherPresentation,
 		const footerTop = body.height + (footer.height ? footerGap : 0);
 		const contentWidth = Math.max(1, body.width, footer.width);
 		const contentHeight = Math.max(1, footerTop + footer.height);
-		const scale = Math.max(0, Math.min(width / contentWidth, height / contentHeight));
+		const scale = Math.max(0, Math.min(innerWidth / contentWidth, innerHeight / contentHeight));
 		const layout: WeatherGraphicLayout = { columns, width: contentWidth, height: contentHeight, scale,
 			metricSize: body.metricSize === undefined ? undefined : body.metricSize * scale };
 
 		return { layout, footerSpace: contentHeight - body.height, draw: (art: WeatherArtworkDraw) => {
-			const inset = (contentWidth - body.width) / 2;
-			const readings = figure ? figure.draw(view.tiles[0] ?? { readings: null }, art, inset, 0)
-				: forecast ? forecast.draw(art, inset, 0) : weatherText(message, contentWidth / 2, messageSize, messageSize, 'middle');
-			return readings + footer.draw(0, footerTop);
+			const bodyLeft = (contentWidth - body.width) / 2;
+			const readings = figure ? figure.draw(view.tiles[0] ?? { readings: null }, art, bodyLeft, 0)
+				: forecast ? forecast.draw(art, bodyLeft, 0) : weatherText(message, contentWidth / 2, messageSize, messageSize, 'middle');
+			const footerLeft = current && scale ? (contentWidth - innerWidth / scale) / 2 : 0;
+			const footerOffset = current && scale ? (innerHeight / scale - contentHeight) / 2 : 0;
+			return readings + footer.draw(footerLeft, footerTop + footerOffset);
 		} };
 	}
 
@@ -105,7 +113,7 @@ function measureWeatherGraphic(view: WeatherView, settings: WeatherPresentation,
 	}
 
 	// Reflow secondary readings at the initial primary scale, then fit the resulting composition.
-	return measure(columns, { width: width / scale, height: height / scale - preferred.footerSpace });
+	return measure(columns, { width: innerWidth / scale, height: innerHeight / scale - preferred.footerSpace });
 }
 
 /** Report the fitted primary scale and the secondary text size in output pixels. */

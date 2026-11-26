@@ -410,6 +410,10 @@
 	cursor: grab;
 	touch-action: none;
 
+	&.moving {
+		cursor: grabbing;
+	}
+
 	&.is-hidden {
 		visibility: hidden;
 		pointer-events: none;
@@ -528,6 +532,12 @@
 	border-block-start: 1px solid var(--color-line);
 	background: var(--color-surface);
 	border-radius: 0 0 var(--radius-control) var(--radius-control);
+}
+
+.graphics-layer-reorder {
+	display: flex;
+	gap: inherit;
+	margin-inline-start: auto;
 }
 
 .graphics-layer-tool.button {
@@ -710,13 +720,6 @@
 	}
 }
 
-.graphics-layer-actions {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 8px;
-}
-
-.graphics-layer-actions .button,
 .graphics-inspector .button {
 	white-space: normal;
 	overflow-wrap: anywhere;
@@ -1231,12 +1234,6 @@
 	}
 }
 
-.graphics-reorder-actions {
-	.button {
-		padding-inline: 4px;
-	}
-}
-
 .graphics-placement {
 	display: flex;
 	flex-wrap: wrap;
@@ -1494,11 +1491,9 @@
 	background: var(--color-canvas);
 	transform: translate(-50%, -50%);
 	touch-action: none;
-	cursor: nwse-resize;
 
 	&.rotation {
 		border-radius: 50%;
-		cursor: crosshair;
 	}
 }
 

@@ -1,7 +1,8 @@
 import { weatherLastKnownUntil, type WeatherPresentation, type WeatherProduct, type WeatherSnapshot } from '@moirai/shared';
-import type { GraphicsLayer, GraphicsSize } from '@moirai/shared';
+import type { GraphicsLayer } from '@moirai/shared';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DeadlineWakeup } from '../deadline-wakeup.js';
+import type { GraphicsCanvasSize } from '../graphics/canvas-placement.js';
 import type { ActiveWeatherSource, WeatherRegistry } from './registry.js';
 import { canonicalWeatherLocation, WeatherProviderError, weatherProviderStatus } from './weatherkit.js';
 
@@ -12,13 +13,13 @@ export interface WeatherDemand {
 	start: number;
 	finish: number;
 	layer: WeatherLayer;
-	size?: GraphicsSize;
+	size?: GraphicsCanvasSize;
 	components?: true;
 }
 
 /** One committed canvas and the full-opacity frame to prepare. */
 export interface WeatherPosterDemand {
-	demand: WeatherDemand & { size: GraphicsSize };
+	demand: WeatherDemand & { size: GraphicsCanvasSize };
 	at: number;
 }
 

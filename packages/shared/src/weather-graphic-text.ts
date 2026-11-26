@@ -131,7 +131,7 @@ export function currentTemperatureSvg(
 	return weatherValueText(value, unit, x, y, size * Math.min(1, width / required), anchor);
 }
 
-/** Draw the optional apparent-temperature caption with the standard smaller unit. */
+/** Draw the apparent-temperature caption starting at the supplied text slot. */
 export function feelsLikeSvg(reading: string, x: number, y: number, size: number, width: number): string {
 	const [value, unit] = weatherTemperatureParts(reading);
 	const label = weatherFieldLabels.feelsLike + ' ' + value;

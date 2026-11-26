@@ -5,6 +5,9 @@ import { weatherHeadersSchema } from './weather-sources.js';
 /** The shortest, longest, and default intervals for on-air Custom Layers. */
 export const customGraphicsInterval = { min: 15, max: 3600, initial: 60 } as const;
 
+/** Maximum name length for new, edited, and duplicated Custom Layers. */
+export const MAX_CUSTOM_GRAPHICS_NAME_LENGTH = 120;
+
 /** Validate the single configured destination before any request can be admitted. */
 export const customGraphicsEndpointSchema = z.object({
 	url: z.string().trim().min(1).max(4096),
@@ -19,7 +22,7 @@ export const customGraphicsEndpointSchema = z.object({
 
 /** Portable script and update rules for all placements of one Custom Layer. */
 export const customGraphicsConfigSchema = z.object({
-	name: z.string().trim().min(1).max(120),
+	name: z.string().trim().min(1).max(MAX_CUSTOM_GRAPHICS_NAME_LENGTH),
 	script: z.string().trim().min(1).max(16_384),
 	endpoint: customGraphicsEndpointSchema.nullable(),
 	refresh: z.discriminatedUnion('mode', [

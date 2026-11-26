@@ -2111,9 +2111,15 @@ collection shows a sample channel layout for each preset. When a card comes into
 process to render a six-second silent MP4 with native fades. The server caches up to 32 clips keyed
 by preset source. Gallery fallbacks use still frames for GIF and APNG overlays. The preset editor supports renaming in the titlebar and keeps the scrubbable
 preview within the dialog. The visual layer list shows the frontmost layer first and preserves
-back-to-front draw order in YAML. The list footer adds, removes, and duplicates layers. A duplicate
+back-to-front draw order in YAML. The list footer adds, removes, duplicates, and reorders layers. A duplicate
 gets a new ID and sits just above the original. The list and settings have separate scroll areas
 within the parameters column. The inspector groups layer-specific fields ahead of layout and timing.
+Canvas resize handles follow the layer transform and show directional cursors. Resizing adjusts
+frame margins or attachment offsets to keep the opposite handle in place within placement limits.
+All frame and source anchors accept signed margins from −100% to 100% on both axes. Positive
+margins retain their established placement. Negative media offsets use resolved placement, and
+canvas streams crop pixels above or left of the output before sending them to Next's unsigned
+canvas origins. Rendering and raster limits still use the full authored layer dimensions.
 The preview and parameters stack on narrow screens. Visual mode and
 the full-width YAML editor share a draft. Existing channels opt in through a nullable preset
 assignment. Managed files resolve by stable ID and protected examples use named layers and bundled
@@ -2195,6 +2201,13 @@ Weather. Static SVG is validated in the disposable worker and rasterized to tran
 with markup, dimensions, execution, and response size limits. QuickJS isolates the guest
 JavaScript. Native SVG decoding runs outside QuickJS in the same worker under the Moirai service
 account's OS permissions.
+
+Copies of Custom Layers start as new drafts with the source's script and settings. Enter
+origin-bound request headers separately for each copy.
+Both Graphics editors use account-scoped browser draft recovery and adopt the saved route after
+creation. Custom Layer drafts retain script and display settings plus request re-entry flags.
+Endpoint URLs and headers stay in memory while editing and in the saved definition after commit.
+
 The editable canvas queues single-layer PNG renders at committed placement sizes and keeps the
 last image visible during resizing. Layout requests reuse the editor's path-free preview values,
 cancel superseded work, and use a separate bounded slot from full-frame preview and live playout.
@@ -2232,9 +2245,12 @@ Today Focus, and Corner Card arrange the same selected readings, condition artwo
 inside the authored box. Their placement, bezel, and captions can be authored separately. The
 bundled broadcast presets give the weather layer an authored inset inside the rounded shape bezel
 and use slanted shape and text badges around a current conditions bulletin or a single-row forecast
-with stacked highs and lows. Broadcast Current Conditions puts icons beside the label and value of each secondary
-reading. When selected, Feels Like appears below the temperature in Broadcast and below the
-condition in Lower Third. Forecast highs are larger and bold, and lows use normal weight at 85% opacity.
+with stacked highs and lows. Current Conditions bounds secondary type relative to the primary reading,
+insets the composition, and pins the credit to the lower-left of its box. Side Rail keeps one
+reading column, while the other styles fit up to two. Broadcast keeps its temperature and Feels
+Like stack left-aligned, with space for icon-led readings to the right of the divider. Lower Third
+groups Feels Like below the condition. Forecast highs are larger and bold, and lows use normal weight
+at 85% opacity.
 Adaptive, Broadcast, Lower Third, and Side Rail
 draw thin dividers between neighboring forecast days on the transparent canvas.
 The bezel and weather box use percentages of output width and height to stay aligned across

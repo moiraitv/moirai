@@ -7,7 +7,10 @@ import { isMap, isSeq } from 'yaml';
 import { ApiError, api, request } from '../api';
 import { randomUuid } from '../random-uuid';
 import { errorMessage } from '../error-message';
-import { requestConfirmation, requestUnsavedChanges } from '../confirmation';
+import { requestConfirmation } from '../confirmation';
+import { useDraftProtection } from '../draft-protection';
+import { duplicateResourceName } from '../duplicate-resource-name';
+import { confirmDraftNavigation } from '../unsaved-editor';
 import { patchGraphicsYaml, readGraphicsDraft } from '../graphics-draft';
 import { channelLogoUrl } from '../channel-logo';
 import GraphicsPicker from '../components/graphics/GraphicsPicker.vue';
@@ -17,6 +20,7 @@ import GraphicsLayerAddMenu from '../components/graphics/GraphicsLayerAddMenu.vu
 import { listWeatherSources } from '../weather-sources';
 import { listCustomGraphics } from '../custom-graphics';
 import { useCustomLayoutPreviews } from '../composables/useCustomLayoutPreviews';
+import { useResourceDraft } from '../composables/useResourceDraft';
 import type { CustomGraphicsSummary, WeatherSourceSummary } from '@moirai/shared';
 import CustomGraphicsPanel from '../components/graphics/CustomGraphicsPanel.vue';
 import GraphicsLayerInspector from '../components/graphics/GraphicsLayerInspector.vue';
@@ -99,8 +103,8 @@ const previewButton = ref<HTMLButtonElement>();
 const previewProgress = ref<'generating' | 'retrying'>();
 const previewError = ref('');
 const previewWarning = ref('');
-const active = computed(() => presets.value.find(preset => preset.id === route.params.id));
-const editing = computed(() => Boolean(route.params.id) && loaded.value);
+const active = computed(() => activeTab.value === 'presets' ? presets.value.find(preset => preset.id === route.params.id) : undefined);
+const editing = computed(() => activeTab.value === 'presets' && Boolean(route.params.id) && loaded.value);
 /** Fetch labels immediately for a new channel and after a pause when scrubbing. */
 watch(
 	() => [editing.value && mode.value === 'visual' ? previewChannel.value : '', elapsed.value] as const,
@@ -162,6 +166,24 @@ const monitorStatus = computed(() => {
 const newPreset = computed(() => route.params.id === 'new');
 const protectedPreset = computed(() => Boolean(active.value?.protected));
 const dirty = computed(() => !protectedPreset.value && (name.value !== baseline.value.name || source.value !== baseline.value.source));
+const saveLabel = computed(() => newPreset.value ? 'Add' : 'Save');
+const retained = useResourceDraft({
+	kind: 'graphics-preset',
+	identity: () => active.value?.id ?? `new:${String(route.query.duplicate ?? '')}`,
+	capture: () => ({ name: name.value, source: source.value }),
+	restore: fields => {
+		name.value = fields.name;
+		source.value = fields.source;
+	},
+	restoreNewBaseline: version => {
+		const fields = JSON.parse(version);
+		if (typeof fields?.name === 'string' && typeof fields.source === 'string') {
+			baseline.value = { name: fields.name, source: fields.source };
+		}
+	},
+	dirty: () => dirty.value,
+});
+useDraftProtection(() => editing.value && dirty.value && retained.unsafe.value);
 const draft = computed(() => readGraphicsDraft(source.value));
 const layers = computed(() => draft.value.data?.layers ?? []);
 const visibleLayers = computed(() => layers.value.filter(layer => !layer.hidden));
@@ -253,6 +275,10 @@ async function loadCustomLayers(): Promise<void> {
 
 /** Adopt the saved preset or initialize a new or duplicated draft. */
 function openRoute(): void {
+	retained.pause();
+	if (activeTab.value !== 'presets' || !loaded.value) {
+		return;
+	}
 	clearFrame();
 	error.value = '';
 	mode.value = 'visual';
@@ -260,27 +286,23 @@ function openRoute(): void {
 	showWallClockLayers.value = true;
 	selected.value = '';
 	const duplicate = presets.value.find(preset => preset.id === route.query.duplicate);
-	name.value = active.value?.name ?? (duplicate ? `${duplicate.name.slice(0, 113)} copy` : '');
+	name.value = active.value?.name ?? (duplicate ? duplicateResourceName(duplicate.name, presets.value, graphicsDraftSchema.shape.name.maxLength!) : '');
 	source.value = active.value?.yaml ?? duplicate?.yaml ?? 'version: 1\nlayers: []\n';
 	baseline.value = { name: name.value, source: source.value };
 	if (protectedPreset.value) {
 		void renderFrame();
 	}
+	else if (editing.value) {
+		void retained.open(JSON.stringify(baseline.value));
+	}
 }
 
 /** Use the same save/discard prompt for close, Escape, backdrop, and navigation. */
-async function confirmClose(): Promise<boolean> {
-	if (busy.value) {
-		return false;
-	}
-	if (!dirty.value) {
-		return true;
-	}
-	const answer = await requestUnsavedChanges({ key: 'graphics-preset', message: 'Save changes to this graphics preset?' });
-	if (answer === 'save') {
-		return await save(false);
-	}
-	return answer === 'discard';
+function confirmClose(): boolean | Promise<boolean> {
+	return !editing.value || confirmDraftNavigation({
+		blocked: busy.value, dirty: dirty.value, isDirty: () => dirty.value, retainedDraft: retained,
+		key: 'graphics-preset', message: 'Save changes to this graphics preset?', saveLabel: saveLabel.value, save: () => save(false),
+	});
 }
 
 /** Close the route-backed editor and restore focus to the opening control. */
@@ -311,13 +333,18 @@ async function save(adopt = true): Promise<boolean> {
 		const saved = await request<GraphicsPreset>(`/api/v1/graphics/presets${id ? `/${id}` : ''}`, {
 			method: id ? 'PUT' : 'POST', body: JSON.stringify({ name: name.value, yaml: source.value }),
 		});
+		retained.clear();
 		presets.value = [...presets.value.filter(preset => preset.id !== saved.id), saved]
 			.sort((left, right) => Number(right.protected) - Number(left.protected) || (!left.protected ? left.name.localeCompare(right.name) : 0));
 		name.value = saved.name;
+		source.value = saved.yaml;
 		baseline.value = { name: saved.name, source: saved.yaml };
 		busy.value = false;
 		if (adopt && !id) {
 			await router.replace(`/graphics/${saved.id}`);
+		}
+		else if (adopt) {
+			void retained.open(JSON.stringify(baseline.value), false);
 		}
 		return true;
 	}
@@ -343,6 +370,7 @@ async function remove(): Promise<void> {
 	busy.value = true;
 	try {
 		await request(`/api/v1/graphics/presets/${preset.id}`, { method: 'DELETE' });
+		retained.clear();
 		presets.value = presets.value.filter(item => item.id !== preset.id);
 		baseline.value = { name: name.value, source: source.value };
 		busy.value = false;
@@ -358,9 +386,11 @@ async function remove(): Promise<void> {
 
 /** Restore the captured preset after the action bar's two-step reset. */
 function reset(): void {
+	retained.clear();
 	name.value = baseline.value.name;
 	source.value = baseline.value.source;
 	clearFrame();
+	void retained.open(JSON.stringify(baseline.value), false);
 }
 
 /** Release the current image before replacing it or returning to the editable canvas. */
@@ -596,8 +626,8 @@ onBeforeUnmount(() => {
 	clearFrame();
 });
 onBeforeRouteLeave(confirmClose);
-onBeforeRouteUpdate(to => (to.params.id === route.params.id && to.query.duplicate === route.query.duplicate) || confirmClose());
-watch(() => [route.params.id, route.query.duplicate], openRoute);
+onBeforeRouteUpdate((to, from) => (to.path === from.path && to.query.duplicate === from.query.duplicate) || confirmClose());
+watch([activeTab, () => route.params.id, () => route.query.duplicate], openRoute);
 watch(mode, value => {
 	if (value === 'yaml') {
 		clearFrame();
@@ -749,11 +779,11 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 										<GraphicsLayerAddMenu :disabled="protectedPreset || layerLimitReached" :custom-layers="customLayers" :custom-error="customError" @add="addLayer" @retry="loadCustomLayers" />
 										<TwoStepActionButton :key="currentLayer?.id ?? ''" class="button graphics-layer-tool" label="Remove layer" confirm-label="Confirm remove layer" :disabled="protectedPreset || !canRemoveLayer" @confirm="rearrange()"><Minus :size="17" aria-hidden="true" /></TwoStepActionButton>
 										<button type="button" class="button graphics-layer-tool" aria-label="Duplicate layer" title="Duplicate layer" :disabled="protectedPreset || !currentLayer || layerLimitReached" @click="duplicateLayer"><Copy :size="16" aria-hidden="true" /></button>
+										<div v-if="!protectedPreset" class="graphics-layer-reorder" role="group" aria-label="Reorder layers">
+											<button type="button" class="button graphics-layer-tool" aria-label="Move higher" title="Move higher" :disabled="!currentLayer || currentLayer === layers.at(-1)" @click="rearrange(1)"><ArrowUp :size="17" aria-hidden="true" /></button>
+											<button type="button" class="button graphics-layer-tool" aria-label="Move lower" title="Move lower" :disabled="!currentLayer || currentLayer === layers[0]" @click="rearrange(-1)"><ArrowDown :size="17" aria-hidden="true" /></button>
+										</div>
 									</div>
-								</div>
-								<div v-if="!protectedPreset" class="graphics-layer-actions graphics-reorder-actions" role="group" aria-label="Reorder layers">
-									<button type="button" class="button secondary" :disabled="!currentLayer || currentLayer === layers[0]" @click="rearrange(-1)"><ArrowDown :size="16" aria-hidden="true" /> Move lower</button>
-									<button type="button" class="button secondary" :disabled="!currentLayer || currentLayer === layers.at(-1)" @click="rearrange(1)"><ArrowUp :size="16" aria-hidden="true" /> Move higher</button>
 								</div>
 								<div v-if="currentLayer" :key="currentLayer.id" class="graphics-layer-settings-scroll" role="region" aria-label="Layer settings" tabindex="0">
 									<p v-if="customLayoutNotice" class="notice warning" role="status">{{ customLayoutNotice }}</p>
@@ -778,7 +808,12 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 						</div>
 					</template>
 				</div>
-				<ResourceEditorActionBar v-if="!protectedPreset && (active || route.params.id === 'new')" :pending="dirty || newPreset" resource-type="Graphics Preset" :show-delete="Boolean(active)" :busy="busy" :saving="saving" :reset-disabled="!dirty" :save-disabled="!valid || (!newPreset && !dirty)" save-submits @close="close" @reset="reset" @delete="remove" />
+				<ResourceEditorActionBar
+					v-if="!protectedPreset && (active || newPreset)" :pending="dirty || newPreset" :save-label="saveLabel"
+					:draft-warning="retained.warning.value" :draft-restored="retained.recovered.value" resource-type="Graphics Preset"
+					:show-delete="Boolean(active)" :busy="busy" :saving="saving" :reset-disabled="!dirty" :save-disabled="!valid || (!newPreset && !dirty)"
+					save-submits @close="close" @reset="reset" @delete="remove"
+				/>
 				<footer v-else class="resource-editor-action-bar"><button v-if="active" type="button" class="button secondary" @click="openEditor('new', active.id)"><Copy :size="18" /> Duplicate</button></footer>
 			</form>
 		</div>

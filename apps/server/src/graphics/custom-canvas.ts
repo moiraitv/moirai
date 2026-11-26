@@ -5,13 +5,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
-import { BUILTIN_ENCODING_PROFILES, CHANNEL_STARTUP_SEGMENTS, resolveGraphicsGeometry, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
+import { BUILTIN_ENCODING_PROFILES, CHANNEL_STARTUP_SEGMENTS, resolveGraphicsGeometry, type Channel, type GraphicsContext } from '@moirai/shared';
 import { ETV_HLS_SEGMENT_MS, type EtvCanvasGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { DeadlineWakeup } from '../deadline-wakeup.js';
 import { CustomGraphicsError } from '../repository/custom-graphics.js';
 import { weatherAppearance, weatherOpacity, type WeatherAppearance } from '../weather/demand.js';
 import { apngFrameChunks, pngChunk } from './apng.js';
 import { publishGraphicsFile } from './assets.js';
+import { clipGraphicsCanvasPng, graphicsCanvasPlacement, graphicsCanvasVisibleSize, type GraphicsCanvasSize } from './canvas-placement.js';
 import { CustomGraphicsRefreshes, customCanvasLeadMs, customGraphicsHorizon, type CustomGraphicsImage, type CustomGraphicsTarget } from './custom-refresh.js';
 import type { CustomGraphicsRuntime } from './custom-runtime.js';
 import { graphicsTiming } from './render.js';
@@ -22,7 +23,7 @@ import { WeatherRasters } from './weather-rasters.js';
 /** Placement stored in preset YAML. */
 type CustomLayer = CustomGraphicsTarget['layer'];
 /** Signed canvas configuration without program metadata, script source, or secrets. */
-type Descriptor = Omit<CustomGraphicsTarget, 'context' | 'cursor' | 'readAheadMs' | 'idle'> & GraphicsSize & { initialLead: number; resumeFrom?: number };
+type Descriptor = Omit<CustomGraphicsTarget, 'context' | 'cursor' | 'readAheadMs' | 'idle'> & GraphicsCanvasSize & { initialLead: number; resumeFrom?: number };
 /** A range sampled at a constant cadence, bounded by an appearance or fade edge. */
 interface Span {
 	start: number;
@@ -71,18 +72,17 @@ async function customRegion(layer: CustomLayer, video: Channel['video'], primary
 		return undefined;
 	}
 	const { width, height } = bounds;
-	const x = Math.max(0, Math.round(bounds.x / 2) * 2);
-	const y = Math.max(0, Math.round(bounds.y / 2) * 2);
 	if (width > canvasRasterLimits.axis || height > canvasRasterLimits.axis || width * height > canvasRasterLimits.pixels) {
 		throw new CustomGraphicsError('The Custom Layer placement exceeds the canvas size limit.');
 	}
-	return width >= 2 && height >= 2 && x < frame.width && y < frame.height ? { frame, x, y, width, height } : undefined;
+	return graphicsCanvasPlacement(frame, { width, height, x: Math.round(bounds.x / 2) * 2, y: Math.round(bounds.y / 2) * 2 });
 }
 
 /** Center intrinsic pixels in the placement without stretching the authored SVG. */
-async function regionPng(png: Buffer, size: GraphicsSize, opacity: number): Promise<Buffer> {
-	return await sharp(png).resize(size.width, size.height, { fit: 'contain', background: '#00000000' })
+async function regionPng(png: Buffer, size: GraphicsCanvasSize, opacity: number): Promise<Buffer> {
+	const fitted = await sharp(png).resize(size.width, size.height, { fit: 'contain', background: '#00000000' })
 		.linear([1, 1, 1, opacity], [0, 0, 0, 0]).timeout({ seconds: 1 }).png({ compressionLevel: 1, adaptiveFiltering: true }).toBuffer();
+	return clipGraphicsCanvasPng(fitted, size);
 }
 
 /** Sample fades on the same cadence for live frames and fitted opening pixels. */
@@ -98,7 +98,7 @@ function openingFade(appearance: WeatherAppearance): number {
 
 /** Share fitted pixels by generation, region size, and effective opacity. */
 function poseKey(image: CustomGraphicsImage, settings: Descriptor, fade: number): string {
-	return JSON.stringify([image.id, settings.width, settings.height, Math.round(fade * settings.layer.opacity) / 100]);
+	return JSON.stringify([image.id, settings.width, settings.height, Math.round(fade * settings.layer.opacity) / 100, settings.crop]);
 }
 
 /** Join an existing fit or start one in the partition for this frame. */
@@ -182,7 +182,7 @@ async function* frames(
 	rasters: WeatherRasters,
 	signal: AbortSignal,
 ) {
-	const { width, height } = settings;
+	const { width, height } = graphicsCanvasVisibleSize(settings);
 	const schedule = spans(settings, start, finish);
 	const tile = await transparentTile;
 	const header = Buffer.from(tile.subarray(16, 29));
@@ -312,7 +312,7 @@ export async function prepareCustomStill(
 		renders.set(layer.customLayerId, render);
 	}
 	const png = await render;
-	const key = createHash('sha256').update(png).update(JSON.stringify([box.width, box.height, opacity])).digest('hex');
+	const key = createHash('sha256').update(png).update(JSON.stringify([box.width, box.height, opacity, ...(box.crop ? [box.crop] : [])])).digest('hex');
 	const file = await snapshots.use(key + '.png', async destination =>
 		publishGraphicsFile(destination, await regionPng(png, box, opacity / 100)));
 	return { kind: 'media', source: { source_type: 'local', path: file }, location: 'top_left', within_source_content: false,
@@ -638,15 +638,19 @@ export async function openCustomGraphicsCanvas(
 			}
 			const box = await customRegion(layer, channel.video, primary, probe);
 			const initialLead = ((channel.readySegmentCount ?? CHANNEL_STARTUP_SEGMENTS.default) + 1) * ETV_HLS_SEGMENT_MS;
-			const contextKey = box && remember(channel.id, context, start, finish, initialLead);
-			if (!box || !contextKey) {
+			if (!box) {
+				return null;
+			}
+			const contextKey = remember(channel.id, context, start, finish, initialLead);
+			if (!contextKey) {
 				return undefined;
 			}
-			const { x, y, width, height } = box;
+			const { x, y, width, height, crop } = box;
+			const visible = graphicsCanvasVisibleSize(box);
 			return { kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x, y } },
-				source: { source_type: 'http', uri: uri({ channelId: channel.id, contextKey, layer, start, finish, width, height, initialLead }),
+				source: { source_type: 'http', uri: uri({ channelId: channel.id, contextKey, layer, start, finish, width, height, crop, initialLead }),
 					reconnect: false, timeout_us: 5_000_000,
-					probe_hint: { format_name: 'apng', video: [{ codec: 'apng', width, height, pix_fmt: 'rgba', stream_index: 0, frame_rate: '8/1' }] } } };
+					probe_hint: { format_name: 'apng', video: [{ codec: 'apng', ...visible, pix_fmt: 'rgba', stream_index: 0, frame_rate: '8/1' }] } } };
 		},
 		/** Preserve the effective appearance and base item context through a join or generated chunk. */
 		resume(layer: EtvCanvasGraphicsLayer, offset: number, finish = Infinity): EtvCanvasGraphicsLayer | null | undefined {

@@ -17,7 +17,7 @@ test('keeps every layer type in a compact Add layer menu in a saved preset', asy
 	await preset.getByRole('textbox', { name: 'Name', exact: true }).fill('Weather layout ' + randomUUID().slice(0, 8));
 	await addLayer.click();
 	await menu.getByRole('button', { name: 'Add weather', exact: true }).click();
-	await preset.getByRole('button', { name: 'Save', exact: true }).click();
+	await preset.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 
 	for (const viewport of [{ width: 1280, height: 770 }, { width: 1440, height: 540 }, { width: 390, height: 600 }]) {
@@ -102,7 +102,8 @@ test('places and resizes Custom Layer artwork in the layout and protects the sav
 	await layer.getByRole('button', { name: 'Test Layer' }).click();
 	await expect(layer.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeVisible();
 	await expect(layer.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeInViewport();
-	await layer.getByRole('button', { name: 'Save', exact: true }).click();
+	await layer.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page).toHaveURL(/\/graphics\/custom-layers\/[\da-f-]{36}$/);
 	await expect(page.getByRole('dialog', { name: 'Edit Custom Layer' })).toBeVisible();
 	await page.getByRole('button', { name: 'Close Custom Layer' }).click();
 	await expect(page.getByRole('button', { name: 'Edit ' + name })).toBeVisible();
@@ -167,7 +168,7 @@ test('places and resizes Custom Layer artwork in the layout and protects the sav
 	const { layers } = parse(await preset.getByRole('textbox', { name: 'Graphics YAML' }).inputValue());
 	expect(layers[0]).toMatchObject({ kind: 'custom', customLayerId: expect.any(String) });
 	expect(layers[0]).not.toHaveProperty('script');
-	await preset.getByRole('button', { name: 'Save', exact: true }).click();
+	await preset.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 	await preset.getByRole('button', { name: 'Close graphics preset' }).click();
 
@@ -178,4 +179,45 @@ test('places and resizes Custom Layer artwork in the layout and protects the sav
 	await saved.getByRole('button', { name: 'Delete Custom Layer' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete Custom Layer', exact: true }).click();
 	await expect(saved.getByRole('alert')).toContainText(name + ' preset');
+});
+
+test('duplicates a Custom Layer into a new draft with its settings and credential requirement', async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
+	const collection = '/api/v1/graphics/custom-layers';
+	const name = 'Local weather ' + randomUUID().slice(0, 8);
+	const config = {
+		name,
+		script: 'function render() { return \'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>\'; }',
+		endpoint: { url: 'https://weather.example/data', allowLan: false, requiresHeaders: true },
+		refresh: { mode: 'appearance' }, onFailure: 'last-known',
+	};
+	const source = await page.request.post(collection, { headers: { 'x-moirai-csrf': csrf }, data: { config } });
+	expect(source.ok()).toBe(true);
+	await page.goto('/graphics/custom-layers');
+	const duplicate = page.getByRole('button', { name: 'Duplicate ' + name, exact: true });
+	await duplicate.click();
+
+	const editor = page.locator('[aria-labelledby="custom-graphics-title"]');
+	const nameInput = editor.getByRole('textbox', { name: 'Name' });
+	await expect(nameInput).toHaveValue(name + ' copy');
+	await expect(editor.getByRole('textbox', { name: 'JavaScript' })).toHaveValue(config.script);
+	await expect(editor.getByRole('textbox', { name: 'Endpoint URL (optional)' })).toHaveValue(config.endpoint.url);
+	await expect(editor.getByRole('textbox', { name: 'Request headers (JSON)' })).toHaveValue('');
+	await expect(editor.getByLabel('Refresh', { exact: true })).toHaveValue(config.refresh.mode);
+	await expect(editor.getByLabel('When a refresh fails')).toHaveValue(config.onFailure);
+	await expect(editor.getByRole('button', { name: 'Delete Custom Layer' })).toHaveCount(0);
+	const saved = page.waitForResponse(response => response.url().includes(collection) && response.request().method() === 'POST');
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	const response = await saved;
+	expect(response.status()).toBe(201);
+	expect(await response.json()).toMatchObject({ config: { ...config, name: name + ' copy' }, hasHeaders: false, status: 'needs-credentials' });
+	await page.getByRole('button', { name: 'Close Custom Layer' }).click();
+	await expect(duplicate).toBeFocused();
+	await expect(page.getByRole('button', { name: 'Edit ' + name, exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Edit ' + name + ' copy', exact: true })).toBeVisible();
+
+	await duplicate.click();
+	await expect(nameInput).toHaveValue(name + ' copy 2');
+	await page.getByRole('button', { name: 'Close Custom Layer' }).click();
+	await expect(editor).toBeHidden();
 });

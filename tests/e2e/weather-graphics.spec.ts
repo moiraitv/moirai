@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { expect, test, type Locator } from '@playwright/test';
-import { availableWeatherFields, DEFAULT_WEATHER_REFRESH_MINUTES, formatWeatherReading, graphicsExampleIds, graphicsSampleStart, sampleWeatherView, weatherArtwork, weatherArtworkGeometry, weatherConditions, weatherGraphicLayout, weatherGraphicSvg, weatherLayouts, type WeatherPresentation } from '@moirai/shared';
+import { availableWeatherFields, DEFAULT_WEATHER_REFRESH_MINUTES, formatWeatherReading, graphicsExampleIds, graphicsSampleStart, sampleWeatherView, weatherArtwork, weatherArtworkGeometry, weatherConditions, weatherFieldLabels, weatherGraphicLayout, weatherGraphicSvg, weatherLayouts, type WeatherPresentation } from '@moirai/shared';
 import { authenticateAdministrator } from './authentication';
 
 async function weatherArtworkAnchors(images: Locator): Promise<number[]> {
@@ -107,7 +107,7 @@ for (const [name, layers] of [
 		await editor.getByLabel('Opacity (%)').press('Tab');
 
 		await editor.getByRole('textbox', { name: 'Name', exact: true }).fill(`${name} ${randomUUID().slice(0, 8)}`);
-		await editor.getByRole('button', { name: 'Save', exact: true }).click();
+		await editor.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 		await page.reload();
 		await weather.click();
@@ -292,7 +292,7 @@ for (const type of ['noaa', 'open-meteo', 'openweathermap'] as const) {
 			await picker.selectOption(source.id);
 			await expect(editor.locator('.graphics-weather-preview')).toContainText('Sample Weather');
 			await editor.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-			await editor.getByRole('button', { name: 'Save', exact: true }).click();
+			await editor.getByRole('button', { name: 'Add', exact: true }).click();
 			await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 			presetId = new URL(page.url()).pathname.split('/').at(-1);
 			await page.reload();
@@ -344,7 +344,7 @@ test('edits and saves the two weather attribution controls independently', async
 	const attribution = editor.getByRole('group', { name: 'Attribution', exact: true });
 	const logo = attribution.getByRole('checkbox', { name: 'Show attribution logo' });
 	const link = attribution.getByRole('checkbox', { name: 'Show attribution link' });
-	const save = editor.getByRole('button', { name: 'Save', exact: true });
+	const add = editor.getByRole('button', { name: 'Add', exact: true });
 	let presetId: string | undefined;
 	try {
 		await expect(logo).toBeChecked();
@@ -354,7 +354,7 @@ test('edits and saves the two weather attribution controls independently', async
 		await expect(link).toBeChecked();
 
 		await editor.getByLabel('Name', { exact: true }).fill('Weather attribution ' + randomUUID().slice(0, 8));
-		await save.click();
+		await add.click();
 		await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 		presetId = new URL(page.url()).pathname.split('/').at(-1);
 		await page.reload();
@@ -367,7 +367,7 @@ test('edits and saves the two weather attribution controls independently', async
 		await expect(link).not.toBeChecked();
 		const saved = page.waitForResponse(response =>
 			response.url().endsWith('/api/v1/graphics/presets/' + presetId) && response.request().method() === 'PUT');
-		await save.click();
+		await editor.getByRole('button', { name: 'Save', exact: true }).click();
 		expect((await saved).ok()).toBe(true);
 		await page.reload();
 		await expect(logo).toBeChecked();
@@ -409,12 +409,12 @@ test('fits a daily forecast with time zone labels and resizes its weather box in
 
 	for (const width of [390, 320]) {
 		await page.setViewportSize({ width, height: 844 });
-		await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+		await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 	}
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.addStyleTag({ content: 'html { font-size: 200%; }' });
-	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
 	expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1440);
 });
 
@@ -460,7 +460,7 @@ test('switches weather-only layouts and reloads the saved choice', async ({ page
 	let presetId: string | undefined;
 	try {
 		await editor.getByLabel('Name', { exact: true }).fill('Weather layout ' + randomUUID().slice(0, 8));
-		await editor.getByRole('button', { name: 'Save', exact: true }).click();
+		await editor.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/);
 		presetId = new URL(page.url()).pathname.split('/').at(-1);
 		await page.reload();
@@ -598,6 +598,86 @@ test('fits forecast secondary rows around the fixed primary typography', async (
 	}
 });
 
+test('keeps the Broadcast hero left-aligned and the divider steady as readings change', async ({ page }) => {
+	const settings: WeatherPresentation = {
+		source: 'mock', location: { latitude: 0, longitude: 0 }, layout: 'broadcast', unavailable: 'hide', units: 'imperial',
+		presentation: { mode: 'current' }, fields: ['conditions', 'temperature', 'feelsLike', 'wind', 'humidity'],
+	};
+	const view = sampleWeatherView(settings, graphicsSampleStart);
+	const readings = view.tiles[0]!.readings!;
+	for (const [width, height] of [[960, 450], [500, 225], [800, 800]] as const) {
+		let previousDivider: number | undefined;
+		for (const temperature of [11.1, -24, 40] as const) {
+			readings.temperature = temperature;
+			readings.feelsLike = temperature;
+			await page.setContent(weatherGraphicSvg(settings, view, width, height, () => undefined));
+			const svg = page.locator('svg');
+			const marks = await svg.evaluate(node => {
+				const divider = node.querySelector('path[stroke="#A6B9CA"]')!.getBoundingClientRect().x;
+				const words = [...node.querySelectorAll('text')];
+				const temperature = words.find(word => /^-?\d+°$/u.test(word.textContent ?? ''))!;
+				const feels = words.find(word => word.textContent?.startsWith('Feels Like '))!;
+				const wind = words.find(word => word.textContent === 'Wind')!;
+				const number = temperature.getBoundingClientRect();
+				const feelsIcon = feels.previousElementSibling!.getBoundingClientRect();
+				return { divider, anchor: temperature.getAttribute('text-anchor'), numberStart: number.left,
+					height: number.height, feelsStart: feelsIcon.left, heroEnd: Math.max(number.right, feels.getBoundingClientRect().right),
+					readingStart: wind.previousElementSibling!.getBoundingClientRect().left };
+			});
+			expect(marks.anchor).toBe('start');
+			expect(Math.abs(marks.numberStart - marks.feelsStart)).toBeLessThan(marks.height * .15);
+			expect(marks.heroEnd).toBeLessThan(marks.divider);
+			expect(marks.readingStart - marks.divider).toBeGreaterThan(marks.height * .35);
+			if (previousDivider !== undefined) {
+				expect(marks.divider).toBeCloseTo(previousDivider);
+			}
+			previousDivider = marks.divider;
+		}
+	}
+});
+
+test('fits the selected readings and lower-left credit at all three current conditions densities', async ({ page }) => {
+	const boxes = {
+		adaptive: [1056, 388], broadcast: [1056, 388], 'lower-third': [1056, 300],
+		'side-rail': [368, 674], 'today-focus': [1056, 426], 'corner-card': [420, 442],
+	} as const;
+	const primary = ['conditions', 'temperature'] as const;
+	const all = availableWeatherFields('current');
+	const secondary = all.filter(field => field !== 'conditions' && field !== 'temperature');
+	const selections: WeatherPresentation['fields'][] = [[...primary], [...primary, 'feelsLike', 'wind', 'humidity'], [...all]];
+	for (const layout of weatherLayouts) {
+		await test.step(layout, async () => {
+			const [width, height] = boxes[layout];
+			for (const fields of selections) {
+				const settings: WeatherPresentation = {
+					source: 'mock', location: { latitude: 0, longitude: 0 }, layout, unavailable: 'hide', units: 'imperial',
+					presentation: { mode: 'current' }, fields,
+				};
+				const view = sampleWeatherView(settings, graphicsSampleStart);
+				await page.setContent(weatherGraphicSvg(settings, view, width, height, () => undefined));
+				const words = await page.locator('svg text').allTextContents();
+				for (const field of secondary) {
+					const label = field === 'precipitationType' ? 'Type' : weatherFieldLabels[field];
+					expect(words.filter(word => word === label || word.startsWith(label + ' ')), field).toHaveLength(fields.includes(field) ? 1 : 0);
+				}
+				const box = await page.locator('svg').evaluate(node => {
+					const frame = node.getBoundingClientRect();
+					const words = [...node.querySelectorAll('text')];
+					const credit = words.find(word => word.textContent === 'Sample Weather')!.getBoundingClientRect();
+					const overflowing = words.filter(word => {
+						const rect = word.getBoundingClientRect();
+						return rect.left < frame.left || rect.right > frame.right || rect.top < frame.top || rect.bottom > frame.bottom;
+					}).map(word => word.textContent);
+					return { left: credit.left - frame.left, bottom: frame.bottom - credit.bottom, overflowing };
+				});
+				expect(box.overflowing).toEqual([]);
+				expect(box.left).toBeLessThan(width * .08);
+				expect(box.bottom).toBeLessThan(height * .08);
+			}
+		});
+	}
+});
+
 test('keeps current-condition readings aligned as columns reflow', async ({ page }) => {
 	for (const layout of weatherLayouts) {
 		const settings: WeatherPresentation = {
@@ -689,7 +769,7 @@ test('keeps current-condition readings aligned as columns reflow', async ({ page
 		else if (layout === 'corner-card') {
 			const value = formatWeatherReading('wind', view.tiles[0]!.readings, 'imperial', view.zone ?? 'UTC');
 			const valueBox = (await page.locator('svg').getByText(value, { exact: true }).boundingBox())!;
-			expect(first.x + first.width / 2).toBeCloseTo(valueBox.x + valueBox.width / 2);
+			expect(first.x).toBeCloseTo(valueBox.x);
 		}
 		if (layout === 'broadcast' || layout === 'lower-third') {
 			const hidden = { ...settings, fields: settings.fields.filter(field => field !== 'feelsLike') };

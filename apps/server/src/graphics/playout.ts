@@ -237,13 +237,13 @@ export async function decorateGraphics(
 									return weather.layers(layer, start, finish, channel.video, weatherPrimary, probe);
 								}
 								const canvas = await weather.layer(layer, start, finish, channel.video, weatherPrimary, probe);
-								return canvas ? { canvases: [canvas], interval: undefined } : null;
+								return canvas ? { canvases: [canvas], interval: undefined, size: undefined } : null;
 							},
 						);
 						if (prepared) {
 							(item.graphics ??= []).push(...prepared.canvases);
 							const { width, height } = prepared.canvases[0]!.source.probe_hint.video[0]!;
-							demand.size = { width, height };
+							demand.size = prepared.size ?? { width, height };
 							if (prepared.canvases.length > 1) {
 								demand.components = true;
 							}

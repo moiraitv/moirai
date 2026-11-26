@@ -12,6 +12,7 @@ import { DEFAULT_WEATHER_REFRESH_MINUTES, graphicsDocumentSchema, MOCK_WEATHER_S
 import type { EtvCanvasGraphicsLayer, EtvLocalCanvasGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { publishGraphicsFile } from './assets.js';
 import { apngFrameChunks, pngChunk } from './apng.js';
+import { clipGraphicsCanvasPng, graphicsCanvasCrop, graphicsCanvasPlacement, graphicsCanvasVisibleSize } from './canvas-placement.js';
 import type { GraphicsSnapshots } from './snapshots.js';
 import { outputGeometry, type GraphicsPrimary } from './transforms.js';
 import { loadWeatherArt, rasterWeather, WeatherAnimationCache, weatherArtworkFrames, weatherArtworkLayout, weatherLoopFrameMs, WeatherRasterCache, type WeatherComponent } from './weather-art.js';
@@ -49,9 +50,13 @@ const transparentPixel = sharp({ create: { width: 2, height: 2, channels: 4, bac
 const descriptorSchema = z.object({
 	layer: z.unknown(), start: z.number().int(), finish: z.number().int(),
 	width: z.number().int().min(2).max(maxRasterDimension), height: z.number().int().min(2).max(maxRasterDimension),
+	crop: graphicsCanvasCrop.optional(),
 	resumeFrom: z.number().int().optional(),
 	component: z.enum(weatherComponents).optional(), windowFinish: z.number().int().optional(),
-}).strict().refine(value => value.finish > value.start && value.finish - value.start <= maxDuration);
+}).strict().refine(value => {
+	const visible = graphicsCanvasVisibleSize(value);
+	return value.finish > value.start && value.finish - value.start <= maxDuration && visible.width >= 2 && visible.height >= 2;
+});
 /** Verified item and raster size carried by the loopback URL. */
 type WeatherDescriptor = z.infer<typeof descriptorSchema> & { layer: WeatherLayer };
 /** A local sample uses fixture readings and can wait for every pose to finish. */
@@ -73,12 +78,9 @@ async function region(layer: WeatherLayer, video: Channel['video'], primary: Gra
 	const { bounds } = geometry;
 	const width = Math.min(maxRasterDimension, bounds.width);
 	const height = Math.min(maxRasterDimension, bounds.height);
-	const x = Math.max(0, Math.round((bounds.x + (bounds.width - width) / 2) / 2) * 2);
-	const y = Math.max(0, Math.round((bounds.y + (bounds.height - height) / 2) / 2) * 2);
-	if (width < 2 || height < 2 || x >= frame.width || y >= frame.height) {
-		return null;
-	}
-	return { frame, x, y, width, height };
+	const x = Math.round((bounds.x + (bounds.width - width) / 2) / 2) * 2;
+	const y = Math.round((bounds.y + (bounds.height - height) / 2) / 2) * 2;
+	return graphicsCanvasPlacement(frame, { x, y, width, height });
 }
 
 /** Compute the number of APNG frames without allocating one record per frame. */
@@ -129,10 +131,10 @@ export async function prepareWeatherStill(
 	}
 	const assets = await loadWeatherArt(false);
 	const sample = sampleWeatherView(layer.weather, instant, false, serverTimeZone);
-	const key = createHash('sha256').update(JSON.stringify([weatherGraphicRevision, layer.weather, sample, box.width, box.height, opacity])).digest('hex');
+	const key = createHash('sha256').update(JSON.stringify([weatherGraphicRevision, layer.weather, sample, box.width, box.height, opacity, ...(box.crop ? [box.crop] : [])])).digest('hex');
 	const file = await snapshots.use(key + '.png', async destination => {
 		const png = await rasterWeather(layer.weather, sample, box.width, box.height, assets, null, opacity / 100, { timeoutSeconds: preparedRasterSeconds });
-		await publishGraphicsFile(destination, png);
+		await publishGraphicsFile(destination, await clipGraphicsCanvasPng(png, box));
 	});
 	return { kind: 'media', source: { source_type: 'local', path: file }, location: 'top_left', within_source_content: false,
 		opacity_percent: 100, horizontal_margin_percent: box.x * 100 / box.frame.width, vertical_margin_percent: box.y * 100 / box.frame.height };
@@ -327,8 +329,8 @@ class LiveWeatherFrames {
 }
 
 /** Fingerprint settings and dimensions that affect raster output across playback windows. */
-function weatherStyleKey({ layer, width, height, component }: WeatherFrameSettings): string {
-	return JSON.stringify([weatherGraphicRevision, weatherPresentationSchema.parse(layer.weather), width, height, component]);
+function weatherStyleKey({ layer, width, height, component, crop }: WeatherFrameSettings): string {
+	return JSON.stringify([weatherGraphicRevision, weatherPresentationSchema.parse(layer.weather), width, height, component, crop]);
 }
 
 /** Include readings and attribution in the shared raster identity. */
@@ -382,7 +384,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 	/** Capture the latest cached view at encode time and share it with the paired input. */
 	function selectWindow(settings: WeatherFrameSettings, start: number, finish: number): ReturnType<typeof select> {
 		const component = settings.component!;
-		const key = JSON.stringify([settings.layer, settings.width, settings.height, start, finish]);
+		const key = JSON.stringify([settings.layer, settings.width, settings.height, settings.crop, start, finish]);
 		const now = performance.now();
 		const prior = componentOpens.get(key);
 		if (prior && prior.expires > now && prior.component !== component) {
@@ -406,9 +408,9 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 	}
 
 	/** Render the same pixels for live and prewarmed posters within their native budgets. */
-	function renderPose(settings: WeatherFrameSettings, view: WeatherView, { frame, opacity }: WeatherPose, artwork?: WeatherArtworkPlacement[], ahead = false): Promise<Buffer> {
+	async function renderPose(settings: WeatherFrameSettings, view: WeatherView, { frame, opacity }: WeatherPose, artwork?: WeatherArtworkPlacement[], ahead = false): Promise<Buffer> {
 		const { layer, width, height, sample, component } = settings;
-		return rasterWeather(layer.weather, view, width, height, assets, frame, opacity, {
+		const png = await rasterWeather(layer.weather, view, width, height, assets, frame, opacity, {
 			cache,
 			...(animation && { animation }),
 			...(component && { component }),
@@ -416,6 +418,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 			// Sharp takes whole seconds. Let a shared poster finish within the consumer's finer deadline.
 			timeoutSeconds: sample || ahead ? preparedRasterSeconds : frame === null ? Math.ceil(posterWaitMs / 1_000) : 1,
 		});
+		return clipGraphicsCanvasPng(png, settings);
 	}
 
 	/** Give opening posters first use of the idle slot, then prepare the requested artwork. */
@@ -523,11 +526,12 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 
 	/** Stream ready pixels and reuse readings within a timed appearance until their cache deadline. */
 	async function* frames(settings: WeatherFrameSettings, start: number, finish: number, signal: AbortSignal, activeStreams = 0) {
-		const { layer, width, height, sample, component } = settings;
+		const { layer, sample, component } = settings;
+		const { width, height } = graphicsCanvasVisibleSize(settings);
 		const demand = { start: settings.start, finish: settings.finish, layer };
 		const presentation = layer.weather.presentation;
 		// The APNG header needs the full frame count before the first pose is available.
-		const pixels = width * height;
+		const pixels = settings.width * settings.height;
 		const fullCadence = pixels <= fullCadencePixels && (presentation.mode === 'current' || presentation.end - presentation.start < 4);
 		const animate = component !== 'readings' && pixels <= animatedPixels && activeStreams <= 12;
 		const artworkStep = weatherLoopFrameMs * (fullCadence ? 1 : 2);
@@ -682,8 +686,8 @@ export async function createWeatherSampleRenderer(serverTimeZone: string) {
 		if (!box || !weatherAppearance({ start, finish, layer }, start)) {
 			return null;
 		}
-		const { x, y, width, height } = box;
-		const canvas = Readable.from(frames({ layer, start, finish, width, height, sample: true }, start, finish, signal));
+		const { x, y, width, height, crop } = box;
+		const canvas = Readable.from(frames({ layer, start, finish, width, height, crop, sample: true }, start, finish, signal));
 		await pipeline(canvas, createWriteStream(destination), { signal }).catch(error => {
 			if (signal.aborted) {
 				throw Object.assign(new Error('Weather sample rendering timed out.'), { code: 'ETIMEDOUT' });
@@ -770,10 +774,11 @@ export async function openGraphicsWeather(
 
 	/** Publish a native alpha input without opening the source or waiting for weather data. */
 	function canvas(settings: WeatherDescriptor, x: number, y: number): EtvCanvasGraphicsLayer {
-		const { width, height, component } = settings;
+		const { component } = settings;
+		const visible = graphicsCanvasVisibleSize(settings);
 		return { kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x, y } },
 			source: { source_type: 'http', uri: uri(settings), reconnect: false, timeout_us: 5_000_000,
-				probe_hint: { format_name: 'apng', video: [{ codec: 'apng', width, height, pix_fmt: 'rgba', stream_index: 0,
+				probe_hint: { format_name: 'apng', video: [{ codec: 'apng', ...visible, pix_fmt: 'rgba', stream_index: 0,
 					frame_rate: component === 'readings' ? '2/1' : '8/1' }] } } };
 	}
 
@@ -790,7 +795,7 @@ export async function openGraphicsWeather(
 		/** Describe an alpha region at a resolved position in one engine item. */
 		async layer(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string): Promise<EtvCanvasGraphicsLayer | null> {
 			const box = await describe(layer, start, finish, video, primary, probe);
-			return box ? canvas({ layer, start, finish, width: box.width, height: box.height }, box.x, box.y) : null;
+			return box ? canvas({ layer, start, finish, width: box.width, height: box.height, crop: box.crop }, box.x, box.y) : null;
 		},
 		/** Give forecast artwork its own native canvas while sampling the authored fades together. */
 		async layers(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string) {
@@ -798,17 +803,18 @@ export async function openGraphicsWeather(
 			if (!box) {
 				return null;
 			}
-			const { x, y, width, height } = box;
-			const settings = { layer, start, finish, width, height };
+			const { x, y, width, height, crop } = box;
+			const settings = { layer, start, finish, width, height, crop };
+			const size = { width, height, crop };
 			const current = layer.weather.presentation.mode === 'current';
 			const refreshable = current && layer.timing.mode === 'always' && width * height <= fullCadencePixels;
 			const forecast = !current && width * height <= animatedPixels;
 			if (!refreshable && !forecast) {
-				return { canvases: [canvas(settings, x, y)] };
+				return { canvases: [canvas(settings, x, y)], size };
 			}
 			const interval = refreshable ? (layer.weather.source === MOCK_WEATHER_SOURCE ? DEFAULT_WEATHER_REFRESH_MINUTES * 60_000
 				: coordinator?.refreshInterval?.(layer.weather.source)) : undefined;
-			return { canvases: weatherComponents.map(component => canvas({ ...settings, component }, x, y)), interval };
+			return { canvases: weatherComponents.map(component => canvas({ ...settings, component }, x, y)), interval, size };
 		},
 		/** Carry the original schedule through a seek, or omit weather outside the bounded pass. */
 		resume(layer: EtvCanvasGraphicsLayer, offset: number, finish = Infinity, refreshWindow = false): EtvCanvasGraphicsLayer | null | undefined {

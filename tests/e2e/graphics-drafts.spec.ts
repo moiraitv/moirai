@@ -1,0 +1,159 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test, type Page } from '@playwright/test';
+import { graphicsExampleIds } from '@moirai/shared';
+import { authenticateAdministrator } from './authentication';
+
+test.use({ contextOptions: { reducedMotion: 'reduce' } });
+
+const script = 'function render() { return \'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 12"><rect width="20" height="12" fill="lime"/></svg>\'; }';
+
+async function createLayer(page: Page, headers: Record<string, string>, name: string) {
+	const response = await page.request.post('/api/v1/graphics/custom-layers', { headers, data: { config: {
+		name, script, endpoint: null, refresh: { mode: 'appearance' }, onFailure: 'hide',
+	} } });
+	expect(response.ok(), await response.text()).toBe(true);
+	return await response.json() as { id: string };
+}
+
+test('recovers new, duplicated, and saved Graphics Preset drafts', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const occupied = await page.request.post('/api/v1/graphics/presets', {
+		headers, data: { name: 'Corner Watermark COPY', yaml: 'version: 1\nlayers: []' },
+	});
+	expect(occupied.ok(), await occupied.text()).toBe(true);
+	const editor = page.locator('[aria-labelledby="graphics-editor-title"]');
+	const name = editor.getByRole('textbox', { name: 'Name', exact: true });
+	const suffix = randomUUID().slice(0, 8);
+	const newName = 'New graphics draft ' + suffix;
+	await page.goto('/graphics/new');
+	await name.fill(newName);
+	await page.reload();
+	await expect(name).toHaveValue(newName);
+
+	await editor.getByRole('button', { name: 'Close graphics preset', exact: true }).click();
+	await expect(page).toHaveURL('/graphics');
+	const example = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Corner Watermark', exact: true }) });
+	await example.getByRole('button', { name: 'Preview', exact: true }).click();
+	await editor.getByRole('button', { name: 'Duplicate', exact: true }).click();
+	await expect(page).toHaveURL('/graphics/new?duplicate=' + graphicsExampleIds[0]);
+	await expect(name).toHaveValue('Corner Watermark copy 2');
+	await name.fill('Duplicate graphics draft ' + suffix);
+	await page.reload();
+	await expect(name).toHaveValue('Duplicate graphics draft ' + suffix);
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page).toHaveURL(/\/graphics\/[\da-f-]{36}$/u);
+	await page.reload();
+	await expect(name).toHaveValue('Duplicate graphics draft ' + suffix);
+	await name.fill('Revised graphics draft ' + suffix);
+	await page.reload();
+	await expect(name).toHaveValue('Revised graphics draft ' + suffix);
+	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+});
+
+test('recovers addressable Custom Layer drafts without retaining request fields', async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
+	const suffix = randomUUID().slice(0, 8);
+	const sourceName = 'Layer to duplicate ' + suffix;
+	const source = await createLayer(page, { 'x-moirai-csrf': csrf }, sourceName);
+	const editor = page.locator('[aria-labelledby="custom-graphics-title"]');
+	const name = editor.getByRole('textbox', { name: 'Name', exact: true });
+	const endpoint = editor.getByRole('textbox', { name: 'Endpoint URL (optional)' });
+	const header = editor.getByRole('textbox', { name: 'Request headers (JSON)' });
+	await page.goto('/graphics/custom-layers/new');
+	await name.fill('New layer draft ' + suffix);
+	await page.reload();
+	await expect(name).toHaveValue('New layer draft ' + suffix);
+	await editor.getByRole('button', { name: 'Close Custom Layer', exact: true }).click();
+	await expect(page).toHaveURL('/graphics/custom-layers');
+	await page.getByRole('button', { name: 'Duplicate ' + sourceName, exact: true }).click();
+	await expect(page).toHaveURL('/graphics/custom-layers/new?duplicate=' + source.id);
+
+	const copy = 'Recovered copy ' + suffix;
+	await name.fill(copy);
+	await endpoint.fill('https://provider.invalid/endpoint?token=fixture-private-url');
+	await header.fill('{"Authorization":"fixture-private-header"}');
+	await editor.getByRole('button', { name: 'Close Custom Layer', exact: true }).click();
+	const confirm = page.getByRole('alertdialog');
+	await expect(confirm.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+	await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(page).toHaveURL('/graphics/custom-layers/new?duplicate=' + source.id);
+	const drafts = await page.evaluate(() => Object.entries(localStorage)
+		.filter(([key]) => key.includes(':custom-graphics:')));
+	expect(JSON.stringify(drafts)).toContain(copy);
+	expect(JSON.stringify(drafts)).not.toMatch(/fixture-private-(url|header)/u);
+	page.once('dialog', async dialog => {
+		expect(dialog.type()).toBe('beforeunload');
+		await dialog.accept();
+	});
+	await page.reload();
+	await expect(name).toHaveValue(copy);
+	await expect(endpoint).toHaveValue('');
+	await expect(editor.getByText(/Re-enter the endpoint URL and request headers/u)).toBeVisible();
+	await expect(editor.getByRole('button', { name: 'Test Layer' })).toBeDisabled();
+	const add = editor.getByRole('button', { name: 'Add', exact: true });
+	await expect(add).toBeDisabled();
+	await editor.getByRole('button', { name: 'Use original URL and headers' }).click();
+	await add.click();
+	await expect(page).toHaveURL(/\/graphics\/custom-layers\/[\da-f-]{36}$/u);
+	await page.reload();
+	await expect(name).toHaveValue(copy);
+	await name.fill('Edited layer draft ' + suffix);
+	await page.reload();
+	await expect(name).toHaveValue('Edited layer draft ' + suffix);
+	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+});
+
+test('offers Add or Discard when a new graphics draft cannot be retained', async ({ page }) => {
+	await authenticateAdministrator(page);
+	await page.addInitScript(() => {
+		const write = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value) {
+			if (key.includes(':graphics-preset:')) {
+				throw new Error('Fixture: draft storage unavailable');
+			}
+			write.call(this, key, value);
+		};
+	});
+	await page.goto('/graphics/new');
+	const editor = page.locator('[aria-labelledby="graphics-editor-title"]');
+	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Unretained graphics draft');
+	await expect(editor.getByText(/could not be retained/u)).toBeVisible();
+	await editor.getByRole('button', { name: 'Close graphics preset' }).click();
+	const confirm = page.getByRole('alertdialog');
+	await expect(confirm.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
+	await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Unretained graphics draft');
+	await editor.getByRole('button', { name: 'Close graphics preset' }).click();
+	await confirm.getByRole('button', { name: 'Discard', exact: true }).click();
+	await expect(page).toHaveURL('/graphics');
+});
+
+test('ignores a late Custom Layer response and handles missing editor links', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const name = 'Slow layer ' + randomUUID().slice(0, 8);
+	const { id } = await createLayer(page, headers, name);
+	await page.goto('/graphics/custom-layers');
+	let release!: () => void;
+	const delayed = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	const detail = '**/api/v1/graphics/custom-layers/' + id;
+	await page.route(detail, async route => {
+		await delayed;
+		await route.continue().catch(() => {});
+	}, { times: 1 });
+	try {
+		const requested = page.waitForRequest(detail);
+		await page.getByRole('button', { name: 'Edit ' + name, exact: true }).click();
+		await requested;
+		await page.getByRole('tab', { name: 'Graphics Presets' }).click();
+		await expect(page).toHaveURL('/graphics');
+	}
+	finally {
+		release();
+	}
+	await expect(page.locator('[aria-labelledby="custom-graphics-title"]')).toBeHidden();
+	await page.goto('/graphics/custom-layers/' + randomUUID());
+	await expect(page).toHaveURL('/graphics/custom-layers');
+	await expect(page.getByRole('alert').filter({ hasText: 'Custom Layer not found.' })).toBeVisible();
+});

@@ -2,8 +2,9 @@
 import { Context, Liquid } from 'liquidjs';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import sampleStill from '../../../../server/assets/graphics-preview.jpg';
+import { graphicsResizeCursor, limitGraphicsTransform, moveGraphicsLayer, resizeGraphicsLayer } from '../../graphics-transform';
 import { useChannelsStore } from '../../stores/channels';
-import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsLayoutSize, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsTextStyle } from '@moirai/shared';
+import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsLayoutSize, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsRect, type GraphicsTextStyle } from '@moirai/shared';
 
 const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean; animateWeather?: boolean; customPreviews?: ReadonlyMap<string, string> }>();
 const emit = defineEmits<{ select: [id: string]; patch: [id: string, changes: Record<string, unknown>] }>();
@@ -11,7 +12,8 @@ const stage = ref<HTMLElement>();
 const channelsStore = useChannelsStore();
 const sampleClock = computed(() => clockFormatter.format(graphicsSampleStart + props.elapsedMs));
 const sizes = ref(new Map<string, GraphicsSize>());
-const gesture = ref<{ layer: GraphicsLayer; geometry: GraphicsGeometry; x: number; y: number; handle: string; changes: Record<string, unknown> }>();
+const stageWidth = ref(0);
+const gesture = ref<GraphicsGesture>();
 /** Render bounded templates against representative data without loading external files. */
 const sampleLiquid = new Liquid({
 	strictFilters: true, lenientIf: true, ownPropertyOnly: true, parseLimit: 4096, renderLimit: 100, memoryLimit: 64 * 1024, outputEscape: escapeGraphicsTextValue,
@@ -30,6 +32,10 @@ for (const tag of ['include', 'render', 'layout']) {
 const clockFormatter = graphicsTimeFormatter('UTC', true);
 /** A common editing coordinate system for the sample frame. */
 const frameSize = graphicsLayoutSize;
+/** Keep handle centers clear of the clipping edge in CSS pixels. */
+const handleInset = 8;
+/** Keep neighboring hit targets apart in CSS pixels. */
+const handleSpacing = 16;
 /** The same posters and transparent loops used by the on-air renderer. */
 const weatherArt = import.meta.glob<string>('../../../../server/assets/weather/*.{png,webp}', { eager: true, import: 'default', query: '?url' });
 /** Handles are positioned on the untransformed layer and projected through its matrix. */
@@ -37,7 +43,24 @@ const handles = [
 	{ id: 'nw', x: -1, y: -1 }, { id: 'n', x: 0, y: -1 }, { id: 'ne', x: 1, y: -1 },
 	{ id: 'e', x: 1, y: 0 }, { id: 'se', x: 1, y: 1 }, { id: 's', x: 0, y: 1 },
 	{ id: 'sw', x: -1, y: 1 }, { id: 'w', x: -1, y: 0 }, { id: 'rotate', x: 0, y: -1 },
-];
+] as const;
+
+/** The handle being dragged or nudged, including gestures on the layer itself. */
+type GraphicsHandle = typeof handles[number]['id'] | 'move';
+
+/** Snapshot the layer and its coordinate references before applying interactive changes. */
+interface GraphicsGesture {
+	layer: GraphicsLayer;
+	geometry: GraphicsGeometry;
+	source: GraphicsSize | undefined;
+	target: GraphicsRect | undefined;
+	x: number;
+	y: number;
+	handle: GraphicsHandle;
+	pointerId?: number;
+	changes: Record<string, unknown>;
+}
+
 const displayed = computed(() => props.layers.map(layer => gesture.value?.layer.id === layer.id ? { ...layer, ...gesture.value.changes } as GraphicsLayer : layer));
 const renderLayers = computed(() => graphicsRenderLayers(displayed.value));
 // Hidden text and media targets still need an element to measure their intrinsic size.
@@ -45,7 +68,7 @@ const canvasLayers = computed(() => renderLayers.value.filter(layer => !layer.hi
 const geometry = computed(() => resolveGraphicsGeometry(
 	renderLayers.value,
 	new Map(renderLayers.value.flatMap(layer => {
-		const size = layer.kind === 'shape' ? layer.shape : layer.kind === 'clock' ? graphicsClockSize : sizes.value.get(layer.id);
+		const size = intrinsicSize(layer);
 		return size ? [[layer.id, size] as const] : [];
 	})),
 	frameSize,
@@ -54,21 +77,37 @@ const selectedLayer = computed(() => displayed.value.find(layer => layer.id === 
 const selectedGeometry = computed(() => selectedLayer.value ? geometry.value.get(selectedLayer.value.id) : undefined);
 const visibleHandles = computed(() => {
 	const value = selectedGeometry.value;
-	if (!value) {
+	if (!value || !stageWidth.value) {
 		return [];
 	}
 	const kind = selectedLayer.value?.kind;
-	return handles.filter(handle => kind === 'shape' || (kind === 'weather' || kind === 'custom' ? handle.id !== 'rotate'
-		: handle.id.length !== 1 && (kind !== 'clock' || handle.id !== 'rotate'))).flatMap(handle => {
+	const pixel = frameSize.width / stageWidth.value;
+	const inset = handleInset * pixel;
+	const spacing = handleSpacing * pixel;
+	const hasSides = kind === 'shape' || kind === 'weather' || kind === 'custom';
+	const canRotate = kind === 'shape' || kind === 'text' || kind === 'media';
+	const guide = handleGuide(value, inset, spacing * (hasSides ? 2 : 1));
+	return handles.filter(handle => handle.id === 'rotate' ? canRotate : hasSides || handle.id.length === 2).flatMap(handle => {
 		const { left, top } = handlePosition(handle, value);
-		const outside = handle.id !== 'rotate' && (left < 0 || top < 0 || left > frameSize.width || top > frameSize.height);
+		const outside = handle.id !== 'rotate' && (left < -inset || top < -inset || left > frameSize.width + inset || top > frameSize.height + inset);
 		// Keep an active handle mounted so it retains pointer capture during the drag.
 		if (outside && gesture.value?.handle !== handle.id) {
 			return [];
 		}
+
+		let position = handlePosition(handle, guide, handle.id === 'rotate' ? Math.max(48, spacing) : 0);
+		if (handle.id === 'rotate') {
+			const topHandle = handlePosition(handle, guide);
+			const dx = clampHandle(position.left, frameSize.width, inset) - clampHandle(topHandle.left, frameSize.width, inset);
+			const dy = clampHandle(position.top, frameSize.height, inset) - clampHandle(topHandle.top, frameSize.height, inset);
+			if (Math.hypot(dx, dy) < spacing - 2 * pixel) {
+				position = handlePosition(handle, guide, -spacing);
+			}
+		}
 		return [{ id: handle.id, style: {
-			left: `clamp(8px, ${unit(left)}, calc(100% - 8px))`,
-			top: `clamp(8px, ${unit(top)}, calc(100% - 8px))`,
+			left: unit(clampHandle(position.left, frameSize.width, inset)),
+			top: unit(clampHandle(position.top, frameSize.height, inset)),
+			cursor: handle.id === 'rotate' ? 'crosshair' : graphicsResizeCursor(handle, value.matrix),
 			visibility: outside ? 'hidden' as const : undefined,
 		} }];
 	});
@@ -78,6 +117,11 @@ const fontFaces = new Map<string, FontFace>();
 const fontIds = computed(() => new Set(renderLayers.value.flatMap(layer => layer.kind === 'text'
 	? [layer.style, ...Object.values(layer.styles ?? {})].flatMap(style => style.fontId ? [style.fontId] : [])
 	: [])));
+
+/** Use authored dimensions for shapes and measured dimensions for intrinsic content. */
+function intrinsicSize(layer: GraphicsLayer): GraphicsSize | undefined {
+	return layer.kind === 'shape' ? layer.shape : layer.kind === 'clock' ? graphicsClockSize : sizes.value.get(layer.id);
+}
 
 /** Load only referenced faces and remeasure geometry when the browser can use them. */
 function syncFonts(): void {
@@ -114,6 +158,8 @@ function measure(): void {
 	if (!width) {
 		return;
 	}
+	stageWidth.value = width;
+
 	const measured = new Map<string, GraphicsSize>();
 	for (const node of stage.value!.querySelectorAll<HTMLElement>('[data-graphics-source]')) {
 		const id = node.dataset.graphicsSource!;
@@ -182,11 +228,39 @@ function textScale(layer: GraphicsLayer) {
 	return width && target ? { transform: `scale(${target / width})` } : {};
 }
 
+/** Keep a handle or an expanded handle guide inside the canvas. */
+function clampHandle(position: number, extent: number, inset: number): number {
+	return Math.min(Math.max(position, inset), extent - inset);
+}
+
+/** Spread controls on small layers while keeping their arrangement and resize axes. */
+function handleGuide(value: GraphicsGeometry, inset: number, minimumSize: number): GraphicsGeometry {
+	const { size, bounds, matrix: [a, b, c, d] } = value;
+	const width = Math.max(size.width, minimumSize);
+	const height = Math.max(size.height, minimumSize);
+	if (width === size.width && height === size.height) {
+		return value;
+	}
+
+	const guideWidth = Math.abs(a) * width + Math.abs(c) * height;
+	const guideHeight = Math.abs(b) * width + Math.abs(d) * height;
+	const halfWidth = guideWidth / 2;
+	const halfHeight = guideHeight / 2;
+	const centerX = bounds.x + bounds.width / 2;
+	const centerY = bounds.y + bounds.height / 2;
+	return { size: { width, height }, matrix: value.matrix, bounds: {
+		x: (guideWidth > bounds.width && guideWidth + inset * 2 <= frameSize.width ? clampHandle(centerX, frameSize.width, inset + halfWidth) : centerX) - halfWidth,
+		y: (guideHeight > bounds.height && guideHeight + inset * 2 <= frameSize.height ? clampHandle(centerY, frameSize.height, inset + halfHeight) : centerY) - halfHeight,
+		width: guideWidth,
+		height: guideHeight,
+	} };
+}
+
 /** Project an editing handle through the same affine transform as the layer. */
-function handlePosition(handle: typeof handles[number], value: GraphicsGeometry) {
+function handlePosition(handle: typeof handles[number], value: GraphicsGeometry, offset = 0) {
 	const { size, bounds, matrix: [a, b, c, d] } = value;
 	const x = handle.x * size.width / 2;
-	const y = handle.y * size.height / 2 - (handle.id === 'rotate' ? 48 : 0);
+	const y = handle.y * size.height / 2 - offset;
 	const left = bounds.x + bounds.width / 2 + a * x + c * y;
 	const top = bounds.y + bounds.height / 2 + b * x + d * y;
 	return { left, top };
@@ -195,27 +269,28 @@ function handlePosition(handle: typeof handles[number], value: GraphicsGeometry)
 /** Convert a pointer to the sample frame's coordinate system. */
 function point(event: PointerEvent): [number, number] {
 	const rect = stage.value!.getBoundingClientRect();
-	return [(event.clientX - rect.left) * 1920 / rect.width, (event.clientY - rect.top) * 1080 / rect.height];
+	return [(event.clientX - rect.left) * frameSize.width / rect.width, (event.clientY - rect.top) * frameSize.height / rect.height];
+}
+
+/** Freeze the geometry used to measure all changes from the start of the gesture. */
+function begin(layer: GraphicsLayer, resolved: GraphicsGeometry, handle: GraphicsHandle, x: number, y: number): GraphicsGesture {
+	return { layer, geometry: resolved, x, y, handle, source: intrinsicSize(layer),
+		target: layer.attachment ? geometry.value.get(layer.attachment.layerId)?.bounds : undefined, changes: {} };
 }
 
 /** Capture one editing gesture without changing the saved draft. */
-function start(event: PointerEvent, layer: GraphicsLayer, handle = 'move'): void {
-	if (props.thumbnail || layer.hidden) {
+function start(event: PointerEvent, layer: GraphicsLayer, handle: GraphicsHandle = 'move'): void {
+	if (props.thumbnail || layer.hidden || gesture.value || event.button !== 0) {
 		return;
 	}
 	emit('select', layer.id);
 	const resolved = geometry.value.get(layer.id);
-	if (props.disabled || event.button !== 0 || !resolved) {
+	if (props.disabled || !resolved) {
 		return;
 	}
 	(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 	const [x, y] = point(event);
-	gesture.value = { layer, geometry: resolved, x, y, handle, changes: {} };
-}
-
-/** Keep bounded decimal placement and angle inputs stable across pointer events. */
-function limit(value: number, min: number, max: number): number {
-	return Math.round(Math.max(min, Math.min(max, value)) * 10) / 10;
+	gesture.value = { ...begin(layer, resolved, handle, x, y), pointerId: event.pointerId };
 }
 
 /** Update only the transient geometry while the pointer moves. */
@@ -224,61 +299,34 @@ function updateGesture(x: number, y: number): void {
 	if (!active) {
 		return;
 	}
-	const { layer, handle, geometry: { size, bounds, matrix: [a, b, c, d] } } = active;
+	const { layer, handle, geometry: resolved, source, target } = active;
+	const { bounds } = resolved;
 	const dx = x - active.x;
 	const dy = y - active.y;
 	if (handle === 'move') {
-		const target = layer.attachment && geometry.value.get(layer.attachment.layerId)?.bounds;
-		active.changes = target && layer.attachment ? { attachment: { ...layer.attachment,
-			offsetX: limit(layer.attachment.offsetX + dx * 100 / target.width, -100, 100),
-			offsetY: limit(layer.attachment.offsetY + dy * 100 / target.height, -100, 100) } } : {
-			horizontalMargin: limit(layer.horizontalMargin + dx * (layer.anchor.endsWith('right') ? -1 : 1) / 19.2, 0, 100),
-			verticalMargin: limit(layer.verticalMargin + dy * (layer.anchor.startsWith('bottom') ? -1 : 1) / 10.8, 0, 100),
-		};
+		active.changes = moveGraphicsLayer(layer, source, target, bounds, dx, dy);
 	}
 	else if (handle === 'rotate') {
 		const cx = bounds.x + bounds.width / 2;
 		const cy = bounds.y + bounds.height / 2;
 		const delta = (Math.atan2(y - cy, x - cx) - Math.atan2(active.y - cy, active.x - cx)) * 180 / Math.PI;
-		active.changes = { rotation: limit((((layer.rotation ?? 0) + delta + 540) % 360) - 180, -180, 180) };
+		active.changes = { rotation: limitGraphicsTransform((((layer.rotation ?? 0) + delta + 540) % 360) - 180, -180, 180) };
 	}
 	else {
 		const axis = handles.find(candidate => candidate.id === handle)!;
-		const determinant = a * d - b * c;
-		const localX = (d * dx - c * dy) / determinant;
-		const localY = (a * dy - b * dx) / determinant;
-		const horizontal = layer.anchor.endsWith('left') || layer.anchor.endsWith('right') ? 1 : 2;
-		const vertical = layer.anchor.startsWith('top') || layer.anchor.startsWith('bottom') ? 1 : 2;
-		const frameHeight = layer.kind === 'weather' || layer.kind === 'shape' || layer.kind === 'custom' ? layer.height : undefined;
-		if (frameHeight !== undefined) {
-			active.changes = {
-				width: axis.x ? limit((layer.width ?? size.width / 19.2) + axis.x * localX * horizontal / 19.2, 1, 100) : layer.width,
-				height: axis.y ? limit(frameHeight + axis.y * localY * vertical / 10.8, 1, 100) : frameHeight,
-			};
-		}
-		else if (layer.kind === 'shape') {
-			const scale = size.width / layer.shape.width;
-			const width = Math.round(limit(layer.shape.width + axis.x * localX * horizontal / scale, 1, 1920));
-			const height = Math.round(limit(layer.shape.height + axis.y * localY * vertical / scale, 1, 1080));
-			active.changes = { shape: { ...layer.shape, width, height }, ...(layer.width === undefined ? {} : { width: limit(width * scale / 19.2, 1, 100) }) };
-		}
-		else {
-			const scale = (axis.x * localX * horizontal * size.width + axis.y * localY * vertical * size.height)
-				/ (size.width ** 2 + size.height ** 2);
-			active.changes = { width: limit(size.width * (1 + scale) / 19.2, layer.kind === 'clock' ? 4 : 1, layer.kind === 'clock' ? 25 : 100) };
-		}
+		active.changes = resizeGraphicsLayer(layer, source, target, resolved, axis, dx, dy);
 	}
 }
 
 /** Move the active handle with a captured pointer. */
 function move(event: PointerEvent): void {
-	if (gesture.value) {
+	if (gesture.value?.pointerId === event.pointerId) {
 		updateGesture(...point(event));
 	}
 }
 
 /** Nudge a resize handle or angle with the arrow keys. */
-function nudge(event: KeyboardEvent, layer: GraphicsLayer, handle: string): void {
+function nudge(event: KeyboardEvent, layer: GraphicsLayer, handle: GraphicsHandle): void {
 	const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 	const direction = arrows[event.key];
 	const resolved = geometry.value.get(layer.id);
@@ -288,20 +336,30 @@ function nudge(event: KeyboardEvent, layer: GraphicsLayer, handle: string): void
 	event.preventDefault();
 	const step = event.shiftKey ? 10 : 1;
 	if (handle === 'rotate') {
-		emit('patch', layer.id, { rotation: limit((layer.rotation ?? 0) + (direction[0] || -direction[1]) * step, -180, 180) });
+		emit('patch', layer.id, { rotation: limitGraphicsTransform((layer.rotation ?? 0) + (direction[0] || -direction[1]) * step, -180, 180) });
 		return;
 	}
-	gesture.value = { layer, geometry: resolved, x: 0, y: 0, handle, changes: {} };
+	gesture.value = begin(layer, resolved, handle, 0, 0);
 	updateGesture(direction[0] * step * 2, direction[1] * step * 2);
 	finish();
 }
 
 /** Commit one YAML edit after a completed gesture. */
-function finish(): void {
+function finish(event?: PointerEvent): void {
 	const active = gesture.value;
+	if (!active || (event && active.pointerId !== event.pointerId)) {
+		return;
+	}
 	gesture.value = undefined;
-	if (active && Object.keys(active.changes).length) {
+	if (Object.keys(active.changes).length) {
 		emit('patch', active.layer.id, active.changes);
+	}
+}
+
+/** Discard changes if the active pointer is cancelled or loses capture. */
+function cancelPointer(event: PointerEvent): void {
+	if (gesture.value?.pointerId === event.pointerId) {
+		gesture.value = undefined;
 	}
 }
 
@@ -365,13 +423,13 @@ function textStyle(style: GraphicsTextStyle) {
 </script>
 
 <template>
-	<div ref="stage" class="graphics-canvas" :class="{ 'graphics-canvas-thumbnail': thumbnail }" :aria-hidden="thumbnail || undefined" :aria-label="thumbnail ? undefined : 'Graphics preview'" @pointermove="move" @pointerup="finish" @pointercancel="gesture = undefined" @lostpointercapture="gesture = undefined">
+	<div ref="stage" class="graphics-canvas" :class="{ 'graphics-canvas-thumbnail': thumbnail }" :aria-hidden="thumbnail || undefined" :aria-label="thumbnail ? undefined : 'Graphics preview'" @pointermove="move" @pointerup="finish" @pointercancel="cancelPointer" @lostpointercapture="cancelPointer">
 		<img v-if="!frame" class="graphics-monitor-still" :src="sampleStill" alt="" draggable="false" :loading="thumbnail ? 'lazy' : undefined" />
 		<div v-if="!frame && !thumbnail" class="graphics-safe-area" aria-hidden="true"></div>
 		<img v-if="frame" class="graphics-rendered-frame" :src="frame" alt="Frame rendered by Next" />
 		<component
 			:is="thumbnail || layer.hidden ? 'div' : 'button'" v-for="layer in canvasLayers" v-show="!frame" :key="layer.id" :type="thumbnail || layer.hidden ? undefined : 'button'"
-			class="graphics-canvas-layer" :class="{ selected: layer.id === selected && !layer.hidden, 'scaled-media': layer.kind === 'media', 'is-hidden': layer.hidden }" :style="layout(layer)"
+			class="graphics-canvas-layer" :class="{ selected: layer.id === selected && !layer.hidden, moving: gesture?.handle === 'move' && gesture.layer.id === layer.id, 'scaled-media': layer.kind === 'media', 'is-hidden': layer.hidden }" :style="layout(layer)"
 			:aria-hidden="layer.hidden || undefined" :aria-label="thumbnail || layer.hidden ? undefined : `Select layer ${displayed.length - displayed.indexOf(layer)}${layer.name ? `: ${layer.name}` : ''}`" @click="!thumbnail && !layer.hidden && emit('select', layer.id)"
 			@pointerdown="start($event, layer)"
 		>

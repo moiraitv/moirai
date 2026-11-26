@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { graphicsClockSize, graphicsClockSvg, graphicsTimeFormatter, resolveGraphicsGeometry, type Channel, type GraphicsLayer } from '@moirai/shared';
 import type { EtvCanvasGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { publishGraphicsFile } from './assets.js';
+import { clipGraphicsCanvasPng, graphicsCanvasCrop, graphicsCanvasPlacement, graphicsCanvasVisibleSize } from './canvas-placement.js';
 import type { GraphicsSnapshots } from './snapshots.js';
 import { outputGeometry, type GraphicsPrimary } from './transforms.js';
 
@@ -38,6 +39,10 @@ const clockRequest = z.object({
 	background: z.string().regex(/^#[0-9a-f]{6}$/i),
 	backgroundOpacity: z.number().min(0).max(100),
 	opacity: z.number().min(0).max(100),
+	crop: graphicsCanvasCrop.optional(),
+}).refine(settings => {
+	const visible = graphicsCanvasVisibleSize(settings);
+	return visible.width >= 2 && visible.height >= 2;
 });
 
 /** Signed settings for a single clock region. */
@@ -48,11 +53,12 @@ async function* clockFrames(settings: ClockRequest, offset: number, formatter: I
 	const start = settings.start + offset;
 	// Supply a final frame past the item end so downstream framesync covers the tail.
 	const end = Math.ceil((settings.start + settings.duration) / 1000) * 1000 + 1000;
+	const visible = graphicsCanvasVisibleSize(settings);
 	let sequence = 0;
 	for (let instant = start; instant <= end && !signal.aborted; instant = Math.floor(instant / 1000) * 1000 + 1000) {
 		const first = sequence === 0;
 		const svg = graphicsClockSvg(settings, formatter.format(instant), settings.width, settings.height, settings.opacity);
-		const png = await sharp(Buffer.from(svg)).ensureAlpha().png({ compressionLevel: 1 }).toBuffer();
+		const png = await clipGraphicsCanvasPng(await sharp(Buffer.from(svg)).ensureAlpha().png({ compressionLevel: 1 }).toBuffer(), settings);
 		if (first) {
 			yield png.subarray(0, 33); // Signature and IHDR.
 			const animation = Buffer.alloc(8);
@@ -63,8 +69,8 @@ async function* clockFrames(settings: ClockRequest, offset: number, formatter: I
 
 		const control = Buffer.alloc(26);
 		control.writeUInt32BE(sequence++);
-		control.writeUInt32BE(settings.width, 4);
-		control.writeUInt32BE(settings.height, 8);
+		control.writeUInt32BE(visible.width, 4);
+		control.writeUInt32BE(visible.height, 8);
 		control.writeUInt16BE(1000 - instant % 1000, 20);
 		control.writeUInt16BE(1000, 22);
 		yield pngChunk('fcTL', control);
@@ -101,11 +107,11 @@ async function clockRegion(layer: ClockLayer, video: Channel['video'], primary: 
 		throw new GraphicsClockSizeError();
 	}
 
-	return {
-		size, frame,
+	return graphicsCanvasPlacement(frame, {
+		...size,
 		x: Math.min(frame.width - 2, Math.round(bounds.x / 2) * 2),
 		y: Math.min(frame.height - 2, Math.round(bounds.y / 2) * 2),
-	};
+	}) ?? null;
 }
 
 /** Render the exact selected second into the still preview with the same badge placement. */
@@ -122,11 +128,12 @@ export async function prepareClockStill(
 	if (!region) {
 		return null;
 	}
-	const { x, y, size, frame } = region;
-	const svg = graphicsClockSvg(layer.badge, graphicsTimeFormatter(timeZone, true).format(instant), size.width, size.height, layer.opacity);
-	const key = createHash('sha256').update(svg).digest('hex');
+	const { x, y, width, height, crop, frame } = region;
+	const svg = graphicsClockSvg(layer.badge, graphicsTimeFormatter(timeZone, true).format(instant), width, height, layer.opacity);
+	const key = createHash('sha256').update(svg).update(crop ? JSON.stringify(crop) : '').digest('hex');
 	const file = await snapshots.use(`${key}.png`, async destination => {
-		await publishGraphicsFile(destination, await sharp(Buffer.from(svg)).png().toBuffer());
+		const png = await sharp(Buffer.from(svg)).png().toBuffer();
+		await publishGraphicsFile(destination, await clipGraphicsCanvasPng(png, region));
 	});
 	return {
 		kind: 'media', source: { source_type: 'local', path: file }, location: 'top_left', within_source_content: false,
@@ -200,18 +207,19 @@ export async function openGraphicsClock(timeZone: string) {
 			if (!region) {
 				return null;
 			}
-			const { x, y, size } = region;
+			const { x, y, width, height, crop } = region;
 			const settings = clockRequest.parse({
-				...layer.badge, start, duration, width: size.width, height: size.height,
+				...layer.badge, start, duration, width, height, crop,
 				opacity: layer.opacity,
 			});
+			const visible = graphicsCanvasVisibleSize(settings);
 			return {
 				kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x, y } },
 				source: {
 					source_type: 'http', uri: clockUri(settings),
 					reconnect: false, timeout_us: 5_000_000,
 					probe_hint: { format_name: 'apng', video: [{
-						codec: 'apng', width: size.width, height: size.height, pix_fmt: 'rgba', stream_index: 0, frame_rate: '1/1',
+						codec: 'apng', ...visible, pix_fmt: 'rgba', stream_index: 0, frame_rate: '1/1',
 					}] },
 				},
 			};

@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, useId, watch } from 'vue';
-import { onBeforeRouteLeave } from 'vue-router';
-import { customGraphicsInterval, customGraphicsSaveSchema, type CustomGraphicsDetail } from '@moirai/shared';
+import { MAX_CUSTOM_GRAPHICS_NAME_LENGTH, customGraphicsInterval, customGraphicsSaveSchema, type CustomGraphicsConfig, type CustomGraphicsDetail } from '@moirai/shared';
+import { useResourceDraft } from '../../composables/useResourceDraft';
 import { customGraphicsStarter, deleteCustomGraphics, saveCustomGraphics, testCustomGraphics } from '../../custom-graphics';
 import { requestConfirmation } from '../../confirmation';
 import { useDraftProtection } from '../../draft-protection';
 import { errorMessage } from '../../error-message';
-import { closeUnsavedEditor, confirmDraftNavigation } from '../../unsaved-editor';
+import { closeUnsavedEditor } from '../../unsaved-editor';
 import ResourceEditorActionBar from '../ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../ResourceEditorHeader.vue';
 
-const props = defineProps<{ record?: CustomGraphicsDetail | undefined }>();
-const emit = defineEmits<{ close: []; changed: [message: string] }>();
+const props = defineProps<{ record?: CustomGraphicsDetail | undefined; copy?: CustomGraphicsConfig | undefined; draftIdentity: string }>();
+const emit = defineEmits<{ close: []; changed: [message: string]; created: [id: string] }>();
 const fieldId = useId();
 const saved = ref(props.record);
 const draft = reactive({
@@ -19,6 +19,9 @@ const draft = reactive({
 	onFailure: 'hide' as 'hide' | 'last-known', endpoint: '', allowLan: false, headers: '',
 });
 const baseline = ref('');
+const baselineEndpoint = ref('');
+const reenterUrl = ref(false);
+const reenterHeaders = ref(false);
 const operation = ref<'save' | 'delete'>();
 const failure = ref('');
 const testFailure = ref('');
@@ -27,8 +30,24 @@ const image = ref('');
 const resultRegion = ref<HTMLElement>();
 let testRequest: AbortController | undefined;
 
-const dirty = computed(() => JSON.stringify(draft) !== baseline.value);
+const changedUrl = computed(() => reenterUrl.value || draft.endpoint !== baselineEndpoint.value);
+const changedHeaders = computed(() => reenterHeaders.value || Boolean(draft.headers.trim()));
+const reentryNeeded = computed(() => reenterUrl.value || reenterHeaders.value);
+const dirty = computed(() => JSON.stringify(recoveryFields()) !== baseline.value);
+const pending = computed(() => dirty.value || Boolean(props.copy && !saved.value));
 const busy = computed(() => Boolean(operation.value));
+const saveLabel = computed(() => saved.value ? 'Save' : 'Add');
+const retained = useResourceDraft({
+	kind: 'custom-graphics',
+	identity: () => saved.value?.id ?? props.draftIdentity,
+	capture: recoveryFields,
+	restore: ({ urlChanged, headersChanged, ...fields }) => {
+		Object.assign(draft, fields);
+		reenterUrl.value = urlChanged;
+		reenterHeaders.value = headersChanged;
+	},
+	dirty: () => dirty.value,
+});
 const form = computed(() => {
 	let headers: unknown;
 	try {
@@ -37,7 +56,7 @@ const form = computed(() => {
 	catch {
 		headers = null;
 	}
-	const previous = saved.value?.config.endpoint;
+	const previous = (saved.value?.config ?? props.copy)?.endpoint;
 	const requiresHeaders = headers === undefined
 		? Boolean(previous?.requiresHeaders)
 		: Boolean(headers && typeof headers === 'object' && Object.keys(headers).length);
@@ -49,6 +68,31 @@ const form = computed(() => {
 	});
 });
 const validation = computed(() => !form.value.success && (draft.name.trim() || saved.value) ? form.value.error.issues[0]?.message : '');
+
+/** Store editable script settings and re-entry flags without writing request values to the browser. */
+function recoveryFields() {
+	return {
+		name: draft.name, script: draft.script, mode: draft.mode, seconds: draft.seconds, onFailure: draft.onFailure,
+		allowLan: draft.allowLan, urlChanged: changedUrl.value, headersChanged: changedHeaders.value,
+	};
+}
+
+/** Resolve dropped request edits using the endpoint and stored headers of the original draft. */
+function useOriginalRequest(): void {
+	draft.endpoint = baselineEndpoint.value;
+	draft.headers = '';
+	reenterUrl.value = false;
+	reenterHeaders.value = false;
+}
+
+/** Treat an explicit URL edit as re-entry, including removal of the endpoint. */
+function updateEndpoint(): void {
+	reenterUrl.value = false;
+	if (!draft.endpoint.trim()) {
+		reenterHeaders.value = false;
+		draft.headers = '';
+	}
+}
 
 /** Release the previous preview and cancel a request when its input changes. */
 function clearTest(): void {
@@ -62,26 +106,35 @@ function clearTest(): void {
 	}
 }
 
-/** Restore the last saved values and clear write-only draft fields. */
-function reset(): void {
-	const config = saved.value?.config;
+/** Seed the form from the current definition before opening or resetting its recovery entry. */
+function initialize(restore: boolean): void {
+	const config = saved.value?.config ?? props.copy;
+	baselineEndpoint.value = config?.endpoint?.url ?? '';
+	useOriginalRequest();
 	Object.assign(draft, {
 		name: config?.name ?? '', script: config?.script ?? customGraphicsStarter,
 		mode: config?.refresh.mode ?? 'interval', seconds: config?.refresh.mode === 'interval' ? config.refresh.seconds : customGraphicsInterval.initial,
-		onFailure: config?.onFailure ?? 'hide', endpoint: config?.endpoint?.url ?? '', allowLan: config?.endpoint?.allowLan ?? false, headers: '',
+		onFailure: config?.onFailure ?? 'hide', allowLan: config?.endpoint?.allowLan ?? false,
 	});
-	baseline.value = JSON.stringify(draft);
+	baseline.value = JSON.stringify(recoveryFields());
 	failure.value = '';
 	clearTest();
+	void retained.open(baseline.value, restore);
 }
-reset();
+
+/** Clear the recovered draft and restore the saved or copied settings. */
+function reset(): void {
+	retained.clear();
+	initialize(false);
+}
+initialize(true);
 watch(draft, clearTest, { flush: 'sync' });
 onBeforeUnmount(clearTest);
-useDraftProtection(() => dirty.value);
+useDraftProtection(() => dirty.value && (retained.unsafe.value || changedUrl.value || changedHeaders.value));
 
 /** Test the current draft without saving or putting a result on air. */
 async function test(): Promise<void> {
-	if (!form.value.success || busy.value || testing.value) {
+	if (!form.value.success || busy.value || testing.value || reentryNeeded.value) {
 		return;
 	}
 	clearTest();
@@ -111,14 +164,20 @@ async function test(): Promise<void> {
 
 /** Commit a valid draft and replace its baseline with the acknowledged record. */
 async function save(): Promise<void> {
-	if (!form.value.success || !dirty.value || busy.value || testing.value) {
+	if (!form.value.success || !pending.value || busy.value || testing.value || reentryNeeded.value) {
 		return;
 	}
 	operation.value = 'save';
 	failure.value = '';
 	try {
-		saved.value = await saveCustomGraphics(form.value.data, saved.value?.id);
-		reset();
+		const id = saved.value?.id;
+		const committed = await saveCustomGraphics(form.value.data, id);
+		retained.clear();
+		saved.value = committed;
+		initialize(false);
+		if (!id) {
+			emit('created', committed.id);
+		}
 		emit('changed', 'Custom Layer saved.');
 	}
 	catch (error) {
@@ -131,8 +190,14 @@ async function save(): Promise<void> {
 
 /** Resolve an unsaved draft consistently when closing or navigating away. */
 function closeOptions() {
-	return { blocked: busy.value, dirty: dirty.value, isDirty: () => dirty.value, key: 'custom-graphics',
-		message: 'Save your changes to this Custom Layer?', save };
+	return {
+		blocked: busy.value, dirty: dirty.value, isDirty: () => dirty.value, key: 'custom-graphics', saveLabel: saveLabel.value,
+		message: 'Save your changes to this Custom Layer?', save,
+		retainedDraft: {
+			flush: async () => await retained.flush() && !changedUrl.value && !changedHeaders.value,
+			clear: retained.clear,
+		},
+	};
 }
 
 /** Close the dialog through the same draft flow for all dismissal controls. */
@@ -141,10 +206,7 @@ function close(): Promise<void> {
 	clearTest();
 	return closeUnsavedEditor({ ...closeOptions(), discard: () => emit('close') });
 }
-onBeforeRouteLeave(() => {
-	clearTest();
-	return confirmDraftNavigation(closeOptions());
-});
+defineExpose({ close });
 
 /** Confirm removal, leaving reference conflicts visible in the open editor. */
 async function remove(): Promise<void> {
@@ -158,6 +220,7 @@ async function remove(): Promise<void> {
 	failure.value = '';
 	try {
 		await deleteCustomGraphics(record.id);
+		retained.clear();
 		emit('changed', 'Custom Layer deleted.');
 		emit('close');
 	}
@@ -192,27 +255,34 @@ async function remove(): Promise<void> {
 				</div>
 				<fieldset class="form-grid">
 					<legend>HTTP GET</legend>
-					<label class="graphics-full-row"><span>Endpoint URL (optional)</span><input v-model="draft.endpoint" type="url" maxlength="4096" placeholder="https://" /></label>
+					<label class="graphics-full-row"><span>Endpoint URL (optional)</span><input v-model="draft.endpoint" type="url" maxlength="4096" placeholder="https://" @input="updateEndpoint" /></label>
 					<template v-if="draft.endpoint.trim()">
 						<label class="checkbox"><input v-model="draft.allowLan" type="checkbox" /><span>Allow LAN access</span></label>
-						<label class="graphics-full-row"><span>Request headers (JSON)</span><textarea v-model="draft.headers" rows="2" autocomplete="off" spellcheck="false" placeholder="{ &quot;Authorization&quot;: &quot;Bearer …&quot; }" /></label>
+						<label class="graphics-full-row"><span>Request headers (JSON)</span><textarea v-model="draft.headers" rows="2" autocomplete="off" spellcheck="false" placeholder="{ &quot;Authorization&quot;: &quot;Bearer …&quot; }" @input="reenterHeaders = false" /></label>
 						<p v-if="saved?.hasHeaders" class="graphics-full-row field-hint">Headers are saved for this origin. Enter new values to replace them or <code>{}</code> to clear them.</p>
 						<p v-else-if="saved?.status === 'needs-credentials'" class="notice warning graphics-full-row" role="status">Enter the request headers to use this layer.</p>
+						<p v-else-if="!saved && copy?.endpoint?.requiresHeaders" class="notice warning graphics-full-row" role="status">Enter the request headers for this copy.</p>
 					</template>
+					<div v-if="reentryNeeded" class="notice warning graphics-full-row" role="status">
+						<p>Re-enter {{ reenterUrl && reenterHeaders ? 'the endpoint URL and request headers' : reenterUrl ? 'the endpoint URL' : 'the request headers' }} from your draft before saving or testing.</p>
+						<button type="button" class="button secondary" @click="useOriginalRequest">Use original URL and headers</button>
+					</div>
 				</fieldset>
 				<p v-if="validation" class="notice error" role="alert">{{ validation }}</p>
 				<p v-if="failure" class="notice error" role="alert">{{ failure }}</p>
 				<div ref="resultRegion" class="custom-graphics-test">
-					<button type="button" class="button secondary" :disabled="!form.success || busy || testing" @click="test">Test Layer</button>
+					<button type="button" class="button secondary" :disabled="!form.success || busy || testing || reentryNeeded" @click="test">Test Layer</button>
 					<p v-if="testing" role="status">Rendering sample…</p>
 					<p v-if="testFailure" class="notice error" role="alert">{{ testFailure }}</p>
 					<img v-if="image" :src="image" alt="Rendered sample of the Custom Layer" />
 				</div>
 			</div>
 			<ResourceEditorActionBar
-				:pending="dirty" resource-type="Custom Layer" :show-delete="Boolean(saved)" :busy="busy"
-				:saving="operation === 'save'" :reset-disabled="!dirty || testing" :save-disabled="!form.success || !dirty || testing"
-				save-submits @close="close" @reset="reset" @delete="remove" />
+				:save-label="saveLabel" :draft-warning="retained.warning.value" :draft-restored="retained.recovered.value"
+				:pending="pending" resource-type="Custom Layer" :show-delete="Boolean(saved)" :busy="busy"
+				:saving="operation === 'save'" :reset-disabled="!dirty || testing" :save-disabled="!form.success || !pending || testing || reentryNeeded"
+				save-submits @close="close" @reset="reset" @delete="remove"
+			/>
 		</form>
 	</div>
 </template>

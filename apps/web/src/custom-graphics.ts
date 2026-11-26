@@ -18,8 +18,8 @@ export function listCustomGraphics(): Promise<CustomGraphicsSummary[]> {
 }
 
 /** Read one editable definition. */
-export function getCustomGraphics(id: string): Promise<CustomGraphicsDetail> {
-	return request(collection + '/' + encodeURIComponent(id));
+export function getCustomGraphics(id: string, signal?: AbortSignal): Promise<CustomGraphicsDetail> {
+	return request(collection + '/' + encodeURIComponent(id), signal ? { signal } : undefined);
 }
 
 /** Save a new or existing definition with optional replacement headers. */

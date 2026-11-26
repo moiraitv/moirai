@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Upload } from '@lucide/vue';
 import { computed, nextTick, ref, useId } from 'vue';
-import { graphicsAnchors, graphicsShapes, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_TEXT_LENGTH, MIN_GRAPHICS_FADE_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsMedia, type GraphicsShapeGradient, type GuideTemplatePreviewValue } from '@moirai/shared';
+import { graphicsAnchors, graphicsShapes, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_MARGIN_PERCENT, MAX_GRAPHICS_TEXT_LENGTH, MIN_GRAPHICS_FADE_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsMedia, type GraphicsShapeGradient, type GuideTemplatePreviewValue } from '@moirai/shared';
 import type { CustomGraphicsSummary, WeatherSourceSummary } from '@moirai/shared';
 import GraphicsGradientEditor from './GraphicsGradientEditor.vue';
 import GraphicsWeatherInspector from './GraphicsWeatherInspector.vue';
@@ -352,7 +352,7 @@ function patchGradient(gradient: GraphicsShapeGradient): void {
 					<legend>Margins (%)</legend>
 					<div class="graphics-property-row">
 						<label v-for="[key, label] in [['horizontalMargin', 'Horizontal'], ['verticalMargin', 'Vertical']] as const" :key="key">
-							<span>{{ label }}</span><input type="number" :aria-label="`${label} margin (%)`" min="0" max="100" step="any" :value="layer[key]" @change="emit('patch', { [key]: Math.max(0, Math.min(100, Number(($event.target as HTMLInputElement).value))) })" />
+							<span>{{ label }}</span><input type="number" :aria-label="`${label} margin (%)`" :min="-MAX_GRAPHICS_MARGIN_PERCENT" :max="MAX_GRAPHICS_MARGIN_PERCENT" step="any" :value="layer[key]" @change="emit('patch', { [key]: boundedNumber($event, -MAX_GRAPHICS_MARGIN_PERCENT, MAX_GRAPHICS_MARGIN_PERCENT) })" />
 						</label>
 					</div>
 				</fieldset>

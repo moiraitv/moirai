@@ -47,6 +47,7 @@ export const router = createRouter({
 		...(['pre-roll', 'mid-roll', 'post-roll', 'tail'] as const).flatMap(kind => ['', '/:id'].map(suffix => ({ path: `/filler/${kind === 'tail' ? 'tail-fillers' : `${kind}s`}${suffix}`, component: FillerPresetsPage, props: { kind }, meta: { fillerKind: kind } }))),
 		{ path: '/graphics', component: GraphicsPage },
 		{ path: '/graphics/custom-layers', component: GraphicsPage, meta: { customGraphics: true } },
+		{ path: '/graphics/custom-layers/:id', component: GraphicsPage, meta: { customGraphics: true } },
 		{ path: '/graphics/:id', component: GraphicsPage },
 		{ path: '/schedules/templates', component: TemplatesPage },
 		{ path: '/schedules/templates/:id', component: TemplatesPage },

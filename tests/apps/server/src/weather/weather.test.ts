@@ -5,7 +5,7 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import sharp from 'sharp';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { availableWeatherFields, channelCreateSchema, formatWeatherReading, graphicsDocumentSchema, sampleWeatherView, weatherArtwork, weatherArtworkGeometry, weatherConditions, weatherDate, weatherGraphicLayout, weatherGraphicSvg, weatherLayouts, weatherPresentationSchema, weatherView, WEATHER_LAST_KNOWN_MS, type WeatherArtworkPlacement, type WeatherCondition, type WeatherLayout, type WeatherSnapshot, type WeatherView } from '@moirai/shared';
+import { availableWeatherFields, channelCreateSchema, formatWeatherReading, graphicsDocumentSchema, sampleWeatherView, weatherArtwork, weatherArtworkGeometry, weatherConditions, weatherDate, weatherGraphicLayout, weatherGraphicSvg, weatherLayouts, weatherPresentationSchema, weatherView, WEATHER_CURRENT_INSET_RATIO, WEATHER_LAST_KNOWN_MS, type WeatherArtworkPlacement, type WeatherCondition, type WeatherLayout, type WeatherSnapshot, type WeatherView } from '@moirai/shared';
 import { toEtvPlayout, validateEtvDocument } from '@moirai/ersatztv-contract';
 import { createWeatherSampleRenderer, openGraphicsWeather } from '@server/graphics/weather.js';
 import { loadWeatherArt, rasterWeather, WeatherAnimationCache, weatherArtworkFrames, weatherLoopFrameMs, weatherLoopFrames, WeatherRasterCache, weatherRasterBytes } from '@server/graphics/weather-art.js';
@@ -776,23 +776,30 @@ it.each([
 		...(link !== undefined && { showAttributionLink: link }),
 	});
 	const sample = sampleWeatherView(settings, start);
-	const mark = await sharp({ create: { width: 72, height: 15, channels: 4, background: '#FFFFFF' } }).png().toBuffer();
+	const mark = await sharp({ create: { width: 72, height: 15, channels: 4, background: '#FF00FF' } }).png().toBuffer();
 	const logoUrl = 'data:image/png;base64,' + mark.toString('base64');
-	const view = { ...sample, attribution, logo: logoUrl };
+	const view = { ...sample, attribution, attributionLabel: 'Credit', logo: logoUrl };
 	const width = 1280;
 	const height = 720;
-	const layout = weatherGraphicLayout(view, settings, width, height);
 	const svg = weatherGraphicSvg(settings, view, width, height, () => undefined);
 	expect(svg.includes(logoUrl)).toBe(showLogo);
 	expect(svg.includes(`<a href="${attribution}">`)).toBe(showLink);
 	if (showLogo && showLink) {
 		const { data, info } = await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-		const alpha = (x: number, y: number) => data[(y * info.width + x) * info.channels + 3];
-		const top = (height - layout.height * layout.scale) / 2;
-		const left = (width - layout.width * layout.scale) / 2;
-		const logoTop = Math.round(top + (layout.height - 15 + 5) * layout.scale);
-		expect(alpha(Math.round(left + 36 * layout.scale), logoTop)).toBe(255);
-		expect(alpha(Math.round(left + 75 * layout.scale), logoTop)).toBe(0);
+		let left = Infinity;
+		let bottom = -Infinity;
+		for (let y = 0; y < info.height; y++) {
+			for (let x = 0; x < info.width; x++) {
+				const pixel = (y * info.width + x) * info.channels;
+				if (data[pixel] === 255 && data[pixel + 1] === 0 && data[pixel + 2] === 255 && data[pixel + 3] === 255) {
+					left = Math.min(left, x);
+					bottom = y + 1;
+				}
+			}
+		}
+		const inset = height * WEATHER_CURRENT_INSET_RATIO;
+		expect(Math.abs(left - inset)).toBeLessThan(2);
+		expect(Math.abs(bottom - (height - inset))).toBeLessThan(2);
 	}
 });
 
@@ -843,6 +850,7 @@ function artworkPlacements(settings: WeatherLayer['weather'], view: WeatherView,
 it.each(weatherLayouts)('fits sparse and dense %s layouts and keeps their slots stable when readings change', layout => {
 	for (const presentation of [{ mode: 'current' }, { mode: 'forecast', start: 0, end: 6 }] as const) {
 		for (const [width, height] of [[640, 280], [280, 640], [440, 440]] as const) {
+			const inset = presentation.mode === 'current' ? Math.min(width, height) * WEATHER_CURRENT_INSET_RATIO : 0;
 			const settings = { ...layer.weather, layout, presentation, fields: [...availableWeatherFields(presentation.mode)] };
 			const sparse = { ...settings, fields: [] };
 			const view = { ...sampleWeatherView(settings, start), sample: false };
@@ -854,7 +862,8 @@ it.each(weatherLayouts)('fits sparse and dense %s layouts and keeps their slots 
 
 			for (const selection of [settings, sparse]) {
 				const fitted = weatherGraphicLayout(view, selection, width, height);
-				expect(Math.max(fitted.width * fitted.scale / width, fitted.height * fitted.scale / height)).toBeCloseTo(1, 8);
+				const fit = Math.max(fitted.width * fitted.scale / (width - 2 * inset), fitted.height * fitted.scale / (height - 2 * inset));
+				expect(fit).toBeCloseTo(1, 8);
 				expect(weatherGraphicLayout(updated, selection, width, height)).toEqual(fitted);
 				const before = artworkPlacements(selection, view, width, height);
 				const after = artworkPlacements(selection, updated, width, height);
@@ -865,10 +874,10 @@ it.each(weatherLayouts)('fits sparse and dense %s layouts and keeps their slots 
 					const { center: [cx, cy], bounds: [l, t, r, b] } = weatherArtworkGeometry(placement.name);
 					expect(placement.left + cx * placement.size).toBeCloseTo(original.left + oldGeometry.center[0] * original.size, 7);
 					expect(placement.top + cy * placement.size).toBeCloseTo(original.top + oldGeometry.center[1] * original.size, 7);
-					expect(placement.left + l * placement.size).toBeGreaterThanOrEqual(-.001);
-					expect(placement.top + t * placement.size).toBeGreaterThanOrEqual(-.001);
-					expect(placement.left + r * placement.size).toBeLessThanOrEqual(width + .001);
-					expect(placement.top + b * placement.size).toBeLessThanOrEqual(height + .001);
+					expect(placement.left + l * placement.size).toBeGreaterThanOrEqual(inset - .001);
+					expect(placement.top + t * placement.size).toBeGreaterThanOrEqual(inset - .001);
+					expect(placement.left + r * placement.size).toBeLessThanOrEqual(width - inset + .001);
+					expect(placement.top + b * placement.size).toBeLessThanOrEqual(height - inset + .001);
 				}
 			}
 			const artworkOnly = weatherGraphicLayout(view, sparse, width, height);
@@ -909,7 +918,7 @@ it.each(['adaptive', 'broadcast', 'lower-third', 'side-rail'] as const)('draws t
 	expect(alpha(0, 0)).toBe(0);
 });
 
-it.each(weatherLayouts)('centers the full %s artwork envelope against the limiting box edges', layout => {
+it.each(weatherLayouts)('centers the full %s artwork envelope within the current conditions inset', layout => {
 	const settings = { ...layer.weather, layout, fields: [] };
 	const width = 640;
 	const height = 240;
@@ -926,7 +935,7 @@ it.each(weatherLayouts)('centers the full %s artwork envelope against the limiti
 	const bottom = Math.max(...frames.map(frame => frame[3]!));
 	expect(left + right).toBeCloseTo(width, 6);
 	expect(top + bottom).toBeCloseTo(height, 6);
-	expect(Math.min(left, top)).toBeCloseTo(0, 6);
+	expect(Math.min(left, top)).toBeCloseTo(height * WEATHER_CURRENT_INSET_RATIO, 6);
 });
 
 it.each([
