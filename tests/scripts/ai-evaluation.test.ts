@@ -9,7 +9,7 @@ it('sets bounded low-effort requests and excludes the failing Qwen host', () => 
 		maxCompletionTokens: 4_096, reasoningEffort: 'none',
 		provider: { ignore: ['Venice'], sort: 'throughput', allow_fallbacks: true, require_parameters: true },
 	});
-	expect(evaluationOptions('deepseek/deepseek-v4-pro-0813', 'https://openrouter.ai/api/v1')).toMatchObject({
+	expect(evaluationOptions('deepseek/deepseek-v4.1-flash-1017', 'https://openrouter.ai/api/v1')).toMatchObject({
 		reasoningEffort: 'none', provider: { sort: 'latency', allow_fallbacks: true, require_parameters: true },
 	});
 	expect(evaluationOptions('grok-4.7', 'https://api.x.ai/v1')).toMatchObject({
@@ -68,9 +68,13 @@ it('keeps one private aggregate cap across invocations and prices native output 
 });
 
 
-it.each(['gpt-6.1-sol', 'claude-sonnet-5-5'])('reserves current token rates and enforces the budget for %s', async model => {
+it.each([
+	['gpt-6.2-sol', 2, 10],
+	['claude-sonnet-5-5', 2, 10],
+	['deepseek/deepseek-v4.1-flash-1017', 0.6, 2.4],
+])('reserves current token rates and enforces the budget for %s', async (model, input, output) => {
 	const init = { method: 'POST', body: JSON.stringify({ model, max_tokens: 4096, messages: [] }) };
-	const expected = 2 * (Buffer.byteLength(init.body, 'utf8') * 2 + 4096 * 10) / 1_000_000;
+	const expected = 2 * (Buffer.byteLength(init.body, 'utf8') * input + 4096 * output) / 1_000_000;
 	const upstream = vi.fn<typeof fetch>(async () => Response.json({}));
 	const budget = new EvaluationBudget(expected);
 	await budget.fetch(upstream)('https://provider.example.test', init);

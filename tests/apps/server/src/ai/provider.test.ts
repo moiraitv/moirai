@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { recommendedAiModels } from '@server/ai/models.js';
 import { AI_REQUEST_TIMEOUT_MS, AI_WEB_SEARCH_MAX_TOOL_CALLS, AI_WEB_SEARCH_OVERAGE_TOLERANCE, productionAiRequestOptions, requestAiSelectionText } from '@server/ai/provider.js';
 
 const ai = { apiKey: 'test-key', baseUrl: 'https://custom.example.test/compatible/v1/', model: 'configured-model', webSearch: true };
@@ -33,17 +34,19 @@ it('uses bounded hosted search on an arbitrary compatible endpoint and reads the
 
 it('uses OpenRouter hosted search and counts the reported queries', async () => {
 	const usage = vi.fn();
-	const configured = { ...ai, providerId: 'openrouter' as const, baseUrl: 'https://openrouter.ai/api/v1' };
+	const configured = { ...ai, providerId: 'openrouter' as const, baseUrl: 'https://openrouter.ai/api/v1', model: recommendedAiModels.openrouter };
 	const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
 		expect(url).toBe('https://openrouter.ai/api/v1/responses');
 		expect(JSON.parse(String(init?.body))).toMatchObject({
-			max_tool_calls: 4,
-			provider: { sort: 'latency' },
+			model: recommendedAiModels.openrouter, max_tool_calls: 4,
+			provider: { sort: 'latency', allow_fallbacks: true, require_parameters: true },
 			tools: [{ type: 'openrouter:web_search', parameters: { search_context_size: 'low' } }],
 		});
 		return Response.json({ ...completed, usage: { server_tool_use: { web_search_requests: 3 } } });
 	});
-	expect(await requestAiSelectionText(configured, [], fetchImpl, { maxToolCalls: 4, onUsage: usage })).toBe(selection);
+	expect(await requestAiSelectionText(configured, [], fetchImpl, {
+		...productionAiRequestOptions(configured), maxToolCalls: 4, onUsage: usage,
+	})).toBe(selection);
 	expect(usage).toHaveBeenCalledWith(expect.objectContaining({ toolCalls: 3 }));
 });
 
@@ -267,7 +270,7 @@ it('rejects reported calls beyond the request allowance plus tolerance', async (
 });
 
 
-it.each(['gpt-6-sol', 'gpt-6.1-sol'])('uses low effort for %s chat and preserves its research adapter', async model => {
+it.each(['gpt-6-sol', 'gpt-6.1-sol', recommendedAiModels.openai])('uses low effort for %s chat and preserves its research adapter', async model => {
 	for (const webSearch of [false, true]) {
 		const configured = { ...ai, baseUrl: 'https://api.openai.com/v1', providerId: 'openai' as const, model, webSearch };
 		const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {

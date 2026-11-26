@@ -326,20 +326,20 @@
       }
     },
     "operations.configuration": {
-      "digest": "70b12e044f924041107f9d8ca4a01eff42699ab2c80dd97c5b23a9271d7437f7",
-      "reviewedAt": "2026-11-25T19:31:12.721Z",
+      "digest": "d6f96a55645d6794412732e4dfeb3ce361928e71c5528529732e5a3da237358e",
+      "reviewedAt": "2026-11-26T15:27:29.866Z",
       "components": {
         "text": {
-          "digest": "70b12e044f924041107f9d8ca4a01eff42699ab2c80dd97c5b23a9271d7437f7",
-          "reviewedAt": "2026-11-25T19:31:12.721Z"
+          "digest": "d6f96a55645d6794412732e4dfeb3ce361928e71c5528529732e5a3da237358e",
+          "reviewedAt": "2026-11-26T15:27:29.866Z"
         },
         "screenshots": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-25T19:31:12.721Z"
+          "reviewedAt": "2026-11-26T15:27:29.866Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-25T19:31:12.721Z"
+          "reviewedAt": "2026-11-26T15:27:29.866Z"
         }
       }
     },
@@ -524,20 +524,20 @@
       }
     },
     "settings.data-sources": {
-      "digest": "529758225b872c6bb2fcd0f33d4429602c50895ba7f5b1df284f8162c6b3d306",
-      "reviewedAt": "2026-11-25T19:10:33.957Z",
+      "digest": "2680fd41e2d0cab57e101362e59d5d01c512bb3599d87ab33fbfedc9fc2acdc7",
+      "reviewedAt": "2026-11-26T15:27:29.866Z",
       "components": {
         "text": {
           "digest": "7881390520fff90a0dc005d3cbed1d09539fe18f098a5d1b5624e7ecf4ab257c",
-          "reviewedAt": "2026-11-25T19:10:33.957Z"
+          "reviewedAt": "2026-11-26T15:27:29.866Z"
         },
         "screenshots": {
-          "digest": "59d72a585dbdef48d2d07d3d2f83fbd8102c8f83d8616a47c964874030dbf861",
-          "reviewedAt": "2026-11-25T19:10:33.957Z"
+          "digest": "22717ff1e4d3a20c47109e8a146724e61e1f3c4ef2cd4611564cf5e006bf3fa4",
+          "reviewedAt": "2026-11-26T15:27:29.866Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-25T19:10:33.957Z"
+          "reviewedAt": "2026-11-26T15:27:29.866Z"
         }
       }
     }

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import type { AppConfig } from '../config.js';
 import { parseAiJson } from './content-selection.js';
 import { aiFailureCategory } from './errors.js';
+import { GROK_4_7, openRouterDeepSeekModels, recommendedAiModels } from './models.js';
 import { productionAiRequestOptions, requestAiSelectionText } from './provider.js';
 
 /** A saved provider's secret and preferences; absent overrides follow current recommendations. */
@@ -28,12 +29,12 @@ type StoredSettings = z.infer<typeof storedSettingsSchema>;
 /** Validated on-disk profile. */
 type StoredProfile = z.infer<typeof storedProfileSchema>;
 
-/** Maintained provider endpoints and recommended models. */
-const recommendations: Record<Exclude<AiProvider, 'custom'>, { baseUrl: string; model: string }> = {
-	openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.1-sol' },
-	anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5' },
-	xai: { baseUrl: 'https://api.x.ai/v1', model: 'grok-4.7' },
-	openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'deepseek/deepseek-v4-pro-0813' },
+/** Base URLs used by the built-in hosted profiles. */
+const providerUrls: Record<Exclude<AiProvider, 'custom'>, string> = {
+	openai: 'https://api.openai.com/v1',
+	anthropic: 'https://api.anthropic.com/v1',
+	xai: 'https://api.x.ai/v1',
+	openrouter: 'https://openrouter.ai/api/v1',
 };
 /** One verified provider configuration captured when a generation starts. */
 export type AiRuntimeConfig = NonNullable<AppConfig['ai']>;
@@ -51,16 +52,15 @@ function keyPlaceholder(apiKey: string): string | null {
 
 /** Build a safe runtime snapshot without exposing secrets to the Settings response. */
 function resolveProfile(provider: AiProvider, profile: StoredProfile): AiRuntimeConfig | null {
-	const recommended = provider === 'custom' ? null : recommendations[provider];
-	const model = profile.modelOverride || recommended?.model;
-	const baseUrl = provider === 'custom' ? profile.baseUrl : recommended?.baseUrl;
+	const model = profile.modelOverride || (provider === 'custom' ? null : recommendedAiModels[provider]);
+	const baseUrl = provider === 'custom' ? profile.baseUrl : providerUrls[provider];
 	if (!model || !baseUrl || (provider !== 'custom' && !profile.apiKey)) {
 		return null;
 	}
 	const protocol = provider === 'anthropic' ? 'anthropic-messages' : profile.protocol;
 	const chatJsonMode = protocol === 'anthropic-messages' ? undefined : provider === 'custom' ? profile.chatJsonMode
-		: provider === 'xai' && model === recommendations.xai.model ? 'json_schema'
-			: provider === 'openrouter' && model === recommendations.openrouter.model ? 'json_schema' : undefined;
+		: provider === 'xai' && model === GROK_4_7 ? 'json_schema'
+			: provider === 'openrouter' && openRouterDeepSeekModels.includes(model) ? 'json_schema' : undefined;
 	return {
 		apiKey: profile.apiKey, model, baseUrl, providerId: provider,
 		webSearch: profile.webSearch,
@@ -118,7 +118,7 @@ export class AiSettingsService {
 				const profile = this.state.profiles[provider] ?? storedProfileSchema.parse({});
 				return { provider, hasKey: Boolean(profile.apiKey), keyPlaceholder: keyPlaceholder(profile.apiKey),
 					modelOverride: profile.modelOverride,
-					effectiveModel: profile.modelOverride || (provider === 'custom' ? '' : recommendations[provider].model),
+					effectiveModel: profile.modelOverride || (provider === 'custom' ? '' : recommendedAiModels[provider]),
 					webSearch: profile.webSearch, researchAvailable: true,
 					webSearchTimeLimitMinutes: profile.webSearchTimeLimitMinutes,
 					...(provider === 'custom' ? { baseUrl: profile.baseUrl ?? '', protocol: profile.protocol ?? 'chat-completions',

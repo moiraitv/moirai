@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AiSettingsService } from '@server/ai/settings.js';
+import { recommendedAiModels } from '@server/ai/models.js';
 import { productionAiRequestOptions } from '@server/ai/provider.js';
 
 const directories: string[] = [];
@@ -33,7 +34,7 @@ it('stores keys in an owner-only file and redacts them from status', async () =>
 	expect(await readFile(filename, 'utf8')).toContain('secret-one');
 	expect(JSON.stringify(service.status())).not.toContain('secret-one');
 	expect(service.status().profiles.find(profile => profile.provider === 'openai')?.keyPlaceholder).toBe('••••••');
-	expect(service.active()?.model).toBe('gpt-6.1-sol');
+	expect(service.active()?.model).toBe(recommendedAiModels.openai);
 	expect(fetchImpl).toHaveBeenCalledTimes(1);
 	const reloaded = new AiSettingsService(directory, fetchImpl);
 	await reloaded.load();
@@ -155,7 +156,7 @@ it('blocks confirmed authorization failures but saves temporary failures with a 
 	(fetchImpl as ReturnType<typeof vi.fn>).mockImplementation(async () => new Response('', { status: 503 }));
 	const status = await service.save({ activeProvider: 'openrouter', profile });
 	expect(status.connectionWarning).toContain('not verified');
-	expect(service.active()?.model).toBe('deepseek/deepseek-v4-pro-0813');
+	expect(service.active()?.model).toBe(recommendedAiModels.openrouter);
 	const reloaded = new AiSettingsService(directory, fetchImpl);
 	await reloaded.load();
 	expect(reloaded.status().connectionWarning).toContain('not verified');
@@ -204,7 +205,15 @@ it('checks native and strict-schema protocols and tunes only known provider prof
 	expect(requests.at(-1)?.body).toHaveProperty('response_format.type', 'json_schema');
 	expect(productionAiRequestOptions(service.active()!).reasoningEffort).toBe('low');
 	await service.save({ activeProvider: 'openrouter', profile: { provider: 'openrouter', apiKey: 'key', modelOverride: null, webSearch: false } });
-	expect(productionAiRequestOptions(service.active()!).provider).toMatchObject({ sort: 'latency', allow_fallbacks: true });
+	expect(requests.at(-1)?.body).toMatchObject({
+		model: recommendedAiModels.openrouter, reasoning_effort: 'none', response_format: { type: 'json_schema' },
+		provider: { sort: 'latency', allow_fallbacks: true, require_parameters: true },
+	});
+	await service.save({ activeProvider: 'openrouter', profile: { provider: 'openrouter',
+		modelOverride: 'deepseek/deepseek-v4-pro-0813', webSearch: false } });
+	expect(requests.at(-1)?.body).toMatchObject({
+		model: 'deepseek/deepseek-v4-pro-0813', reasoning_effort: 'none', response_format: { type: 'json_schema' },
+	});
 	await service.save({ activeProvider: 'openrouter', profile: { provider: 'openrouter', modelOverride: 'qwen/qwen3.5-397b-a17b', webSearch: false } });
 	expect(productionAiRequestOptions(service.active()!).provider).toMatchObject({ sort: 'latency', ignore: ['Venice'] });
 	await service.save({ activeProvider: 'custom', profile: { provider: 'custom', modelOverride: 'gpt-6-sol', webSearch: false,
@@ -218,15 +227,17 @@ it('reports current defaults before any provider is configured', async () => {
 	const { service } = await settings(fetchImpl);
 	expect(service.active()).toBeNull();
 	expect(service.status().profiles.map(({ provider, effectiveModel }) => [provider, effectiveModel])).toEqual([
-		['openai', 'gpt-6.1-sol'], ['anthropic', 'claude-sonnet-5-5'], ['xai', 'grok-4.7'],
-		['openrouter', 'deepseek/deepseek-v4-pro-0813'], ['custom', ''],
+		['openai', 'gpt-6.2-sol'], ['anthropic', 'claude-sonnet-5-5'], ['xai', 'grok-4.7'],
+		['openrouter', 'deepseek/deepseek-v4.1-flash-1017'], ['custom', ''],
 	]);
 	expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 it.each([
-	['openai', null, 'gpt-6.1-sol'], ['openai', 'gpt-6-sol', 'gpt-6-sol'],
+	['openai', null, recommendedAiModels.openai], ['openai', 'gpt-6.1-sol', 'gpt-6.1-sol'],
 	['anthropic', null, 'claude-sonnet-5-5'], ['anthropic', 'claude-sonnet-5', 'claude-sonnet-5'],
+	['openrouter', null, recommendedAiModels.openrouter],
+	['openrouter', 'deepseek/deepseek-v4-pro-0813', 'deepseek/deepseek-v4-pro-0813'],
 ] as const)('loads version-1 %s settings with override %s without rewriting preferences', async (provider, modelOverride, effectiveModel) => {
 	const fetchImpl = vi.fn<typeof fetch>();
 	const { service, directory } = await settings(fetchImpl);
@@ -248,7 +259,7 @@ it.each([
 });
 
 it.each([
-	['openai', null, 'gpt-6.1-sol'], ['openai', 'gpt-6-sol', 'gpt-6-sol'],
+	['openai', null, recommendedAiModels.openai], ['openai', 'gpt-6.1-sol', 'gpt-6.1-sol'],
 	['anthropic', null, 'claude-sonnet-5-5'], ['anthropic', 'claude-sonnet-5', 'claude-sonnet-5'],
 ] as const)('checks and captures %s with override %s using compatible options', async (provider, modelOverride, model) => {
 	const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
@@ -267,7 +278,8 @@ it.each([
 		return Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text: '{"ok":true}' }] });
 	});
 	const { service } = await settings(fetchImpl);
-	await service.save({ activeProvider: provider, profile: { provider, apiKey: 'test-key', modelOverride, webSearch: true } });
+	const status = await service.save({ activeProvider: provider, profile: { provider, apiKey: 'test-key', modelOverride, webSearch: true } });
+	expect(status.connectionWarning).toBeNull();
 	const captured = service.active();
 	await service.save({ activeProvider: null });
 	expect(captured).toMatchObject({ model, webSearch: true });

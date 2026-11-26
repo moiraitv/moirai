@@ -3,6 +3,7 @@ import { AI_GENERATION_TARGET_MS, AI_WEB_SEARCH_DEFAULT_TIME_LIMIT_MINUTES, read
 	type AiProgress, type AiProgressDetails } from '@moirai/shared';
 import { z } from 'zod';
 import type { AppConfig } from '../config.js';
+import { GPT_6_2_SOL, GROK_4_7, openRouterDeepSeekModels } from './models.js';
 
 /** Requested hosted search uses across one Generate action. */
 export const AI_WEB_SEARCH_MAX_TOOL_CALLS = 16;
@@ -32,13 +33,13 @@ export interface AiRequestActivity {
 /** Bound non-search output while preserving explicitly configured endpoint options. */
 export function productionAiRequestOptions(ai: NonNullable<AppConfig['ai']>): Pick<AiRequestActivity, 'maxCompletionTokens' | 'protocol' | 'chatJsonMode' | 'disableThinking' | 'reasoningEffort' | 'provider'> {
 	const openRouter = ai.providerId === 'openrouter';
-	const tunedOpenRouter = openRouter && ['deepseek/deepseek-v4-pro-0813', 'qwen/qwen3.5-397b-a17b'].includes(ai.model);
+	const tunedOpenRouter = openRouter && (openRouterDeepSeekModels.includes(ai.model) || ai.model === 'qwen/qwen3.5-397b-a17b');
 	return { maxCompletionTokens: 4_096,
 		...(ai.protocol ? { protocol: ai.protocol } : {}),
 		...(ai.protocol === 'anthropic-messages' ? { disableThinking: true } : {}),
 		...(ai.chatJsonMode ? { chatJsonMode: ai.chatJsonMode } : {}),
-		...((ai.providerId === 'openai' && ['gpt-6-sol', 'gpt-6.1-sol'].includes(ai.model))
-			|| (ai.providerId === 'xai' && ai.model === 'grok-4.7') ? { reasoningEffort: 'low' as const } : {}),
+		...((ai.providerId === 'openai' && [GPT_6_2_SOL, 'gpt-6.1-sol', 'gpt-6-sol'].includes(ai.model))
+			|| (ai.providerId === 'xai' && ai.model === GROK_4_7) ? { reasoningEffort: 'low' as const } : {}),
 		...(openRouter ? { provider: { sort: 'latency' as const, allow_fallbacks: true,
 			...(tunedOpenRouter ? { require_parameters: true } : {}),
 			...(ai.model === 'qwen/qwen3.5-397b-a17b' ? { ignore: ['Venice'] } : {}) } } : {}),
