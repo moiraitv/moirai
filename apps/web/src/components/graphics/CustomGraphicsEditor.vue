@@ -6,6 +6,7 @@ import { customGraphicsStarter, deleteCustomGraphics, saveCustomGraphics, testCu
 import { requestConfirmation } from '../../confirmation';
 import { useDraftProtection } from '../../draft-protection';
 import { errorMessage } from '../../error-message';
+import { randomUuid } from '../../random-uuid';
 import { closeUnsavedEditor } from '../../unsaved-editor';
 import ResourceEditorActionBar from '../ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../ResourceEditorHeader.vue';
@@ -13,6 +14,7 @@ import ResourceEditorHeader from '../ResourceEditorHeader.vue';
 const props = defineProps<{ record?: CustomGraphicsDetail | undefined; copy?: CustomGraphicsConfig | undefined; draftIdentity: string }>();
 const emit = defineEmits<{ close: []; changed: [message: string]; created: [id: string] }>();
 const fieldId = useId();
+const draftId = randomUuid();
 const saved = ref(props.record);
 const draft = reactive({
 	name: '', script: customGraphicsStarter, mode: 'interval' as 'interval' | 'appearance', seconds: Number(customGraphicsInterval.initial),
@@ -142,7 +144,7 @@ async function test(): Promise<void> {
 	testRequest = controller;
 	testing.value = true;
 	try {
-		const png = await testCustomGraphics(form.value.data, saved.value?.id, controller.signal);
+		const png = await testCustomGraphics(form.value.data, saved.value?.id, draftId, controller.signal);
 		if (!controller.signal.aborted) {
 			image.value = URL.createObjectURL(png);
 			await nextTick();
@@ -171,7 +173,7 @@ async function save(): Promise<void> {
 	failure.value = '';
 	try {
 		const id = saved.value?.id;
-		const committed = await saveCustomGraphics(form.value.data, id);
+		const committed = await saveCustomGraphics(form.value.data, id, draftId);
 		retained.clear();
 		saved.value = committed;
 		initialize(false);

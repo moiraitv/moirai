@@ -446,11 +446,6 @@
 	gap: 1rem;
 }
 
-.custom-graphics-library-actions {
-	display: flex;
-	justify-content: flex-end;
-}
-
 .custom-graphics-fields {
 	padding: 1.25rem;
 
@@ -1382,6 +1377,10 @@
 	flex-direction: column;
 	gap: 12px;
 	padding: 12px;
+
+	.form-actions {
+		flex-wrap: wrap;
+	}
 }
 
 .graphics-canvas-thumbnail {
@@ -1411,15 +1410,65 @@
 	}
 }
 
-.graphics-preset-actions {
+.custom-graphics-card {
+	cursor: pointer;
+
+	&:hover,
+	&:focus-within {
+		border-color: var(--line-bright);
+	}
+}
+
+.custom-graphics-thumbnail {
+	position: relative;
+	display: grid;
+	aspect-ratio: 16 / 9;
+	place-items: center;
+	overflow: hidden;
+	border: 1px solid var(--color-line);
+	border-radius: var(--radius-panel);
+	background: var(--color-canvas);
+	color: var(--color-muted);
+	font-size: 0.85rem;
+	text-align: center;
+
+	img {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+}
+
+.custom-graphics-badges {
 	display: flex;
 	flex-wrap: wrap;
-	justify-content: space-between;
-	gap: 8px;
+	gap: 4px;
+	margin-block-start: 8px;
+
+	span {
+		padding: 3px 6px;
+		border: 1px solid var(--line-bright);
+		border-radius: var(--radius-small);
+		color: var(--muted-strong);
+		font-size: 0.7rem;
+		font-weight: 600;
+	}
+
+	.weather-source-attention {
+		color: var(--color-warning);
+	}
 }
 
 .graphics-sample {
 	position: relative;
+}
+
+.graphics-sample-status {
+	margin: 6px 0 0;
+	color: var(--color-muted);
+	font-size: 0.85rem;
 }
 
 .graphics-sample-toggle {

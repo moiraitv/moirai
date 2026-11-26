@@ -379,6 +379,13 @@
       "when": 1795057700000,
       "tag": "0053_custom_graphics_layers",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "6",
+      "when": 1795057800000,
+      "tag": "0054_custom_graphics_thumbnails",
+      "breakpoints": true
     }
   ]
 }

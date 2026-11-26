@@ -6,13 +6,15 @@ let sampleQueue = Promise.resolve();
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Play } from '@lucide/vue';
-import type { GraphicsAsset, GraphicsLayer } from '@moirai/shared';
+import type { CustomGraphicsCatalogEntry, GraphicsAsset, GraphicsLayer } from '@moirai/shared';
 import { request } from '../../api';
+import { customGraphicsThumbnailUrl } from '../../custom-graphics';
 import { errorMessage } from '../../error-message';
 import GraphicsCanvas from './GraphicsCanvas.vue';
 
 const props = defineProps<{
 	presetId: string; layers: GraphicsLayer[]; assets: GraphicsAsset[]; elapsedMs: number; enabled: boolean;
+	customThumbnails?: ReadonlyMap<string, CustomGraphicsCatalogEntry['thumbnail']> | undefined;
 }>();
 const stage = ref<HTMLElement>();
 const source = ref('');
@@ -26,8 +28,34 @@ const visible = ref(false);
 const foreground = ref(true);
 const reducedMotion = ref(false);
 const optedIn = ref(false);
+const failed = ref(new Set<string>());
 const hasVisibleLayers = computed(() => props.layers.some(layer => !layer.hidden));
-const canPlay = computed(() => props.enabled && visible.value && foreground.value && (!reducedMotion.value || optedIn.value));
+const customLayers = computed(() => props.layers.filter((layer): layer is Extract<GraphicsLayer, { kind: 'custom' }> => layer.kind === 'custom' && !layer.hidden));
+const canPlay = computed(() => !customLayers.value.length && props.enabled && visible.value && foreground.value && (!reducedMotion.value || optedIn.value));
+const still = computed(() => {
+	const images = new Map<string, string>();
+	let pending = false;
+	let unavailable = false;
+	for (const layer of customLayers.value) {
+		const thumbnail = props.customThumbnails?.get(layer.customLayerId);
+		if (thumbnail?.state === 'ready') {
+			const url = customGraphicsThumbnailUrl(layer.customLayerId, thumbnail.revision);
+			if (failed.value.has(url)) {
+				unavailable = true;
+			}
+			else {
+				images.set(layer.id, url);
+			}
+		}
+		else if (!props.customThumbnails || thumbnail?.state === 'pending') {
+			pending = true;
+		}
+		else {
+			unavailable = true;
+		}
+	}
+	return { images, pending, unavailable };
+});
 let observer: IntersectionObserver | undefined;
 let motionPreference: MediaQueryList | undefined;
 
@@ -143,11 +171,14 @@ onBeforeUnmount(() => {
 			<video ref="video" :src="source" class="graphics-sample-video" aria-hidden="true" autoplay muted loop playsinline @play="playing = true" @pause="playing = false" @error="playbackFailed" />
 		</button>
 		<template v-else>
-			<GraphicsCanvas :layers="layers" :assets="assets" :elapsed-ms="elapsedMs" thumbnail />
-			<button v-if="hasVisibleLayers && (error || reducedMotion || optedIn)" ref="playButton" type="button" class="button secondary graphics-sample-play" :aria-disabled="loading" @click="!loading && play()">
+			<GraphicsCanvas :layers="layers" :assets="assets" :elapsed-ms="elapsedMs" :custom-previews="still.images" thumbnail @custom-preview-error="failed.add($event)" />
+			<button v-if="!customLayers.length && hasVisibleLayers && (error || reducedMotion || optedIn)" ref="playButton" type="button" class="button secondary graphics-sample-play" :aria-disabled="loading" @click="!loading && play()">
 				<Play :size="15" aria-hidden="true" /><span aria-live="polite">{{ loading ? 'Preparing sample…' : 'Play sample' }}</span>
 			</button>
 		</template>
+		<p v-if="still.pending || still.unavailable" class="graphics-sample-status" role="status">
+			{{ still.pending ? 'Preparing Custom Layer preview…' : 'Some Custom Layer artwork is unavailable.' }}
+		</p>
 		<p v-if="error" class="notice error" role="alert">{{ error }}</p>
 	</div>
 </template>

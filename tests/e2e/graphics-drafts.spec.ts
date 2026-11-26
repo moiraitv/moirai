@@ -157,3 +157,60 @@ test('ignores a late Custom Layer response and handles missing editor links', as
 	await expect(page).toHaveURL('/graphics/custom-layers');
 	await expect(page.getByRole('alert').filter({ hasText: 'Custom Layer not found.' })).toBeVisible();
 });
+
+test('uses cached Custom Layer stills in preset cards and shows thumbnail status', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const suffix = randomUUID().slice(0, 8);
+	const cached = await createLayer(page, headers, 'Cached layer ' + suffix);
+	const missing = await createLayer(page, headers, 'Unavailable layer ' + suffix);
+	const presetName = 'Still sample ' + suffix;
+	const created = await page.request.post('/api/v1/graphics/presets', { headers, data: {
+		name: presetName,
+		yaml: JSON.stringify({ version: 1, layers: [cached.id, missing.id].map(customLayerId => ({
+			id: randomUUID(), kind: 'custom', customLayerId, anchor: 'top_right', width: 25, height: 15,
+			horizontalMargin: 5, verticalMargin: 5, opacity: 60, withinSource: false, timing: { mode: 'always' },
+		})) }),
+	} });
+	expect(created.ok(), await created.text()).toBe(true);
+	await expect.poll(async () => {
+		const response = await page.request.get('/api/v1/graphics/custom-layers/catalog');
+		return (await response.json()).find((entry: { id: string }) => entry.id === cached.id)?.thumbnail.state;
+	}).toBe('ready');
+
+	let catalogReads = 0;
+	await page.route('**/api/v1/graphics/custom-layers/catalog', async route => {
+		const response = await route.fetch();
+		const catalog = await response.json();
+		catalogReads++;
+		for (const layer of catalog) {
+			if (layer.id === missing.id || (layer.id === cached.id && catalogReads === 1)) {
+				layer.thumbnail = { state: layer.id === missing.id ? 'unavailable' : 'pending' };
+			}
+		}
+		await route.fulfill({ response, json: catalog });
+	});
+	const dynamicRequests: string[] = [];
+	page.on('request', request => {
+		if (/\/layout-preview(?:\?|$)|\/custom-layers\/test(?:\?|$)|\/sample-clip(?:\?|$)/u.test(request.url())) {
+			dynamicRequests.push(request.url());
+		}
+	});
+	await page.goto('/graphics');
+	const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: presetName, exact: true }) });
+	await card.scrollIntoViewIfNeeded();
+	await expect(card.getByText('Preparing Custom Layer preview…')).toBeVisible();
+	const image = card.locator('img[src*="/thumbnail?"]');
+	await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+	await expect(image).toHaveAttribute('src', new RegExp(cached.id, 'u'));
+	await expect(image).toHaveCSS('opacity', '0.6');
+	const canv = (await card.locator('.graphics-canvas').boundingBox())!;
+	const layer = (await image.locator('..').boundingBox())!;
+	expect(layer.x).toBeGreaterThan(canv.x + canv.width / 2);
+	expect(layer.y).toBeLessThan(canv.y + canv.height / 2);
+	await expect(card.getByText('Some Custom Layer artwork is unavailable.')).toBeVisible();
+	await expect(card.getByRole('button', { name: 'Play sample' })).toHaveCount(0);
+	const example = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Corner Watermark', exact: true }) });
+	await expect(example.getByRole('button', { name: 'Play sample' })).toBeVisible();
+	expect(dynamicRequests).toEqual([]);
+	expect(catalogReads).toBe(2);
+});

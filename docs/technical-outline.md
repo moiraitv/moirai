@@ -2202,8 +2202,23 @@ with markup, dimensions, execution, and response size limits. QuickJS isolates t
 JavaScript. Native SVG decoding runs outside QuickJS in the same worker under the Moirai service
 account's OS permissions.
 
-Copies of Custom Layers start as new drafts with the source's script and settings. Enter
-origin-bound request headers separately for each copy.
+The Custom Layers gallery displays saved previews and supports editing and duplicating layers.
+Copies start as new drafts with the source's script and settings. Enter origin-bound request
+headers separately for each copy. The administrator catalog API exposes refresh rules, HTTP request
+and credential indicators, and distinct saved preset counts, including unassigned presets. Catalog
+reads batch preset references and thumbnail metadata and never render samples or contact providers.
+Saving commits the definition before scheduling a sample render in a separate slot with up to 16
+waiting layers. The slot can reuse one of the eight latest successful draft tests for five minutes
+when the session, layer, script, endpoint, and effective headers match. Otherwise it uses the same
+sample context and HTTP broker as draft testing. A separate SQLite cache retains at most one
+transparent PNG up to 320 × 180 per layer and rejects writes for superseded or deleted revisions.
+Backups omit these images. The catalog shows a placeholder for older and restored definitions
+until they are saved again.
+
+The Graphics Presets gallery composes cached Custom Layer images as stills through the shared
+placement canvas. Cards with visible Custom Layers use the authored timing at the sample instant
+and show when artwork is preparing or unavailable. Metadata reads and image delivery use the
+thumbnail cache. Cards without visible Custom Layers continue to use the animated sample renderer.
 Both Graphics editors use account-scoped browser draft recovery and adopt the saved route after
 creation. Custom Layer drafts retain script and display settings plus request re-entry flags.
 Endpoint URLs and headers stay in memory while editing and in the saved definition after commit.

@@ -7,7 +7,7 @@ import { useChannelsStore } from '../../stores/channels';
 import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsLayoutSize, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsRect, type GraphicsTextStyle } from '@moirai/shared';
 
 const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean; animateWeather?: boolean; customPreviews?: ReadonlyMap<string, string> }>();
-const emit = defineEmits<{ select: [id: string]; patch: [id: string, changes: Record<string, unknown>] }>();
+const emit = defineEmits<{ select: [id: string]; patch: [id: string, changes: Record<string, unknown>]; customPreviewError: [url: string] }>();
 const stage = ref<HTMLElement>();
 const channelsStore = useChannelsStore();
 const sampleClock = computed(() => clockFormatter.format(graphicsSampleStart + props.elapsedMs));
@@ -442,8 +442,12 @@ function textStyle(style: GraphicsTextStyle) {
 			<!-- eslint-disable-next-line vue/no-v-html -- Shared markup escapes all weather text and uses only bundled image URLs. -->
 			<span v-else-if="layer.kind === 'weather'" class="graphics-weather-preview" aria-hidden="true" v-html="weatherMarkup(layer)" />
 			<template v-else-if="layer.kind === 'custom'">
-				<img v-if="customPreviews?.has(layer.id)" :src="customPreviews.get(layer.id)" class="graphics-custom-preview" alt="" draggable="false" />
-				<span v-else class="graphics-custom-placeholder" aria-hidden="true">Custom Layer</span>
+				<img
+					v-if="customPreviews?.has(layer.id)" :key="customPreviews.get(layer.id)" :src="customPreviews.get(layer.id)"
+					class="graphics-custom-preview" alt="" draggable="false" :loading="thumbnail ? 'lazy' : undefined"
+					@error="emit('customPreviewError', ($event.currentTarget as HTMLImageElement).getAttribute('src')!)"
+				/>
+				<span v-else-if="!thumbnail" class="graphics-custom-placeholder" aria-hidden="true">Custom Layer</span>
 			</template>
 			<span v-else :data-graphics-source="layer.id" class="graphics-layer-text" :style="{ ...textScale(layer), fontSize: unit(layer.style.size), lineHeight: 1.15 }"><span v-for="(run, part) in sampleRuns(layer)" :key="part" :style="textStyle(run.style)">{{ run.text }}</span></span>
 		</component>

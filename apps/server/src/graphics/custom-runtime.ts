@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import sharp from 'sharp';
 import {
 	graphicsSampleStart, sampleGraphicsContext,
-	type CustomGraphicsConfig, type CustomGraphicsDetail, type CustomGraphicsLayoutPreview, type CustomGraphicsSave, type CustomGraphicsSummary, type GraphicsContext, type GraphicsSize,
+	type CustomGraphicsCatalogEntry, type CustomGraphicsConfig, type CustomGraphicsDetail, type CustomGraphicsLayoutPreview, type CustomGraphicsSave, type CustomGraphicsSummary, type GraphicsContext, type GraphicsSize,
 } from '@moirai/shared';
 import { openExternalMedia } from '../media/external-media-http.js';
 import { forkResolverWorker } from '../media/external-resolver-runtime.js';
@@ -10,6 +11,7 @@ import { externalMediaUrl } from '../media/external-media-url.js';
 import {
 	customGraphicsCredentials, customGraphicsDetail, CustomGraphicsError, type CustomGraphicsRecord, type CustomGraphicsRepository,
 } from '../repository/custom-graphics.js';
+import { CustomGraphicsThumbnails, type CustomGraphicsTestScope } from './custom-thumbnails.js';
 
 /** Bound provider and script input independently of the QuickJS heap. */
 const maxInputBytes = 512 * 1024;
@@ -121,8 +123,13 @@ export class CustomGraphicsRuntime {
 	private readonly previewing = new Set<'explicit' | 'layout'>();
 	private readonly lifetime = new AbortController();
 	private readonly listeners = new Set<() => void>();
+	private readonly thumbnails: CustomGraphicsThumbnails;
 
 	constructor(private readonly repository: CustomGraphicsRepository, readonly timeZone: string) {
+		this.thumbnails = new CustomGraphicsThumbnails(repository, async (record, signal) => {
+			const response = await fetchCustomGraphics(record, signal);
+			return renderCustomGraphics(record.config, sampleGraphicsContext, response, graphicsSampleStart, this.timeZone, signal);
+		});
 		this.reload();
 	}
 
@@ -147,31 +154,50 @@ export class CustomGraphicsRuntime {
 		});
 	}
 
+	/** List the settings, usage and preview metadata needed by the management tab. */
+	catalog(): CustomGraphicsCatalogEntry[] {
+		return this.thumbnails.catalog(Array.from(this.definitions.values(), ({ record }) => record));
+	}
+
+	/** Serve the current cached PNG for the revision selected by the catalog. */
+	thumbnail(id: string, revision: string): Buffer {
+		const png = this.repository.thumbnail(id, revision);
+		if (!png) {
+			throw new CustomGraphicsError('Custom Layer thumbnail not found.', 404);
+		}
+		return png;
+	}
+
 	/** Return the editable fields and whether private headers have been set. */
 	detail(id: string): CustomGraphicsDetail {
 		return customGraphicsDetail(this.require(id).record);
 	}
 
-	/** Publish a definition generation only after its database write is acknowledged. */
-	async save(draft: CustomGraphicsSave, id?: string): Promise<CustomGraphicsDetail> {
-		const saved = await this.repository.save(draft, id);
+	/** Publish the committed definition and schedule its thumbnail outside the save request. */
+	async save(draft: CustomGraphicsSave, id?: string, scope?: CustomGraphicsTestScope): Promise<CustomGraphicsDetail> {
+		const revision = randomUUID();
+		const saved = await this.repository.save(draft, id, revision);
 		this.reload();
-		return this.detail(saved);
+		const { record } = this.require(saved);
+		this.thumbnails.schedule(record, revision, id, scope);
+		return customGraphicsDetail(record);
 	}
 
 	/** Remove a definition only after the writer has checked every saved reference. */
 	async delete(id: string): Promise<void> {
 		await this.repository.delete(id);
+		this.thumbnails.delete(id);
 		this.reload();
 	}
 
 	/** Test editable settings in the sample context without altering the live cache. */
-	test(draft: CustomGraphicsSave & { id?: string | undefined }, signal: AbortSignal): Promise<Buffer> {
+	test(draft: CustomGraphicsSave & { id?: string | undefined }, signal: AbortSignal, scope?: CustomGraphicsTestScope): Promise<Buffer> {
 		const previous = draft.id ? this.require(draft.id).record : undefined;
 		const credentials = customGraphicsCredentials(draft, previous);
 		const config = draft.headers && !Object.keys(draft.headers).length && draft.config.endpoint
 			? { ...draft.config, endpoint: { ...draft.config.endpoint, requiresHeaders: false } } : draft.config;
-		return this.preview({ id: draft.id ?? '', nameKey: '', config, credentials }, sampleGraphicsContext, graphicsSampleStart, signal);
+		const record = { id: draft.id ?? '', nameKey: '', config, credentials };
+		return this.preview(record, sampleGraphicsContext, graphicsSampleStart, signal, undefined, scope);
 	}
 
 	/** Render a saved script for one explicit preset preview without sharing its data with playout. */
@@ -190,6 +216,7 @@ export class CustomGraphicsRuntime {
 	/** Stop HTTP and sandbox work when the application closes. */
 	close(): void {
 		this.lifetime.abort();
+		this.thumbnails.close();
 		this.listeners.clear();
 	}
 
@@ -226,7 +253,7 @@ export class CustomGraphicsRuntime {
 	}
 
 	/** Bound layout and explicit preview work independently so editing cannot occupy both slots. */
-	private async preview(record: CustomGraphicsRecord, context: GraphicsContext, at: number, signal: AbortSignal, size?: GraphicsSize): Promise<Buffer> {
+	private async preview(record: CustomGraphicsRecord, context: GraphicsContext, at: number, signal: AbortSignal, size?: GraphicsSize, scope?: CustomGraphicsTestScope): Promise<Buffer> {
 		const slot = size ? 'layout' : 'explicit';
 		if (this.previewing.has(slot) || this.lifetime.signal.aborted) {
 			throw new CustomGraphicsError('The Custom Layer preview is busy. Try again shortly.', 503);
@@ -237,6 +264,10 @@ export class CustomGraphicsRuntime {
 			const response = await fetchCustomGraphics(record, operation);
 			const png = await renderCustomGraphics(record.config, context, response, at, this.timeZone, operation);
 			operation.throwIfAborted();
+			if (scope) {
+				await this.thumbnails.remember(scope, record, png, operation);
+				operation.throwIfAborted();
+			}
 			return size ? await sharp(png).resize(size.width, size.height, { fit: 'inside' }).timeout({ seconds: 1 }).png().toBuffer() : png;
 		}
 		finally {

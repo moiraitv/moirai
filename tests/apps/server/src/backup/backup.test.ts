@@ -79,9 +79,10 @@ async function exportFixture(value: Awaited<ReturnType<typeof fixture>>, kind: '
 	}
 }
 
-it('restores shared Custom Layer definitions and preset references while excluding request headers', async () => {
+it('restores shared Custom Layer definitions and references while excluding headers and thumbnails', async () => {
 	const value = await fixture();
 	try {
+		const revision = randomUUID();
 		const id = value.repository.customGraphics.save({
 			config: {
 				name: 'Scoreboard', refresh: { mode: 'interval', seconds: 60 }, onFailure: 'last-known',
@@ -89,7 +90,9 @@ it('restores shared Custom Layer definitions and preset references while excludi
 				script: 'function render() { return \'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>\'; }',
 			},
 			headers: { Authorization: 'PRIVATE_SCORE_HEADER' },
-		});
+		}, undefined, revision);
+		value.repository.customGraphics.storeThumbnail(id, revision, value.image);
+		expect(value.repository.customGraphics.thumbnail(id, revision)).toEqual(value.image);
 		const presets = ['First', 'Second'].map((name, index) => value.repository.graphics.save({ name, yaml: 'version: 1\nlayers: ' + JSON.stringify([{
 			kind: 'custom', id: randomUUID(), customLayerId: id, anchor: 'top_left', width: 24, height: 10,
 			horizontalMargin: index * 10, verticalMargin: 0, opacity: 100, withinSource: false, timing: { mode: 'always' },
@@ -100,12 +103,14 @@ it('restores shared Custom Layer definitions and preset references while excludi
 		const staging = path.join(value.root, 'custom-layer-restore');
 		const manifest = await extractArchive(path.join(value.config.backupDir, backupFilename(backup)), staging);
 		expect(await readFile(path.join(staging, 'tables', 'custom_graphics_layers.ndjson'), 'utf8')).not.toContain('PRIVATE_SCORE_HEADER');
+		expect(await readdir(path.join(staging, 'tables'))).not.toContain('custom_graphics_thumbnails.ndjson');
 		await prepareDatabase(value.config, staging, manifest);
 
 		const restored = createDatabase(path.join(staging, 'restored.sqlite'), value.config.migrationsDir);
 		try {
 			const repository = new Repository(restored.db);
 			expect(repository.customGraphics.all()).toEqual([{ ...original, credentials: null }]);
+			expect(repository.customGraphics.thumbnailMetadata()).toEqual([]);
 			for (const preset of presets) {
 				expect(repository.graphics.get(preset.id)).toEqual(preset);
 			}

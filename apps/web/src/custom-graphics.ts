@@ -1,8 +1,11 @@
-import type { CustomGraphicsDetail, CustomGraphicsLayoutPreview, CustomGraphicsSave, CustomGraphicsSummary } from '@moirai/shared';
+import type { CustomGraphicsCatalogEntry, CustomGraphicsDetail, CustomGraphicsLayoutPreview, CustomGraphicsSave, CustomGraphicsSummary } from '@moirai/shared';
 import { request } from './api';
 
 /** Management collection shared by the Custom Layers tab and the preset picker. */
 const collection = '/api/v1/graphics/custom-layers';
+
+/** Refresh metadata while a saved Custom Layer thumbnail is being prepared. */
+export const customGraphicsThumbnailPollMs = 1_250;
 
 /** A runnable example that does not require a data source. */
 export const customGraphicsStarter = `function render(context, response) {
@@ -17,14 +20,25 @@ export function listCustomGraphics(): Promise<CustomGraphicsSummary[]> {
 	return request(collection);
 }
 
+/** Read usable settings, preset counts, and preview states for the Custom Layers tab. */
+export function listCustomGraphicsCatalog(signal: AbortSignal): Promise<CustomGraphicsCatalogEntry[]> {
+	return request(collection + '/catalog', { signal });
+}
+
+/** Request pixels for the exact preview revision displayed in the catalog. */
+export function customGraphicsThumbnailUrl(id: string, revision: string): string {
+	return collection + '/' + encodeURIComponent(id) + '/thumbnail?' + new URLSearchParams({ revision });
+}
+
 /** Read one editable definition. */
 export function getCustomGraphics(id: string, signal?: AbortSignal): Promise<CustomGraphicsDetail> {
 	return request(collection + '/' + encodeURIComponent(id), signal ? { signal } : undefined);
 }
 
 /** Save a new or existing definition with optional replacement headers. */
-export function saveCustomGraphics(draft: CustomGraphicsSave, id?: string): Promise<CustomGraphicsDetail> {
-	return request(id ? collection + '/' + encodeURIComponent(id) : collection, { method: id ? 'PUT' : 'POST', body: JSON.stringify(draft) });
+export function saveCustomGraphics(draft: CustomGraphicsSave, id: string | undefined, draftId: string): Promise<CustomGraphicsDetail> {
+	const url = id ? collection + '/' + encodeURIComponent(id) : collection + '?' + new URLSearchParams({ draftId });
+	return request(url, { method: id ? 'PUT' : 'POST', body: JSON.stringify(draft) });
 }
 
 /** Remove an unused saved definition. */
@@ -33,8 +47,9 @@ export function deleteCustomGraphics(id: string): Promise<void> {
 }
 
 /** Render an unsaved draft to pixels with a cancellable request. */
-export function testCustomGraphics(draft: CustomGraphicsSave, id: string | undefined, signal: AbortSignal): Promise<Blob> {
-	return request(collection + '/test', { method: 'POST', body: JSON.stringify({ ...draft, id }), signal }, response => response.blob());
+export function testCustomGraphics(draft: CustomGraphicsSave, id: string | undefined, draftId: string, signal: AbortSignal): Promise<Blob> {
+	const url = collection + '/test' + (id ? '' : '?' + new URLSearchParams({ draftId }));
+	return request(url, { method: 'POST', body: JSON.stringify({ ...draft, id }), signal }, response => response.blob());
 }
 
 /** Render a saved layer to transparent pixels sized for one layout placement. */

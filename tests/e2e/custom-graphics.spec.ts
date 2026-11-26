@@ -5,6 +5,74 @@ import { authenticateAdministrator } from './authentication';
 
 test.use({ contextOptions: { reducedMotion: 'reduce' } });
 
+async function expectAdjacentCardActions(primary: Locator, duplicate: Locator, primaryColor: string): Promise<void> {
+	await expect(primary).toHaveCSS('background-color', primaryColor);
+	await expect(duplicate).not.toHaveCSS('background-color', primaryColor);
+	const alignment = await primary.evaluate(button => {
+		const group = button.parentElement!;
+		const first = button.getBoundingClientRect();
+		const second = button.nextElementSibling!.getBoundingClientRect();
+		return {
+			start: first.left - group.getBoundingClientRect().left,
+			line: first.top - second.top,
+			gap: second.left - first.right,
+			groupGap: parseFloat(getComputedStyle(group).columnGap),
+		};
+	});
+	expect(alignment.start).toBeCloseTo(0, 0);
+	expect(alignment.line).toBeCloseTo(0, 0);
+	expect(alignment.gap).toBeCloseTo(alignment.groupGap, 0);
+	await primary.press('Tab');
+	await expect(duplicate).toBeFocused();
+}
+
+test('groups primary Graphics card actions next to Duplicate on desktop and phones', async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
+	const headers = { 'x-moirai-csrf': csrf };
+	const suffix = randomUUID().slice(0, 8);
+	const presetName = 'Card action preset ' + suffix;
+	const layerName = 'Card action layer ' + suffix;
+	const [preset, layer] = await Promise.all([
+		page.request.post('/api/v1/graphics/presets', { headers, data: { name: presetName, yaml: 'version: 1\nlayers: []' } }),
+		page.request.post('/api/v1/graphics/custom-layers', { headers, data: { config: {
+			name: layerName, script: 'function render() { return \'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>\'; }',
+			endpoint: null, refresh: { mode: 'appearance' }, onFailure: 'hide',
+		} } }),
+	]);
+	expect(preset.ok()).toBe(true);
+	expect(layer.ok()).toBe(true);
+	const desktop = { width: 1280, height: 900 };
+	const phone = { width: 320, height: 800 };
+
+	await page.goto('/graphics');
+	const presetCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: presetName, exact: true }) });
+	const exampleCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Corner Watermark', exact: true }) });
+	await expect(presetCard).toBeVisible();
+	const primaryColor = await page.getByRole('button', { name: 'New Graphics Preset' }).evaluate(button => getComputedStyle(button).backgroundColor);
+	const editPreset = presetCard.getByRole('button', { name: 'Edit', exact: true });
+	for (const viewport of [desktop, phone]) {
+		await page.setViewportSize(viewport);
+		await expectAdjacentCardActions(editPreset, presetCard.getByRole('button', { name: 'Duplicate', exact: true }), primaryColor);
+		await expectAdjacentCardActions(
+			exampleCard.getByRole('button', { name: 'Preview', exact: true }),
+			exampleCard.getByRole('button', { name: 'Duplicate', exact: true }),
+			primaryColor,
+		);
+	}
+	await editPreset.click();
+	const editor = page.locator('[aria-labelledby="graphics-editor-title"]');
+	await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(presetName);
+	await editor.getByRole('button', { name: 'Close graphics preset' }).click();
+
+	await page.getByRole('tab', { name: 'Custom Layers' }).click();
+	const editLayer = page.getByRole('button', { name: 'Edit ' + layerName, exact: true });
+	const duplicateLayer = page.getByRole('button', { name: 'Duplicate ' + layerName, exact: true });
+	for (const viewport of [desktop, phone]) {
+		await page.setViewportSize(viewport);
+		await expectAdjacentCardActions(editLayer, duplicateLayer, primaryColor);
+	}
+});
+
 test('keeps every layer type in a compact Add layer menu in a saved preset', async ({ page }) => {
 	await authenticateAdministrator(page);
 	await page.goto('/graphics');
@@ -82,16 +150,18 @@ test('animates the submenu in both directions and honors reduced motion', async 
 	await expect(back).toBeFocused();
 });
 
-test('places and resizes Custom Layer artwork in the layout and protects the saved reference', async ({ page }) => {
+test('shows Custom Layer previews and actions, places artwork, and protects the saved reference', async ({ page, request }) => {
 	await authenticateAdministrator(page);
 	await page.goto('/graphics');
-	await expect(page.getByRole('tab', { name: 'Graphics Presets' })).toHaveAttribute('aria-selected', 'true');
-	await page.getByRole('tab', { name: 'Custom Layers' }).click();
+	const presetsTab = page.getByRole('tab', { name: 'Graphics Presets', exact: true });
+	const customLayersTab = page.getByRole('tab', { name: 'Custom Layers', exact: true });
+	await expect(presetsTab).toHaveAttribute('aria-selected', 'true');
+	await customLayersTab.click();
 	await expect(page).toHaveURL(/\/graphics\/custom-layers$/);
 	await page.getByRole('button', { name: 'New Custom Layer' }).click();
 
 	const name = 'Scoreboard for the afternoon broadcast ' + randomUUID().slice(0, 8);
-	const layer = page.getByRole('dialog', { name: 'New Custom Layer' });
+	const layer = page.locator('[aria-labelledby="custom-graphics-title"]');
 	await layer.getByRole('textbox', { name: 'Name' }).fill(name);
 	await layer.getByRole('textbox', { name: 'JavaScript' }).fill(`function render() {
 		return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 96"><rect width="480" height="96" fill="#103C36"/></svg>';
@@ -104,9 +174,29 @@ test('places and resizes Custom Layer artwork in the layout and protects the sav
 	await expect(layer.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeInViewport();
 	await layer.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page).toHaveURL(/\/graphics\/custom-layers\/[\da-f-]{36}$/);
-	await expect(page.getByRole('dialog', { name: 'Edit Custom Layer' })).toBeVisible();
+	await expect(page.locator('[aria-labelledby="custom-graphics-title"]')).toBeVisible();
 	await page.getByRole('button', { name: 'Close Custom Layer' }).click();
-	await expect(page.getByRole('button', { name: 'Edit ' + name })).toBeVisible();
+	const editLayer = page.getByRole('button', { name: 'Edit ' + name });
+	const tile = page.getByRole('article').filter({ has: editLayer });
+	await expect(tile.getByText('On appearance')).toBeVisible();
+	await expect(tile.getByText('Keep last image')).toBeVisible();
+	const duplicate = tile.getByRole('button', { name: 'Duplicate ' + name });
+	await expect(duplicate).toBeVisible();
+	const thumbnail = tile.getByRole('img', { name: 'Preview of ' + name });
+	await expect.poll(() => thumbnail.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(320);
+	const thumbnailUrl = (await thumbnail.getAttribute('src'))!;
+	expect((await request.get(thumbnailUrl)).status()).toBe(401);
+	expect((await request.get('/api/v1/graphics/custom-layers/catalog')).status()).toBe(401);
+	const desktop = page.viewportSize()!;
+	await page.setViewportSize({ width: 390, height: 770 });
+	await tile.scrollIntoViewIfNeeded();
+	await expect(thumbnail).toBeInViewport({ ratio: 1 });
+	await expect(duplicate).toBeInViewport({ ratio: 1 });
+	await thumbnail.click();
+	await expect(page.locator('[aria-labelledby="custom-graphics-title"]').getByRole('textbox', { name: 'Name' })).toHaveValue(name);
+	await page.getByRole('button', { name: 'Close Custom Layer' }).click();
+	await expect(editLayer).toBeFocused();
+	await page.setViewportSize(desktop);
 
 	await page.getByRole('tab', { name: 'Graphics Presets' }).click();
 	await page.getByRole('button', { name: 'New Graphics Preset' }).click();
@@ -173,8 +263,8 @@ test('places and resizes Custom Layer artwork in the layout and protects the sav
 	await preset.getByRole('button', { name: 'Close graphics preset' }).click();
 
 	await page.getByRole('tab', { name: 'Custom Layers' }).click();
-	await page.getByRole('button', { name: 'Edit ' + name }).click();
-	const saved = page.getByRole('dialog', { name: 'Edit Custom Layer' });
+	await editLayer.press('Enter');
+	const saved = page.locator('[aria-labelledby="custom-graphics-title"]');
 	await expect(saved.getByLabel('Refresh', { exact: true })).toHaveValue('appearance');
 	await saved.getByRole('button', { name: 'Delete Custom Layer' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete Custom Layer', exact: true }).click();

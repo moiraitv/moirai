@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { canonicalIdentityKey, type CustomGraphicsDetail, type CustomGraphicsSave } from '@moirai/shared';
 import type { MoiraiDatabase } from '../db/index.js';
-import { customGraphicsLayers, graphicsPresets } from '../db/schema.js';
+import { customGraphicsLayers, customGraphicsThumbnails, graphicsPresets } from '../db/schema.js';
 import { parseGraphics } from '../graphics/document.js';
 
 /** A safe failure to manage, fetch, or render a Custom Layer. */
@@ -14,6 +14,11 @@ export class CustomGraphicsError extends Error {
 
 /** A stored definition and the headers kept out of public responses. */
 export type CustomGraphicsRecord = typeof customGraphicsLayers.$inferSelect;
+
+/** Layer IDs used by one saved preset, with repeated placements counted once. */
+function presetCustomLayerIds(yaml: string): Set<string> {
+	return new Set(parseGraphics(yaml).layers.flatMap(layer => layer.kind === 'custom' ? [layer.customLayerId] : []));
+}
 
 /** Preserve saved headers only when the authorized origin stays the same. */
 export function customGraphicsCredentials(draft: CustomGraphicsSave, previous?: CustomGraphicsRecord): Record<string, string> | null {
@@ -44,8 +49,8 @@ export class CustomGraphicsRepository {
 		return this.db.select().from(customGraphicsLayers).orderBy(asc(customGraphicsLayers.nameKey)).all();
 	}
 
-	/** Commit a definition under a stable ID and a case-insensitive unique name. */
-	save(draft: CustomGraphicsSave, id?: string): string {
+	/** Commit a uniquely named definition and invalidate its previous thumbnail in the same transaction. */
+	save(draft: CustomGraphicsSave, id?: string, thumbnailRevision?: string): string {
 		return this.db.transaction(tx => {
 			const previous = id ? tx.select().from(customGraphicsLayers).where(eq(customGraphicsLayers.id, id)).get() : undefined;
 			if (id && !previous) {
@@ -66,8 +71,54 @@ export class CustomGraphicsRepository {
 			};
 			const record = { id: id ?? randomUUID(), nameKey, config, credentials };
 			tx.insert(customGraphicsLayers).values(record).onConflictDoUpdate({ target: customGraphicsLayers.id, set: record }).run();
+			if (thumbnailRevision) {
+				const thumbnail = { layerId: record.id, revision: thumbnailRevision, png: null };
+				tx.insert(customGraphicsThumbnails).values(thumbnail)
+					.onConflictDoUpdate({ target: customGraphicsThumbnails.layerId, set: thumbnail }).run();
+			}
+			else if (id) {
+				tx.delete(customGraphicsThumbnails).where(eq(customGraphicsThumbnails.layerId, id)).run();
+			}
 			return record.id;
 		});
+	}
+
+	/** Count distinct saved presets per layer, including presets that are currently unassigned. */
+	presetUsage(): Map<string, number> {
+		const counts = new Map<string, number>();
+		for (const { yaml } of this.db.select({ yaml: graphicsPresets.yaml }).from(graphicsPresets).all()) {
+			for (const id of presetCustomLayerIds(yaml)) {
+				counts.set(id, (counts.get(id) ?? 0) + 1);
+			}
+		}
+		return counts;
+	}
+
+	/** Read cache metadata in one query without loading image bytes for the catalog. */
+	thumbnailMetadata() {
+		return this.db.select({
+			layerId: customGraphicsThumbnails.layerId,
+			revision: customGraphicsThumbnails.revision,
+			ready: sql<number>`${customGraphicsThumbnails.png} IS NOT NULL`,
+		}).from(customGraphicsThumbnails).all();
+	}
+
+	/** Verify that a queued save still owns the layer's cache entry before rendering. */
+	thumbnailRevision(id: string): string | undefined {
+		return this.db.select({ revision: customGraphicsThumbnails.revision }).from(customGraphicsThumbnails)
+			.where(eq(customGraphicsThumbnails.layerId, id)).get()?.revision;
+	}
+
+	/** Read pixels only for the requested saved revision. */
+	thumbnail(id: string, revision: string): Buffer | undefined {
+		return this.db.select({ png: customGraphicsThumbnails.png }).from(customGraphicsThumbnails)
+			.where(and(eq(customGraphicsThumbnails.layerId, id), eq(customGraphicsThumbnails.revision, revision))).get()?.png ?? undefined;
+	}
+
+	/** Discard a render when a later save or delete has invalidated its revision. */
+	storeThumbnail(id: string, revision: string, png: Uint8Array): void {
+		this.db.update(customGraphicsThumbnails).set({ png: Buffer.from(png) })
+			.where(and(eq(customGraphicsThumbnails.layerId, id), eq(customGraphicsThumbnails.revision, revision))).run();
 	}
 
 	/** Keep every reference valid, including in presets that are currently unassigned. */
@@ -75,7 +126,7 @@ export class CustomGraphicsRepository {
 		this.db.transaction(tx => {
 			const presets = tx.select({ name: graphicsPresets.name, yaml: graphicsPresets.yaml }).from(graphicsPresets)
 				.orderBy(asc(graphicsPresets.nameKey)).all();
-			const names = presets.filter(({ yaml }) => parseGraphics(yaml).layers.some(layer => layer.kind === 'custom' && layer.customLayerId === id))
+			const names = presets.filter(({ yaml }) => presetCustomLayerIds(yaml).has(id))
 				.map(({ name }) => name);
 			if (names.length) {
 				const more = names.length > 8 ? ' and ' + (names.length - 8) + ' more' : '';

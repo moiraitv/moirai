@@ -20,6 +20,7 @@ import GraphicsLayerAddMenu from '../components/graphics/GraphicsLayerAddMenu.vu
 import { listWeatherSources } from '../weather-sources';
 import { listCustomGraphics } from '../custom-graphics';
 import { useCustomLayoutPreviews } from '../composables/useCustomLayoutPreviews';
+import { useGraphicsGalleryThumbnails } from '../composables/useGraphicsGalleryThumbnails';
 import { useResourceDraft } from '../composables/useResourceDraft';
 import type { CustomGraphicsSummary, WeatherSourceSummary } from '@moirai/shared';
 import CustomGraphicsPanel from '../components/graphics/CustomGraphicsPanel.vue';
@@ -60,11 +61,14 @@ const activeTab = computed({
 const presets = ref<GraphicsPreset[]>([]);
 const cards = computed(() => presets.value.map(preset => {
 	const layers = readGraphicsDraft(preset.yaml).data?.layers ?? [];
-	const timed = layers.find(layer => !layer.hidden && layer.kind !== 'custom'
+	const timed = layers.find(layer => !layer.hidden
 		&& (layer.timing.mode === 'once' || (layer.timing.mode === 'periodic' && layer.timing.clock === 'content')))?.timing;
 	const elapsedMs = timed && timed.mode !== 'always' ? timed.phase + timed.fade + timed.hold / 2 : 5000;
 	return { preset, layers, elapsedMs };
 }));
+const galleryThumbnails = useGraphicsGalleryThumbnails(() => activeTab.value === 'presets'
+	? [...new Set(cards.value.flatMap(({ layers }) => layers.flatMap(layer => !layer.hidden && layer.kind === 'custom' ? [layer.customLayerId] : [])))].sort().join(',')
+	: '');
 const assets = ref<GraphicsAsset[]>([]);
 const weatherSources = ref<WeatherSourceSummary[]>();
 const weatherSourcesError = ref('');
@@ -662,6 +666,7 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 	<div>
 		<PageHeader title="Graphics" description="Design reusable channel watermarks, animated overlays, and programme graphics. Each preset is shown on the sample channel.">
 			<button v-if="activeTab === 'presets'" type="button" class="button" :disabled="!loaded" @click="openEditor('new')"><Plus :size="20" /> New Graphics Preset</button>
+			<div v-else id="custom-graphics-header-actions"></div>
 		</PageHeader>
 		<SettingsTabs v-model="activeTab" :sections="tabs" label="Graphics sections">
 			<template #presets>
@@ -669,13 +674,16 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 				<p v-if="loadingError" class="notice error" role="alert">{{ loadingError }} <button type="button" @click="load">Retry</button></p>
 				<div v-if="loaded" class="graphics-gallery">
 					<article v-for="{ preset, layers: cardLayers, elapsedMs } in cards" :key="preset.id" class="panel graphics-preset-card">
-						<GraphicsSample :key="preset.yaml" :preset-id="preset.id" :layers="cardLayers.filter(layer => layer.kind !== 'custom')" :assets="assets" :elapsed-ms="elapsedMs" :enabled="!editing && activeTab === 'presets'" />
+						<GraphicsSample
+							:key="preset.yaml" :preset-id="preset.id" :layers="cardLayers" :assets="assets" :elapsed-ms="elapsedMs"
+							:custom-thumbnails="galleryThumbnails" :enabled="!editing && activeTab === 'presets'"
+						/>
 						<div class="graphics-preset-copy">
 							<header><h2>{{ preset.name }}</h2><span v-if="preset.protected" class="encoding-profile-badge builtin-badge">Example</span></header>
 							<p>{{ exampleDescriptions.get(preset.id) ?? (cardLayers.length === 1 ? '1 layer' : `${cardLayers.length} layers`) }}</p>
 						</div>
-						<div class="graphics-preset-actions">
-							<button type="button" class="button secondary" @click="openEditor(preset.id)"><component :is="preset.protected ? Eye : Pencil" :size="18" aria-hidden="true" />{{ preset.protected ? 'Preview' : 'Edit' }}</button>
+						<div class="form-actions">
+							<button type="button" class="button" @click="openEditor(preset.id)"><component :is="preset.protected ? Eye : Pencil" :size="18" aria-hidden="true" />{{ preset.protected ? 'Preview' : 'Edit' }}</button>
 							<button type="button" class="button secondary" @click="openEditor('new', preset.id)"><Copy :size="18" aria-hidden="true" />Duplicate</button>
 						</div>
 					</article>

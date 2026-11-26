@@ -498,7 +498,8 @@ it('migrates a real previous schema, preserves its presets, and validates reusab
 	try {
 		const migrations = path.resolve('drizzle');
 		const journal = readMigrationJournal(migrations);
-		for (let index = 1; index < journal.length; index++) {
+		const customGraphics = journal.findIndex(entry => entry.tag === '0053_custom_graphics_layers');
+		for (let index = 0; index < customGraphics; index++) {
 			applyNextMigration(sqlite, migrations);
 		}
 		const original = randomUUID();

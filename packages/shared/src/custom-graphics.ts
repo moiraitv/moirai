@@ -40,10 +40,30 @@ export const customGraphicsSaveSchema = z.object({
 	path: ['headers'], message: 'Request headers require an endpoint.',
 });
 
-/** Redacted entries shared by the library and the preset picker. */
+/** Redacted references for the preset picker. */
 export const customGraphicsSummarySchema = z.object({
 	id: z.uuid(), name: z.string(), status: z.enum(['available', 'needs-credentials']),
 }).strict();
+
+/** Catalog fields that describe a saved layer without exposing its script or endpoint. */
+export const customGraphicsCatalogEntrySchema = customGraphicsSummarySchema.extend({
+	hasHttpEndpoint: z.boolean(),
+	refresh: customGraphicsConfigSchema.shape.refresh,
+	onFailure: customGraphicsConfigSchema.shape.onFailure,
+	usedByPresetCount: z.number().int().nonnegative(),
+	thumbnail: z.discriminatedUnion('state', [
+		z.object({ state: z.literal('missing') }).strict(),
+		z.object({ state: z.literal('pending') }).strict(),
+		z.object({ state: z.literal('unavailable') }).strict(),
+		z.object({ state: z.literal('ready'), revision: z.uuid() }).strict(),
+	]),
+});
+
+/** Match a test and a first save for the same unsaved editor within a session. */
+export const customGraphicsDraftQuerySchema = z.object({ draftId: z.uuid().optional() });
+
+/** Identify the saved thumbnail displayed by a catalog row. */
+export const customGraphicsThumbnailQuerySchema = z.object({ revision: z.uuid() });
 
 /** Editor data with credential presence and the portable definition. */
 export const customGraphicsDetailSchema = customGraphicsSummarySchema.extend({
@@ -60,5 +80,7 @@ export type CustomGraphicsConfig = z.infer<typeof customGraphicsConfigSchema>;
 export type CustomGraphicsSave = z.infer<typeof customGraphicsSaveSchema>;
 /** Public picker record for a named Custom Layer. */
 export type CustomGraphicsSummary = z.infer<typeof customGraphicsSummarySchema>;
+/** Redacted layer settings, usage, and preview state for the management list. */
+export type CustomGraphicsCatalogEntry = z.infer<typeof customGraphicsCatalogEntrySchema>;
 /** Public fields needed to edit a saved definition. */
 export type CustomGraphicsDetail = z.infer<typeof customGraphicsDetailSchema>;

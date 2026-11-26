@@ -2,7 +2,7 @@ import { instantMilliseconds } from './instant.js';
 import type { AnyFillerPresetCreate, FillerAssignment, FillerKind } from '@moirai/shared';
 import type { MidRollConfig } from '@moirai/shared';
 import { sql } from 'drizzle-orm';
-import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { blob, check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type {
 	GuideOccurrence,
 	ChannelCreate,
@@ -914,6 +914,13 @@ export const customGraphicsLayers = sqliteTable('custom_graphics_layers', {
 	nameKey: text('name_key').notNull().unique(),
 	config: text('config', { mode: 'json' }).$type<import('@moirai/shared').CustomGraphicsConfig>().notNull(),
 	credentials: text('credentials', { mode: 'json' }).$type<Record<string, string>>(),
+});
+
+/** Local preview cache, separate from durable definitions and portable backups. */
+export const customGraphicsThumbnails = sqliteTable('custom_graphics_thumbnails', {
+	layerId: text('layer_id').primaryKey().notNull().references(() => customGraphicsLayers.id, { onDelete: 'cascade' }),
+	revision: text('revision').notNull(),
+	png: blob('png', { mode: 'buffer' }),
 });
 
 /** Managed graphics files addressable by stable IDs. */

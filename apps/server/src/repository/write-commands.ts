@@ -14,7 +14,7 @@ export const WRITE_METHODS = {
 	encodingProfiles: ['save', 'setDefault', 'delete'],
 	externalResolvers: ['save', 'delete'],
 	weatherSources: ['save', 'delete'],
-	customGraphics: ['save', 'delete'],
+	customGraphics: ['save', 'delete', 'storeThumbnail'],
 	rtspProbeHints: ['store', 'discard'],
 	creditTemplates: ['save', 'delete'],
 	guideTemplates: ['save', 'setDefault', 'delete'],

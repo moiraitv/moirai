@@ -2218,12 +2218,12 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 	await capture(page, 'graphics-editor.png');
 });
 
-test('captures the Custom Layer editor with a tested sample', { tag: '@docs-screenshot' }, async ({ page }) => {
-	await authenticateAdministrator(page);
+test('captures the Custom Layer editor and catalog with a tested sample', { tag: '@docs-screenshot' }, async ({ page }) => {
+	const csrf = await authenticateAdministrator(page);
 	await page.setViewportSize({ width: 1440, height: 1000 });
 	await page.goto('/graphics/custom-layers');
 	await page.getByRole('button', { name: 'New Custom Layer' }).click();
-	const editor = page.getByRole('dialog', { name: 'New Custom Layer' });
+	const editor = page.locator('[aria-labelledby="custom-graphics-title"]');
 	await editor.getByRole('textbox', { name: 'Name' }).fill('Mountain Resort ID');
 	await editor.getByRole('textbox', { name: 'JavaScript' }).fill(`function render(context, response) {
 	const label = context.channel.name.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
@@ -2235,6 +2235,27 @@ test('captures the Custom Layer editor with a tested sample', { tag: '@docs-scre
 	await expect(editor.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeVisible({ timeout: 15_000 });
 	await expect(editor.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeInViewport();
 	await capture(page, 'graphics-custom-layer.png');
+
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page.getByRole('region', { name: 'Custom Layers' }).getByText('Custom Layer saved.', { exact: true })).toBeVisible();
+	await expect(page).toHaveURL(/\/graphics\/custom-layers\/[\da-f-]{36}$/u);
+	await editor.getByRole('button', { name: 'Close Custom Layer', exact: true }).click();
+	await expect(page).toHaveURL('/graphics/custom-layers');
+	const collection = '/api/v1/graphics/custom-layers';
+	const headers = { 'x-moirai-csrf': csrf };
+	const weather = await page.request.post(collection, { headers, data: { config: {
+		name: 'Summit Conditions', refresh: { mode: 'appearance' }, onFailure: 'last-known',
+		endpoint: { url: 'https://weather.example/data', allowLan: false, requiresHeaders: true },
+		script: 'function render() { return \'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>\'; }',
+	} } });
+	expect(weather.ok()).toBe(true);
+	await page.reload();
+	await expect(editor).toBeHidden();
+	const catalog = page.getByRole('region', { name: 'Custom Layers' });
+	await expect(catalog.getByRole('img', { name: 'Preview of Mountain Resort ID' })).toBeVisible();
+	await expect(catalog.getByRole('button', { name: 'Duplicate Mountain Resort ID' })).toBeVisible();
+	await expect(catalog.getByText('Preview unavailable')).toBeVisible();
+	await capture(page, 'graphics-custom-layers.png');
 });
 
 test('captures weather graphics and Data Sources', { tag: '@docs-screenshot' }, async ({ page }) => {

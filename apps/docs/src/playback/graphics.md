@@ -132,7 +132,7 @@ Choose **Hide**, **Weather Unavailable**, or **Show Last Known** under **When Da
 
 Weather is cached and reused so long as it is fresh for the requested video frame. Moirai prepares still images for on-air and upcoming weather layers ahead of tune-in when readings and layout are ready. For faster tuning, the weather artwork may start as a still image and begin moving once its animation is ready. If rendering falls behind, the artwork can hold a frame briefly before continuing. If weather shows as unavailable, look for **Weather unavailable during playout** in Logs to see which cutoff or missing reading caused the fallback.
 
-## Custom layers
+## Custom layers {#custom-layers}
 
 Open **Graphics → Custom Layers** and choose **New Custom Layer**. Name the layer, edit its JavaScript, and choose **Test Layer** to preview the draft with sample channel and program data. After saving, open a preset and choose **Add layer → Add Custom** to select the saved layer. Each preset placement has its own size, position, opacity, and timing. Editing the shared script updates every preset that uses it. Remove those references before deleting the shared layer.
 
@@ -141,6 +141,9 @@ Open **Graphics → Custom Layers** and choose **New Custom Layer**. Name the la
 Choose **Duplicate** to start a new layer with the same script and settings. Enter any required request headers for the copy, then choose **Add**. Choose **Save** when editing an existing layer.
 
 Reload the editor’s URL to recover your draft in the same browser. The browser saves script and layer settings locally. If you entered a different endpoint URL or request headers, re-enter those fields after reload or choose **Use original URL and headers** before saving or testing.
+
+
+![Custom Layer tiles with a sample preview, settings badges, and Edit and Duplicate buttons](/screenshots/graphics-custom-layers.png)
 
 Your script must define a synchronous `render(context, response)` function that returns one SVG string. The context includes the [channel and schedule values](#channel-and-schedule-placeholders), `refreshAt` in Unix milliseconds, `timeZone` as the broadcast time zone, and `refreshLocalTime` as a display label such as `09:30 PST`. The label uses the configured broadcast time zone and the offset in effect at `refreshAt`. During playback the channel and program values come from the original playout item. Escape dynamic text before putting it in SVG markup.
 
@@ -368,7 +371,7 @@ Gallery clocks use a deterministic sample time that advances in the looping clip
 ## Create or duplicate a preset
 
 1. Open **Graphics** and choose **New Graphics Preset**, or choose **Duplicate** on an existing card. You can also open a protected example with **Preview** and choose **Duplicate** in its footer.
-2. Enter the preset’s name in the titlebar. In the **Layers** toolbar, choose **+**, then **Add media**, **Add shape**, **Add text**, **Add clock**, or **Add weather**.
+2. Enter the preset’s name in the title bar. In the **Layers** toolbar, choose **+**, then **Add media**, **Add shape**, **Add text**, **Add clock**, or **Add weather**.
 3. Name and arrange the layers. Adjust their settings, drag or resize them on the canvas, and set visibility timing where needed.
 4. Use **Preview channel** to choose the sample channel or one of your channels. Move the **Elapsed time** slider to inspect another position. A real channel supplies its committed schedule labels to the editable canvas; the sample channel uses the bundled mountain image and Alpine schedule.
 5. Choose **Preview** to render a frame with the playback engine. The frame uses the selected channel’s scheduled video, or the mountain still for the sample channel. A progress overlay keeps the current picture and controls in place. Choose **Edit** to return to direct manipulation.
