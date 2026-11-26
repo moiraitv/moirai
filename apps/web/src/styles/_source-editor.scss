@@ -31,12 +31,7 @@
 	padding: 8px 30px 28px;
 }
 
-.source-editor-modal .resource-editor-title-with-help {
-	flex-wrap: wrap;
-}
-
-.source-editor-subtitle {
-	flex-basis: 100%;
+.source-editor-modal .resource-editor-heading-copy > .source-editor-subtitle {
 	margin: 4px 0 0;
 	color: var(--muted);
 	font-size: 0.95rem;

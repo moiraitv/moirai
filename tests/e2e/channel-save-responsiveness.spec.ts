@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
 
@@ -45,7 +46,7 @@ for (const { asset, navigating } of [{ asset: 'fallback', navigating: false }, {
 			else {
 				await page.goto('/channels?new=1');
 			}
-			const editor = page.getByRole('dialog', { name: 'Create Channel', exact: true });
+			const editor = resourceEditor(page, 'channel');
 			await editor.getByRole('textbox', { name: 'Number', exact: true }).fill('988');
 			await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Responsive creation');
 			if (asset === 'fallback') {
@@ -56,13 +57,13 @@ for (const { asset, navigating } of [{ asset: 'fallback', navigating: false }, {
 				await editor.locator('input[accept="image/*"]').setInputFiles({ name: 'logo.png', mimeType: 'image/png',
 					buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64') });
 			}
-			await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+			await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
 			if (navigating) {
 				await page.goBack();
 				await page.getByRole('alertdialog').getByRole('button', { name: 'Save', exact: true }).click();
 			}
 			else {
-				await editor.getByRole('button', { name: 'Save', exact: true }).click();
+				await editor.getByRole('button', { name: 'Add', exact: true }).click();
 			}
 			await expect.poll(() => channelId).not.toBe('');
 			await expect(editor).toBeVisible();
@@ -83,7 +84,7 @@ for (const { asset, navigating } of [{ asset: 'fallback', navigating: false }, {
 			await expect(editor.getByText(asset === 'fallback' ? /Channel changes were saved, but the fallback filler was not/ : /Channel changes were saved, but the logo was not/)).toBeVisible();
 			await expect(editor).toBeVisible();
 			await expect(page).toHaveURL(new RegExp(`/channels/${channelId}$`));
-			await expect(page.getByRole('dialog', { name: 'Edit Channel', exact: true })).toBeHidden();
+			await expect(editor).toHaveAccessibleName('Responsive creation');
 			await editor.getByRole('button', { name: 'Save', exact: true }).click();
 			await expect.poll(() => uploads).toBe(2);
 			expect(creates).toBe(1);

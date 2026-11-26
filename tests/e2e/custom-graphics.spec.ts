@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Locator } from '@playwright/test';
 import { parse } from 'yaml';
@@ -60,7 +61,7 @@ test('groups primary Graphics card actions next to Duplicate on desktop and phon
 		);
 	}
 	await editPreset.click();
-	const editor = page.locator('[aria-labelledby="graphics-editor-title"]');
+	const editor = resourceEditor(page, 'graphics preset');
 	await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(presetName);
 	await editor.getByRole('button', { name: 'Close graphics preset' }).click();
 
@@ -156,12 +157,14 @@ test('shows Custom Layer previews and actions, places artwork, and protects the 
 	const presetsTab = page.getByRole('tab', { name: 'Graphics Presets', exact: true });
 	const customLayersTab = page.getByRole('tab', { name: 'Custom Layers', exact: true });
 	await expect(presetsTab).toHaveAttribute('aria-selected', 'true');
+	await expect(presetsTab.locator('svg[aria-hidden="true"]')).toBeVisible();
+	await expect(customLayersTab.locator('svg[aria-hidden="true"]')).toBeVisible();
 	await customLayersTab.click();
 	await expect(page).toHaveURL(/\/graphics\/custom-layers$/);
 	await page.getByRole('button', { name: 'New Custom Layer' }).click();
 
 	const name = 'Scoreboard for the afternoon broadcast ' + randomUUID().slice(0, 8);
-	const layer = page.locator('[aria-labelledby="custom-graphics-title"]');
+	const layer = resourceEditor(page, 'custom layer');
 	await layer.getByRole('textbox', { name: 'Name' }).fill(name);
 	await layer.getByRole('textbox', { name: 'JavaScript' }).fill(`function render() {
 		return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 96"><rect width="480" height="96" fill="#103C36"/></svg>';
@@ -174,7 +177,7 @@ test('shows Custom Layer previews and actions, places artwork, and protects the 
 	await expect(layer.getByRole('img', { name: 'Rendered sample of the Custom Layer' })).toBeInViewport();
 	await layer.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page).toHaveURL(/\/graphics\/custom-layers\/[\da-f-]{36}$/);
-	await expect(page.locator('[aria-labelledby="custom-graphics-title"]')).toBeVisible();
+	await expect(resourceEditor(page, 'custom layer')).toBeVisible();
 	await page.getByRole('button', { name: 'Close Custom Layer' }).click();
 	const editLayer = page.getByRole('button', { name: 'Edit ' + name });
 	const tile = page.getByRole('article').filter({ has: editLayer });
@@ -193,7 +196,7 @@ test('shows Custom Layer previews and actions, places artwork, and protects the 
 	await expect(thumbnail).toBeInViewport({ ratio: 1 });
 	await expect(duplicate).toBeInViewport({ ratio: 1 });
 	await thumbnail.click();
-	await expect(page.locator('[aria-labelledby="custom-graphics-title"]').getByRole('textbox', { name: 'Name' })).toHaveValue(name);
+	await expect(resourceEditor(page, 'custom layer').getByRole('textbox', { name: 'Name' })).toHaveValue(name);
 	await page.getByRole('button', { name: 'Close Custom Layer' }).click();
 	await expect(editLayer).toBeFocused();
 	await page.setViewportSize(desktop);
@@ -264,7 +267,7 @@ test('shows Custom Layer previews and actions, places artwork, and protects the 
 
 	await page.getByRole('tab', { name: 'Custom Layers' }).click();
 	await editLayer.press('Enter');
-	const saved = page.locator('[aria-labelledby="custom-graphics-title"]');
+	const saved = resourceEditor(page, 'custom layer');
 	await expect(saved.getByLabel('Refresh', { exact: true })).toHaveValue('appearance');
 	await saved.getByRole('button', { name: 'Delete Custom Layer' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete Custom Layer', exact: true }).click();
@@ -287,9 +290,10 @@ test('duplicates a Custom Layer into a new draft with its settings and credentia
 	const duplicate = page.getByRole('button', { name: 'Duplicate ' + name, exact: true });
 	await duplicate.click();
 
-	const editor = page.locator('[aria-labelledby="custom-graphics-title"]');
+	const editor = resourceEditor(page, 'custom layer');
 	const nameInput = editor.getByRole('textbox', { name: 'Name' });
 	await expect(nameInput).toHaveValue(name + ' copy');
+	await expect(nameInput).toBeFocused();
 	await expect(editor.getByRole('textbox', { name: 'JavaScript' })).toHaveValue(config.script);
 	await expect(editor.getByRole('textbox', { name: 'Endpoint URL (optional)' })).toHaveValue(config.endpoint.url);
 	await expect(editor.getByRole('textbox', { name: 'Request headers (JSON)' })).toHaveValue('');

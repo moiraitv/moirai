@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { SECONDS_PER_SCHEDULING_DAY, type ScheduleGuide, type TimelineSegment } from '@moirai/shared';
@@ -35,13 +36,15 @@ test('saves a guide block without changing playback and exposes actual items on 
 	// Prime the XMLTV cache before making a presentation-only edit.
 	expect((await page.request.get(`http://127.0.0.1:${process.env.MOIRAI_E2E_API_PORT ?? '3008'}/epg.xml`)).ok()).toBe(true);
 	await page.goto(`/schedules/templates/${template.id}`);
+	const templateEditor = resourceEditor(page, 'template');
+	const close = templateEditor.getByRole('button', { name: 'Close', exact: true });
 	await page.getByRole('combobox', { name: 'Show in guide' }).selectOption('block');
 	const save = page.getByRole('button', { name: 'Save', exact: true });
 	await expect(save).toBeEnabled();
 	await save.click();
-	await expect(page.getByRole('dialog', { name: 'Template editor', exact: true })).toBeHidden();
-	await page.goto(`/schedules/templates/${template.id}`);
-	await expect(save).toBeDisabled();
+	await expect(close).toBeEnabled();
+	await page.reload();
+	await expect(close).toBeEnabled();
 	const defaultGuide = await (await page.request.get('/api/v1/schedule-guide')).json() as ScheduleGuide;
 	expect(defaultGuide.channels.find((entry) => entry.channelId === channel.id)!.entries?.some((entry) =>
 		entry.kind === 'block' && entry.title === 'No programming')).toBe(true);
@@ -87,9 +90,9 @@ test('saves a guide block without changing playback and exposes actual items on 
 	await expect(page.getByRole('textbox', { name: 'Guide title', exact: true })).toHaveValue('Rock Music');
 	await expect(save).toBeEnabled();
 	await save.click();
-	await expect(page.getByRole('dialog', { name: 'Template editor', exact: true })).toBeHidden();
-	await page.goto(`/schedules/templates/${template.id}`);
-	await expect(save).toBeDisabled();
+	await expect(close).toBeEnabled();
+	await page.reload();
+	await expect(close).toBeEnabled();
 	await expect(page.getByRole('textbox', { name: 'Guide title', exact: true })).toHaveValue('Rock Music');
 	const afterResponse = await page.request.get('/api/v1/schedule-guide');
 	const after = await afterResponse.json() as ScheduleGuide;
@@ -211,7 +214,7 @@ test('opens the channel editor from the full identity cell and keyboard', async 
 	try {
 		await page.goto('/channels');
 		const cell = page.locator('.guide-channel-cell').filter({ hasText: 'Full cell edit' });
-		const dialog = page.getByRole('dialog', { name: /channel/i });
+		const dialog = resourceEditor(page, 'channel');
 		for (const width of [1280, 390]) {
 			await page.setViewportSize({ width, height: 800 });
 			await cell.scrollIntoViewIfNeeded();

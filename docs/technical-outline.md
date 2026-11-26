@@ -2113,7 +2113,9 @@ by preset source. Gallery fallbacks use still frames for GIF and APNG overlays. 
 preview within the dialog. The visual layer list shows the frontmost layer first and preserves
 back-to-front draw order in YAML. The list footer adds, removes, duplicates, and reorders layers. A duplicate
 gets a new ID and sits just above the original. The list and settings have separate scroll areas
-within the parameters column. The inspector groups layer-specific fields ahead of layout and timing.
+within the parameters column. A divider separates the inspector from the list, and a bottom-edge
+cue appears while more inspector content can be scrolled into view. The inspector groups
+layer-specific fields ahead of layout and timing.
 Canvas resize handles follow the layer transform and show directional cursors. Resizing adjusts
 frame margins or attachment offsets to keep the opposite handle in place within placement limits.
 All frame and source anchors accept signed margins from −100% to 100% on both axes. Positive
@@ -2643,7 +2645,10 @@ Vue 3, Vite, Vue Router, and Pinia provide the management SPA. Major views inclu
 The web UI implements the [Moirai design language](design-language/README.md) through runtime semantic
 Sass tokens, a locally bundled licensed Inter font, restrained surface gradients, and consistent
 controls. Feature partials retain their layout ownership. The permanent corner scale is 2/4/6/8px for small/control/panel/dialog surfaces,
-with circular controls kept round. The standalone design
+with circular controls kept round. Named resources use a shared title-bar input bound to the same
+draft as their body fields. New drafts and duplicates initially focus the name field. Saved resource
+editors initially focus the dialog. Existing validation, Save, Reset, and dismissal rules apply to
+name changes. Protected resources display a plain title. The standalone design
 reference stays outside builds and the Docker context. Inline two-step actions retain their original
 footprint while armed; permanent deletion and unsaved-draft dismissal retain modal confirmation.
 The Guide feed strip exposes labeled M3U/XMLTV copy buttons with transient success and persistent
@@ -2653,6 +2658,8 @@ Filler and Playback each have one sidebar destination and route-backed collectio
 ordinary links with current-page semantics and horizontal overflow on narrow screens. Existing
 collection and resource editor URLs, contextual help, draft retention, and navigation guards remain
 owned by their original views; switching collections does not mount inactive editors.
+Page tabs on Filler, Playback, Settings, and Graphics pair decorative Lucide icons with visible
+labels. Settings and Graphics render the icons through their shared in-place tab component.
 
 Settings separates Playback, Media Servers, Data Sources, and Backups with accessible in-place tabs. Hidden panels
 remain mounted to retain drafts and existing resource polling. Settings sections use `/settings/playback`,
@@ -2678,10 +2685,10 @@ Playback and Backups have a persistent Save/Reset footer.
 Playback saves all scalar fields in one request after publishing any staged fallback. Partial success
 preserves the remaining draft for retry. Reset discards the associated draft after a two-step
 confirmation. Page departure and restore protect drafts across all tabs. Settings help lives in
-dedicated Playback, AI, Data Sources, and Backups guide pages. Card-heading help buttons
-open focused section topics through the existing drawer, with full-guide links anchored to the same
-section; the Settings page header has no redundant help button. The design-language Settings layout
-documents the same pattern.
+dedicated Playback, AI, Data Sources, and Backups guide pages and the Media library servers section
+of the Settings guide. Card-heading help buttons open focused section topics through the existing
+drawer, with full-guide links anchored to the same section; the Settings page header has no redundant
+help button. The design-language Settings layout documents the same pattern.
 
 The primary Status navigation item also carries the live IPTV readiness state and active channel
 count without a separate sidebar card. Navigation scrolls within the available viewport while the
@@ -2809,8 +2816,8 @@ reopen contextual help after a completed build. Guide builds do not approve revi
 Filler administration routes share the `filler.presets` help topic, including mid-roll chapter and
 break conditions.
 
-Resource editor titles expose help with explicit topic IDs, including nested editors whose route
-belongs to another resource. Help immediately receives focus and makes the underlying editor inert;
+Editors with title-bar naming place contextual help before Reset in the footer, or before Duplicate
+in protected views. Explicit topic IDs identify the correct guidance in nested editors. Help immediately receives focus and makes the underlying editor inert;
 Tab stays inside the drawer and Escape dismisses only help. Closing help restores its opener without
 navigating, saving, or discarding the editor draft.
 

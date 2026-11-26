@@ -206,7 +206,15 @@ test('editor protects dirty drafts, resets to latest saved baseline and confirms
 	await visit('?family=overlays');
 	await page.getByRole('button', { name: 'Open protected editor' }).click();
 	const editor = page.locator('#editor-dialog');
-	const name = editor.getByLabel('Name', { exact: true });
+	await expect(editor).toBeFocused();
+	const name = editor.locator('.editor-header').getByRole('textbox', { name: 'Name', exact: true });
+	const footer = editor.locator('.editor-footer');
+	const help = footer.getByRole('button', { name: 'Help with Channels', exact: true });
+	await expect(footer.locator('.page-help + button')).toHaveAccessibleName('Reset');
+	await help.click();
+	await expect(page.locator('#help-topic-title')).toHaveText('Channels');
+	await page.keyboard.press('Escape');
+	await expect(help).toBeFocused();
 	const save = editor.locator('[data-save]');
 	const reset = editor.getByRole('button', { name: 'Reset', exact: true });
 	assert.equal(await save.textContent(), 'Close');
@@ -216,6 +224,7 @@ test('editor protects dirty drafts, resets to latest saved baseline and confirms
 	assert.equal(await save.isDisabled(), true);
 	assert.equal(await reset.isEnabled(), true);
 	await name.fill('Changed channel');
+	await expect(editor).toHaveAccessibleName('Changed channel');
 	await page.keyboard.press('Escape');
 	assert.equal(await page.locator('#confirm-dialog').isVisible(), true);
 	await page.getByRole('button', { name: 'Keep editing' }).click();
@@ -778,7 +787,8 @@ test('Sequence editor protects drafts, validates counts and retains approved ste
 		const close = await form.locator('[data-program-close]').boundingBox();
 		assert.ok(close.x > header.x + header.width - 90 && close.y < header.y + 45);
 		await expect(form.locator('[data-program-save]')).toHaveText('Close');
-		await form.getByLabel('Name', { exact: true }).fill('Revised sequence');
+		await form.locator('.editor-header').getByRole('textbox', { name: 'Name', exact: true }).fill('Revised sequence');
+		await expect(form).toHaveAccessibleName('Revised sequence');
 		await expect(form.locator('[data-program-save]')).toHaveText('Save');
 		await form.getByLabel('Selections', { exact: true }).first().fill('0');
 		await expect(form.locator('[data-program-save]')).toBeDisabled();

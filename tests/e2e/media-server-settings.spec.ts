@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test } from '@playwright/test';
 import type { MediaServer } from '@moirai/shared';
 import { authenticateAdministrator } from './authentication';
@@ -29,7 +30,11 @@ test('distinguishes initial loading, failed loading, and empty media-server sett
 	});
 	await page.goto('/settings');
 	const mediaServers = page.getByRole('tab', { name: /^Media Servers/ });
-	await expect(page.getByRole('tab')).toHaveText(['Playback', 'Media Servers', 'AI', 'Backups']);
+	const tabs = page.getByRole('tab');
+	await expect(tabs).toHaveText(['Playback', 'Media Servers', 'Data Sources', 'Backups']);
+	for (const tab of await tabs.all()) {
+		await expect(tab.locator('svg[aria-hidden="true"]')).toBeVisible();
+	}
 	await expect(page.getByRole('region', { name: 'Media library servers', exact: true })).toBeHidden();
 	await page.getByRole('tab', { name: /^Playback/ }).focus();
 	await page.keyboard.press('ArrowRight');
@@ -79,7 +84,7 @@ test('adds, edits, resets, and deletes a saved media server with draft protectio
 	await page.goto('/settings/media-servers');
 	const panel = page.getByRole('region', { name: 'Media library servers', exact: true });
 	await panel.getByRole('button', { name: 'Add Media Server', exact: true }).click();
-	let editor = page.getByRole('dialog', { name: 'Add Media Server', exact: true });
+	let editor = resourceEditor(page, 'media server');
 	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 	const advanced = editor.getByRole('button', { name: 'Advanced', exact: true });
 	const addMapping = editor.getByRole('button', { name: 'Add folder mapping', exact: true });
@@ -105,7 +110,7 @@ test('adds, edits, resets, and deletes a saved media server with draft protectio
 	expect(created).toMatchObject({ provider: 'jellyfin', name: 'Living room', baseUrl: server.baseUrl, accessToken: 'synthetic-token', playbackReportingEnabled: true });
 	await expect(panel.getByText('Living room', { exact: true })).toBeVisible();
 	await panel.getByRole('button', { name: 'Edit media server Living room', exact: true }).click();
-	editor = page.getByRole('dialog', { name: 'Edit Media Server', exact: true });
+	editor = resourceEditor(page, 'media server');
 	await expect(editor.getByRole('combobox', { name: 'Authentication method', exact: true })).toHaveValue('saved');
 	await expect(reporting).toBeChecked();
 	await expect(editor.getByRole('button', { name: 'Reset', exact: true })).toBeDisabled();
@@ -146,7 +151,7 @@ test('keeps in-use deletion failures in the editor and fits desktop and phone sc
 	await panel.scrollIntoViewIfNeeded();
 	await page.screenshot({ path: 'test-results/media-server-settings-desktop.png', fullPage: true });
 	await panel.getByRole('button', { name: 'Edit media server Living room', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Edit Media Server', exact: true });
+	const editor = resourceEditor(page, 'media server');
 	await editor.getByRole('button', { name: 'Delete Media Server', exact: true }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete Media Server', exact: true }).click();
 	await expect(editor.getByRole('alert')).toContainText('A library uses this server');
@@ -174,7 +179,7 @@ test('tests edited server connection values without saving and restores authenti
 	await page.goto('/settings/media-servers');
 	const panel = page.getByRole('region', { name: 'Media library servers', exact: true });
 	await panel.getByRole('button', { name: 'Edit media server Living room', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Edit Media Server', exact: true });
+	const editor = resourceEditor(page, 'media server');
 	await editor.getByLabel('Server address', { exact: true }).fill('https://edited.example');
 	await editor.getByRole('switch', { name: /Allow untrusted certificate/ }).check();
 	await editor.getByRole('combobox', { name: 'Authentication method', exact: true }).selectOption('key');
@@ -215,7 +220,7 @@ test('copies the Plex link code while polling and accepts the credential for con
 	});
 	await page.goto('/settings/media-servers');
 	await page.getByRole('button', { name: 'Add Media Server', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Add Media Server', exact: true });
+	const editor = resourceEditor(page, 'media server');
 	await editor.getByRole('radio', { name: 'Plex', exact: true }).click();
 	const method = editor.getByRole('combobox', { name: 'Authentication method', exact: true });
 	await expect(method).toHaveValue('plex-sign-in');
@@ -296,7 +301,7 @@ test('keeps manual Plex tokens when an earlier sign-in response arrives after sw
 	});
 	await page.goto('/settings/media-servers');
 	await page.getByRole('button', { name: 'Add Media Server', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Add Media Server', exact: true });
+	const editor = resourceEditor(page, 'media server');
 	await editor.getByLabel('Server address', { exact: true }).fill('https://plex.example');
 	await editor.getByRole('button', { name: 'Sign in with Plex', exact: true }).click();
 	await polling;

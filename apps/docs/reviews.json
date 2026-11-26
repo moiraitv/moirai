@@ -2,20 +2,20 @@
   "version": 2,
   "reviews": {
     "welcome": {
-      "digest": "981214161e94dfc8916a1258f7033ef78fb0b3f1ba2103f77b7dcb518937bbfd",
-      "reviewedAt": "2026-10-21T05:05:21.043Z",
+      "digest": "27a9777402768621f7f7dfdb23f2efd10d50bf1c96952b38a67109341046e2a4",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
-          "digest": "40f3e37f71bae81cff811950c74d3adea0507809b0a964f23d31db5d51620506",
-          "reviewedAt": "2026-10-21T05:05:21.043Z"
+          "digest": "b9e4a68b819a35f75f86da6c4d668f7bb0ca807a120f718decb6ec6689164e26",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-10-21T05:05:21.043Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "cba22fcbc1e58f3d0a4f092f9ff0a46d9b0340d4364abcb42fd8293037091b64",
-          "reviewedAt": "2026-10-21T05:05:21.043Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
@@ -92,20 +92,20 @@
       }
     },
     "libraries.manage": {
-      "digest": "e3183d91a71ea8bcaeda06aa6f41b41e5b2161153a4c96c30c5ed2104edbbc19",
-      "reviewedAt": "2026-11-17T19:24:16.125Z",
+      "digest": "b2c260efaf85ee24b940e804241c6d9dba92ddf92c57abcc17d6dc765f519ca2",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "47ea2377b7f9ce103782484c56ec952d8743455fa2bc7cd7d8a2091d54e60cf6",
-          "reviewedAt": "2026-11-17T19:24:16.125Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "bc8dd524e561c4b40029f21e6228df64ebba6e3bf9c70d4af2855a78d3cd0a7f",
-          "reviewedAt": "2026-11-17T19:24:16.125Z"
+          "digest": "0f1c5eb3c44c0affa057440b4045a59463b635b71d177ce064b5426d3cdcaee9",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "b7de0ac7171638ed763c01109e08eb02e28218b0f3b1c1f21b81cdad54fa9051",
-          "reviewedAt": "2026-11-17T19:24:16.125Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
@@ -164,38 +164,38 @@
       }
     },
     "scheduling.programs": {
-      "digest": "6dd3afd92f8162e7c4e0fa7ace1117672661692e0bb3983d91d5a584ff9fa585",
-      "reviewedAt": "2026-11-20T21:35:40.063Z",
+      "digest": "67a2de4c17befb126441677c7a5f9b9d57a53320a35d0559c1ea1e7559d02157",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "4a63e4ca6a436ee6df18deb40844cb8f9fa5d912aa09003517512e2ebc134e59",
-          "reviewedAt": "2026-11-20T21:35:40.063Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "bdc1574e03313be9ff3938bc4ffd78732c950206c7716a87cc5667bd2038aa8b",
-          "reviewedAt": "2026-11-20T21:35:40.063Z"
+          "digest": "11f65b45e9c27d3dbe1b730d91382fb85e5e4df7012a26a946cdb75b1f0c4d8f",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "32a693030975c023899b0762b834d7cbf61b9064b42f0c0d12917b4cee2798c5",
-          "reviewedAt": "2026-11-20T21:35:40.063Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "scheduling.templates": {
-      "digest": "bc19155b21e7abe5f94466fc2e1d4f97752392cd2d402b22996e133351b01ee1",
-      "reviewedAt": "2026-11-20T18:30:28.515Z",
+      "digest": "e6a3312ab2970e72736eeeb546335b019735a2d7b025005c6c9fc87aab9922a8",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "455ccbc10da3bd83043452577a910059803bfe79e07ad1d98ea802bc0e194224",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "24aea9e58ddf7665cfc905a60ccdc36c973354837885c938e6b7cc17fbd47077",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "digest": "f17495aa1032a0824f9e717e7da8f22b68db41db5fba7ef55b9237334b00cc13",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "77e7f9e755bc98703e597c75539151dd4e9e9dda009c4d470bc792157e7432b3",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
@@ -218,20 +218,20 @@
       }
     },
     "channels.manage": {
-      "digest": "d01dc5ffe2d2de56c2d72d842ae7899095f53842589f4723e993d3f982a18e20",
-      "reviewedAt": "2026-11-24T17:25:49.105Z",
+      "digest": "ef49caee5e11f2ffae7071263a7b5ce64e2599aa4ab6f8b994a8ba2f46f546be",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
-          "digest": "6f4c729f1217e0fb03ea7de35d3239b4c27428b2b95e6bfdfac807fbc429ea1f",
-          "reviewedAt": "2026-11-24T17:25:49.105Z"
+          "digest": "97c4d5887e6c2cf416445e7ed3643b3a30ff5e04dce313b3b9c285b90d8c8dca",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "2ddad01fd9fafa6ec7fd53fc52294dcbc418609bc96842b31dee4e5f869f0854",
-          "reviewedAt": "2026-11-24T17:25:49.105Z"
+          "digest": "089a9140e6b67f4028a7d290a8a5baed3f346148861cfcbb69c3f67e3da1e977",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "3267327b63bf3fa93928dfa06a3b8c1135a7d6db406ebc82d82608a36c3a2b49",
-          "reviewedAt": "2026-11-24T17:25:49.105Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
@@ -254,20 +254,20 @@
       }
     },
     "playback.settings": {
-      "digest": "4db49ccd51719e623592cb5243531e739e6b939c5489b4062374667abd7c60b8",
-      "reviewedAt": "2026-11-26T15:50:49.177Z",
+      "digest": "d4e344f43f3f9fbc3b87afb8f32f217387854672b241aab0ba6b7f97cf062a42",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "7e21b738c2cfc4cd4aa2ed1887b18474f88558429b1221ecb464302195a3e181",
-          "reviewedAt": "2026-11-26T15:50:49.177Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "085797cab1cabaeefd4d5820467ff2ee03d09c5c0bac54c4d1df9000d11d4087",
-          "reviewedAt": "2026-11-26T15:50:49.177Z"
+          "digest": "83db60b0bd41cbd6626d770d08a8576e878f8c3f24b3108d0c411bd502321104",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-26T15:50:49.177Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
@@ -344,74 +344,74 @@
       }
     },
     "playback.credit-templates": {
-      "digest": "6968035f4911a6cad5edd569466c36b285b5e388559770c6c0b92e8ea3557dcc",
-      "reviewedAt": "2026-11-17T06:09:46.637Z",
+      "digest": "48e0e7fb9c3954316ccddabddbd492f28e90a542305f23b7271e987506c98222",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "12099e197f1f538b65d72ca695cdcae33cdaa261800da378b9b2f71031c2cf18",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "3acb51f1770e8969b0973bef2a3970e68936ce9f37f956b4d6fec81576309e77",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "digest": "8a568e135ae3cca623a5298ec4d5e604e210e3347e73e5de2557bace47d73e18",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "playback.encoding-profiles": {
-      "digest": "ba7794b6c8df58842c7123af315a8dede76b7ad3cb4d5518acb183db640200c5",
-      "reviewedAt": "2026-11-24T17:25:49.105Z",
+      "digest": "5e8eedf68a8075bacaaa3224993ad2eff5b69b48afb9d800ba93a0b29750f8f0",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "8daf0d22cd52c85c3b67b2c3f49a06fa17f7038a76f19604dd9ae209102bea8c",
-          "reviewedAt": "2026-11-24T17:25:49.105Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "aeed62f7385b2a61f7e3a5e3ecf04fdb08fbd5fe1847674b17a833c6ffb0295c",
-          "reviewedAt": "2026-11-24T17:25:49.105Z"
+          "digest": "824131e3c9863b5b109c604b47a4d47edc2d0c688713320bc8b56e7127292c4d",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-24T17:25:49.105Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "playback.guide-templates": {
-      "digest": "c0651cf4b13279b8068195b32720669f47d40e9bac3eca0402da4e9049a22ef5",
-      "reviewedAt": "2026-11-17T06:09:46.637Z",
+      "digest": "0fa449d0df1a5f3b0346a6757d097e917e8277510b3e1e11a8908f801e9458f6",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "941386a5f8a2c434f0c8727e179285ad20cbc346c4e7a92602706a46dfa56d4b",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "a38294acfcb3a1a4627983a80447336b3ec2003c5c2f12ea98f5bf3d4d853e27",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "digest": "c88d2d4ab83e4a60c8f6f86d38a23d4365f97de2bc9416e90e8f74f6cb98d79b",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "scheduling.example-schedules": {
-      "digest": "c0fca20d5af522b8ad8ad46b7402506ec4bd1d8bffcbcff9f12260e178ded09c",
-      "reviewedAt": "2026-11-20T18:30:28.515Z",
+      "digest": "4967e894affdb121082e677286d1988de04783b72670781cfa17e54f06a37ef3",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "fdcc0ffbf959b0c2004f0c8a728ccf6349b0def796590c7ceedce0660ec2eccf",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "fd12d2e4d8f64ae2fd59acc5fd8ad9c59ee169647e1e55b67a728121a40432b4",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "digest": "19d956e4e8774bc6006714accf40eeb008db63d70706a0538f31dc3969ab575e",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-20T18:30:28.515Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
@@ -452,92 +452,92 @@
       }
     },
     "settings.backups": {
-      "digest": "b04f53c7c6fa0c2649cabe68ed1dffd044ce22990d9132e48e293b01ad243f15",
-      "reviewedAt": "2026-11-17T06:09:46.637Z",
+      "digest": "50d67fab5b526f50652d74f9d0ef0b01c99978bb92820f9bc39dfef2ce04411e",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "57032b8b45baa26e59939e8b9502aff0a3e4328254dcffd02c616094bb890fed",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "6f31677f6a1ce087e92e2e99e658c3476986a61991a67c0dddcf27228a12d268",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "digest": "66e2f8c52bbfb48784c30adf22f0673f88652baabc72bbcd53f9034774e1fd5e",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-17T06:09:46.637Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "settings.playback": {
-      "digest": "e4d3e816f30162d3a539f3cbb104b90e2e9966bca832eb93ee145428174f4556",
-      "reviewedAt": "2026-11-25T19:31:12.721Z",
+      "digest": "dc7aae4479ca6befa1676ec6c41da957620fc9444fc951708efa56149890d51a",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
-          "digest": "cf5beba66c6a140ff0ef4440c2e777bf1f9e3ea7248e71dc4de75296d3f9e5fd",
-          "reviewedAt": "2026-11-25T19:31:12.721Z"
+          "digest": "a8d88126d535be1476ff6c53e4991224c933b8f6818932c5f071dd8c05241a78",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "3adffbef5eedd784d99a3b48d103cbdd60aa37e11034882a1347ef7b701f9abf",
-          "reviewedAt": "2026-11-25T19:31:12.721Z"
+          "digest": "c6b4b555b2f266271623cddfc9ab888904d1fc086657d228f472a6dc93b6d1f3",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-25T19:31:12.721Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "playback.graphics": {
-      "digest": "3adddf077545228903c800ff6f641009551232e2086ebffca1b2596d759a026e",
-      "reviewedAt": "2026-11-26T15:50:49.177Z",
+      "digest": "121605cf147c6388bfeff6c8e039bcccee61e6979ac3be5a37dc3fe0dc785de7",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "9a95237f298a879e1a430087fee16237bd8cccc9d6fe2765e3921b067d65f0a7",
-          "reviewedAt": "2026-11-26T15:50:49.177Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "87379d2ac5993840f502266096b798ec1c49c7ba60754eb1f93e573a1a42e071",
-          "reviewedAt": "2026-11-26T15:50:49.177Z"
+          "digest": "b7a4da4b748e468791f1f5d4564951433ee1fad3834d217f6ca17d3ad1ee1a7e",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-26T15:50:49.177Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "playback.external-resolvers": {
-      "digest": "121df168ffa611552b9eb9c17f6bb16cad62d3b81f08d8e923f1bda9a1055077",
-      "reviewedAt": "2026-11-20T21:35:40.063Z",
+      "digest": "f529c91e5728edd4cc85103ecf60fdef023652f9abc646787879bd72b68be0d5",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "d4f8b13cf274a04cdccd9c5ec2a1de128c189fba69a55b160c928856b6a93c34",
-          "reviewedAt": "2026-11-20T21:35:40.063Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "0cce04003ef9006e54a208230a7e228dfc5150ea224e9de2b74c2d6e88e6d274",
-          "reviewedAt": "2026-11-20T21:35:40.063Z"
+          "digest": "7383140d0ef7b590949af43647fdcc2263c0a7f2efeb0d25f347d75acb1420b4",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-20T21:35:40.063Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     },
     "settings.data-sources": {
-      "digest": "2680fd41e2d0cab57e101362e59d5d01c512bb3599d87ab33fbfedc9fc2acdc7",
-      "reviewedAt": "2026-11-26T15:27:29.866Z",
+      "digest": "8e5a7e9e149cecb264b70ceabf4403f5b7dd9ea04142a0754fc8984f425c77ec",
+      "reviewedAt": "2026-11-26T15:56:16.848Z",
       "components": {
         "text": {
           "digest": "7881390520fff90a0dc005d3cbed1d09539fe18f098a5d1b5624e7ecf4ab257c",
-          "reviewedAt": "2026-11-26T15:27:29.866Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "screenshots": {
-          "digest": "22717ff1e4d3a20c47109e8a146724e61e1f3c4ef2cd4611564cf5e006bf3fa4",
-          "reviewedAt": "2026-11-26T15:27:29.866Z"
+          "digest": "e80e8fde2e92fe6e38ec9d28d8f39efe019fc8e63acbbe6c818a82dacbe9cdfe",
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-26T15:27:29.866Z"
+          "reviewedAt": "2026-11-26T15:56:16.848Z"
         }
       }
     }

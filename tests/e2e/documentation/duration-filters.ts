@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect, type Page } from '@playwright/test';
 import { test } from './fixture';
 import { seedSchedule } from './seed';
@@ -15,7 +16,7 @@ async function applyDuration(page: Page): Promise<void> {
 test('persists duration bounds in programs and applies them in Quick Setup', async ({ page, documentationServer }) => {
 	const { libraryId, sequenceProgramIds } = await seedSchedule(page, documentationServer.directory);
 	await page.goto('/schedules/programs/new');
-	await page.getByPlaceholder('e.g. Primetime Movies').fill('Duration query');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Duration query');
 	await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(libraryId);
 	await expect(page.locator('.quick-query-carousel-item').first()).toBeVisible();
 	await applyDuration(page);
@@ -32,7 +33,7 @@ test('persists duration bounds in programs and applies them in Quick Setup', asy
 	await page.goto('/schedules/programs/new');
 	await page.getByRole('radio', { name: /^Similar Items/ }).check();
 	await page.getByLabel('Source Program', { exact: true }).selectOption(sequenceProgramIds[1]!);
-	await page.getByPlaceholder('e.g. Evening Lineup').fill('Duration similarity');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Duration similarity');
 	await page.locator('.similarity-library-filters summary').click();
 	await applyDuration(page);
 	await page.getByRole('button', { name: 'Save', exact: true }).click();

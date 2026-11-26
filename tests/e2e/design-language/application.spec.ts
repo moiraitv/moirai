@@ -1,10 +1,11 @@
+import { resourceEditor } from '../resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { test } from '../documentation/fixture';
 import { seedSchedule } from '../documentation/seed';
 import { authenticateAdministrator } from '../authentication';
 
-test('aligns contextual help beside headings throughout pages, settings and resource editors', async ({ page, documentationServer }, testInfo) => {
+test('aligns contextual help with headings or editor footer actions', async ({ page, documentationServer }, testInfo) => {
 	const { libraryId, mediaIds, channel } = await seedSchedule(page, documentationServer.directory);
 	const routes: (string | { path: string; open: string })[] = ['/', '/quick', '/channels', '/schedules/programs', '/schedules/templates', '/schedules/channels', '/filler/pre-rolls', '/filler/mid-rolls', '/filler/post-rolls', '/filler/tail-fillers', '/playback/encoding-profiles', '/playback/credit-templates', '/playback/guide-templates', '/libraries', `/libraries/${libraryId}`, `/libraries/${libraryId}/items/${mediaIds[0]}`, '/guide', '/account', '/logs', '/settings/playback', '/settings/data-sources', '/settings/backups', '/libraries/new', `/libraries/${libraryId}/settings`, '/schedules/programs/new', '/schedules/templates/new', `/schedules/channels/${channel.id}`, `/channels/${channel.id}`, '/playback/encoding-profiles/new', '/playback/credit-templates/new', '/playback/guide-templates/new', '/filler/pre-rolls/new', '/filler/mid-rolls/new', '/filler/post-rolls/new', '/filler/tail-fillers/new', { path: '/quick', open: 'Movie Channel' }];
 	for (const width of [1440, 390, 320]) {
@@ -20,6 +21,19 @@ test('aligns contextual help beside headings throughout pages, settings and reso
 			const dialog = page.getByRole('dialog').last();
 			const owner = await dialog.count() ? dialog : page.locator('main');
 			await expect(owner.locator('.page-help-button:visible').first()).toBeVisible();
+			const footer = owner.locator('.resource-editor-action-bar');
+			const help = footer.getByRole('button', { name: /^Help with / });
+			if (await help.count()) {
+				await expect(owner.locator('.resource-editor-header .page-help-button')).toHaveCount(0);
+				await expect(help).toBeInViewport({ ratio: 1 });
+				await expect(footer.locator('.page-help-button + button')).toHaveAccessibleName('Reset');
+				const reset = await footer.getByRole('button', { name: 'Reset', exact: true }).boundingBox();
+				const target = await help.boundingBox();
+				expect(target, `${route} at ${width}px`).toMatchObject({ width: 44, height: 44 });
+				expect(target!.x + target!.width).toBeLessThan(reset!.x);
+				expect(Math.abs(target!.y + target!.height / 2 - reset!.y - reset!.height / 2)).toBeLessThanOrEqual(1);
+				continue;
+			}
 			const pairs = await owner.locator('.page-help-button').evaluateAll(buttons => buttons.filter(button => button.getClientRects().length > 0).map(button => {
 				const heading = button.previousElementSibling!;
 				const range = document.createRange();
@@ -44,7 +58,7 @@ test('aligns contextual help beside headings throughout pages, settings and reso
 		await page.goto(`/libraries/${libraryId}/settings`);
 		await expect(page.getByRole('dialog')).toBeVisible();
 		await page.screenshot({ path: testInfo.outputPath(`library-help-${width}.png`) });
-		const help = page.getByRole('dialog').getByRole('button', { name: 'Help with Libraries', exact: true });
+		const help = resourceEditor(page, 'library').locator('footer').getByRole('button', { name: 'Help with Libraries', exact: true });
 		await help.focus();
 		await page.keyboard.press('Enter');
 		await expect(page.locator('.help-drawer')).toBeVisible();
@@ -126,7 +140,7 @@ test('applies runtime foundations across routes without replacing source layouts
 			await page.screenshot({ path: testInfo.outputPath(`route-${index}-${width}.png`), animations: 'disabled' });
 		}
 		await page.goto(`/channels/${channel.id}`);
-		const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+		const editor = resourceEditor(page, 'channel');
 		await expect(editor).toBeVisible();
 		await expect(editor.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
 		await expect(editor.getByRole('button', { name: 'Reset', exact: true })).toHaveText('Reset', { useInnerText: true });
@@ -152,7 +166,7 @@ test('applies runtime foundations across routes without replacing source layouts
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(`/channels/${channel.id}`);
 	await page.addStyleTag({ content: 'html { font-size: 200%; }' });
-	const scaled = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const scaled = resourceEditor(page, 'channel');
 	await expect(scaled.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
 	await expect(scaled.getByRole('button', { name: 'Reset', exact: true })).toHaveText('Reset', { useInnerText: true });
 	await page.screenshot({ path: testInfo.outputPath('editor-text-scale-200.png') });

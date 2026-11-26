@@ -656,7 +656,7 @@ dialog.log-detail-reference {
 	height: 96px;
 }
 .current-channel-identity {
-	grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr) minmax(0, 1fr);
+	grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr);
 	gap: 16px;
 }
 @media (max-width: 680px) {
@@ -666,6 +666,7 @@ dialog.log-detail-reference {
 }
 .program-reference-editor > .editor-header > div {
 	flex: 1;
+	min-width: 0;
 }
 .program-reference-editor .editor-body:has(.program-reference-usage:not([hidden])) {
 	display: grid;

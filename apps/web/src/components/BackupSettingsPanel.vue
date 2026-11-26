@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CalendarClock, Clock3, Database, Download, FileArchive, Files, HardDrive, Settings2, Trash2, Upload, ArrowDown, ArrowUp, X } from '@lucide/vue';
+import { CalendarClock, Clock3, Database, Download, FileArchive, Files, HardDrive, Trash2, Upload, ArrowDown, ArrowUp, X } from '@lucide/vue';
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { backupFilename, backupSettingsSchema, type BackupInfo, type BackupReview, type BackupStatus } from '@moirai/shared';
 import { backupCategory as category, backupCreatedDate as formatDate, backupSize as formatSize } from '../backup-format';
@@ -273,9 +273,12 @@ onUnmounted(() => {
 <template>
 	<form class="settings-tab-editor" novalidate @submit.prevent="save">
 		<section class="panel backup-settings-panel" data-disclosure-layout aria-labelledby="backup-settings-heading">
-			<header class="backup-intro">
-				<div class="settings-card-title"><h2 id="backup-settings-heading">Backup &amp; Restore</h2><PageHelpButton label="Backup &amp; Restore" topic-id="settings.backups#backup-and-restore" /></div>
-				<p>Save configuration, library IDs, channel icons, and uploaded assets. Library media, generated caches, and credentials are excluded.</p>
+			<header class="settings-card-heading">
+				<span class="settings-card-icon"><Database :size="24" aria-hidden="true" /></span>
+				<div>
+					<div class="settings-card-title"><h2 id="backup-settings-heading">Backup &amp; Restore</h2><PageHelpButton label="Backup &amp; Restore" topic-id="settings.backups#backup-and-restore" /></div>
+					<p>Save configuration, library IDs, channel icons, and uploaded assets. Library media, generated caches, and credentials are excluded.</p>
+				</div>
 			</header>
 			<LoadingState v-if="loading" label="Loading backups…" />
 			<p v-if="loadError" class="notice error" role="alert">{{ loadError }} <button type="button" class="button secondary" @click="load">Retry Backups</button></p>
@@ -284,15 +287,12 @@ onUnmounted(() => {
 					<template #header="{ expanded, contentId }">
 						<div class="form-disclosure-trigger backup-automatic-header">
 							<button type="button" class="settings-disclosure-handle" :aria-expanded="expanded" :aria-controls="contentId" aria-label="Toggle automatic backup details" @click="automaticOpen = !expanded"><ChevronDown :size="20" aria-hidden="true" /></button>
-							<div class="backup-automatic-heading">
-								<span class="settings-card-icon"><Settings2 :size="24" aria-hidden="true" /></span>
-								<div class="backup-automatic-copy">
-									<div class="settings-card-title">
-										<h3 id="automatic-backup-heading"><button type="button" class="settings-disclosure-title" :aria-expanded="expanded" :aria-controls="contentId" aria-label="Automatic Backup" @click="automaticOpen = !expanded"><strong>Automatic Backup</strong></button></h3>
-										<PageHelpButton label="Automatic Backup" topic-id="settings.backups#automatic-backup" />
-									</div>
-									<small>Configure automatic backups to protect your configuration.</small>
+							<div class="backup-automatic-copy">
+								<div class="settings-card-title">
+									<h3 id="automatic-backup-heading"><button type="button" class="settings-disclosure-title" :aria-expanded="expanded" :aria-controls="contentId" aria-label="Automatic Backup" @click="automaticOpen = !expanded"><strong>Automatic Backup</strong></button></h3>
+									<PageHelpButton label="Automatic Backup" topic-id="settings.backups#automatic-backup" />
 								</div>
+								<small>Configure automatic backups to protect your configuration.</small>
 							</div>
 							<label class="backup-enable settings-enable">
 								<input v-model="draft.enabled" type="checkbox" role="switch" :disabled="disabled" aria-label="Enable automatic backups" />
@@ -325,8 +325,8 @@ onUnmounted(() => {
 				<div v-if="status.error" class="notice warning backup-warning" role="alert"><span>{{ status.error }}</span><button type="button" class="icon-button" aria-label="Dismiss backup warning" :disabled="disabled" @click="dismissWarning"><X :size="18" aria-hidden="true" /></button></div>
 				<section class="backup-section" data-disclosure-item aria-labelledby="manual-backup-heading">
 					<header class="backup-section-title">
-						<span class="settings-card-icon"><Database :size="24" aria-hidden="true" /></span>
-						<div><div class="settings-card-title"><h3 id="manual-backup-heading">Backups</h3><PageHelpButton label="Backups" topic-id="settings.backups#backups" /></div><p>Create a backup of your current configuration, import a saved backup, or restore from a backup.</p></div>
+						<div class="settings-card-title"><h3 id="manual-backup-heading">Backups</h3><PageHelpButton label="Backups" topic-id="settings.backups#backups" /></div>
+						<p>Create a backup of your current configuration, import a saved backup, or restore from a backup.</p>
 					</header>
 					<div class="form-actions">
 						<button type="button" class="button" :disabled="disabled" @click="create"><Download :size="17" aria-hidden="true" />Create Backup</button>

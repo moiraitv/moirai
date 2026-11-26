@@ -28,6 +28,17 @@ export function field(label, value, type = 'text', id = '') {
 	return `<label>${label}<input ${id ? `id="${id}"` : ''} type="${type}" value="${value}"></label>`;
 }
 
+/** Render a title-bar name field using a separate accessible heading for the editor. */
+export function editorTitle(headingId, inputId, value, fallback) {
+	return `<h2 id="${headingId}" class="sr-only" data-editor-heading="${fallback}">${value}</h2><label class="reference-editor-title">${actionIcon('pencil')}<input data-editor-name id="${inputId}" aria-label="Name" placeholder="${fallback}" value="${value}" type="text" required></label>`;
+}
+
+/** Keep the accessible editor heading current after typing, saving, or resetting. */
+export function syncEditorTitle(form) {
+	const heading = form.querySelector('[data-editor-heading]');
+	heading.textContent = form.querySelector('[data-editor-name]').value.trim() || heading.dataset.editorHeading;
+}
+
 /** Render a dropdown with a visible label. */
 export function select(label, options) {
 	return `<label>${label}<span class="select-control"><select>${options.map(value => `<option>${value}</option>`).join('')}</select></span></label>`;

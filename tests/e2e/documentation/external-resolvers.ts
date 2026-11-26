@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect } from '@playwright/test';
 import { authenticateAdministrator } from '../authentication';
 import { test } from './fixture';
@@ -8,12 +9,12 @@ test('manages reusable external resolvers and assigns one to an HLS Program', { 
 	await page.goto('/playback/external-resolvers');
 	await expect(page.getByRole('heading', { name: 'Direct URL' })).toBeVisible();
 	await page.getByRole('button', { name: 'New Resolver' }).click();
-	const editor = page.getByRole('dialog', { name: 'New External Resolver' });
+	const editor = resourceEditor(page, 'external resolver');
 	await editor.getByLabel('Name', { exact: true }).fill('Harbor Camera');
 	await editor.getByLabel('Allowed public origins').fill('https://*.example.com');
 	await editor.getByLabel('JavaScript').fill('async function resolve(inputUrl) {\n\tconst response = await http.get(inputUrl);\n\treturn JSON.parse(response.text);\n}');
 	await editor.getByRole('button', { name: 'Add', exact: true }).click();
-	const saved = page.getByRole('dialog', { name: 'Edit External Resolver' });
+	const saved = resourceEditor(page, 'external resolver');
 	await expect(saved.getByRole('status').getByText('External Resolver saved.')).toBeVisible();
 	await page.getByRole('button', { name: 'Close external resolver' }).click();
 	await expect(page.getByRole('heading', { name: 'Harbor Camera' })).toBeVisible();

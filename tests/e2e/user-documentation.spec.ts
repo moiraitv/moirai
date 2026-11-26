@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import './documentation/external-resolvers';
 import './documentation/management-navigation';
 import './documentation/settings-help';
@@ -163,8 +164,8 @@ test('captures Programs', { tag: '@docs-screenshot' }, async ({ page, documentat
 	await expect(page.locator('.program-inspector')).toBeVisible();
 	await capture(page, 'programs.png');
 	await page.goto('/schedules/programs/new');
-	await expect(page.getByRole('dialog', { name: 'Create Program' })).toBeVisible();
-	await page.getByPlaceholder('e.g. Primetime Movies').fill('Evening Cinema Selection');
+	await expect(resourceEditor(page, 'program')).toBeVisible();
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Evening Cinema Selection');
 	await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(libraryId);
 	await expect(page.locator('.quick-query-carousel-item').first()).toBeVisible();
 	await capture(page, 'program-content-create.png');
@@ -186,8 +187,8 @@ test('captures Programs', { tag: '@docs-screenshot' }, async ({ page, documentat
 	await expect(page.getByRole('button', { name: /^2\s+Guide and graphics metadata/iu })).toBeVisible();
 	await capture(page, 'program-external-media-create.png');
 	await programTypes.getByText('Sequence', { exact: true }).click();
-	await expect(page.getByRole('dialog', { name: 'Create Program' })).toBeVisible();
-	await page.getByPlaceholder('e.g. Evening Lineup').fill('Evening Cinema Sequence');
+	await expect(resourceEditor(page, 'program')).toBeVisible();
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Evening Cinema Sequence');
 	for (const [index, programId] of sequenceProgramIds.entries()) {
 		await page.getByRole('button', { name: 'Add Step', exact: true }).click();
 		await page.locator('.sequence-entry select').nth(index).selectOption(programId);
@@ -196,7 +197,7 @@ test('captures Programs', { tag: '@docs-screenshot' }, async ({ page, documentat
 	await expect(page.locator('.sequence-entry')).toHaveCount(3);
 	await page.locator('.sequence-entry input').last().blur();
 	await page.mouse.move(0, 0);
-	const sequenceEditor = page.getByRole('dialog', { name: 'Create Program' });
+	const sequenceEditor = resourceEditor(page, 'program');
 	for (const name of ['Reset', 'Add']) {
 		await expect(sequenceEditor.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
 	}
@@ -215,13 +216,13 @@ test('captures Programs', { tag: '@docs-screenshot' }, async ({ page, documentat
 	await page.setViewportSize({ width: 1440, height: 900 });
 	seedSemanticCache(documentationServer.directory);
 	await programTypes.getByText('Theme', { exact: true }).click();
-	await page.getByPlaceholder('e.g. Evening Lineup').fill('Space discovery');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Space discovery');
 	await page.getByLabel('Theme', { exact: true }).fill('Space exploration and first contact');
 	await expect(page.getByRole('region', { name: 'Sample matches' }).getByRole('link').first()).toBeVisible();
 	await capture(page, 'program-theme-create.png');
 	await programTypes.getByText('Similar Items', { exact: true }).click();
 	await page.getByLabel('Source Program', { exact: true }).selectOption(sequenceProgramIds[1]!);
-	await page.getByPlaceholder('e.g. Evening Lineup').fill('Related Cinema');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Related Cinema');
 	await page.getByLabel('Exclusions', { exact: true }).fill('superhero movies');
 	await page.getByLabel('Exclusions', { exact: true }).blur();
 	await expect(page.getByLabel('Exclusion strictness', { exact: true })).toBeVisible();
@@ -323,7 +324,7 @@ test('sorts Templates by name ignoring leading articles and punctuation', async 
 test('saves new template defaults with unlimited finish-left boundaries', async ({ page, documentationServer }) => {
 	await seedSchedule(page, documentationServer.directory);
 	await page.goto('/schedules/templates/new');
-	const editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const editor = resourceEditor(page, 'template');
 	await editor.getByRole('textbox', { name: 'Template name' }).fill('Continuous default');
 	await editor.getByRole('button', { name: 'Advanced scheduling behavior' }).click();
 	await expect(editor.getByRole('combobox', { name: 'Item start rule', exact: true })).toHaveValue('allow-overrun');
@@ -351,7 +352,7 @@ test('captures Program metadata and verifies save and reset', { tag: '@docs-scre
 	const { sequenceProgramIds } = await seedSchedule(page, documentationServer.directory);
 	const programId = sequenceProgramIds[0]!;
 	await page.goto(`/schedules/programs/${programId}`);
-	const editor = page.getByRole('dialog', { name: 'Edit Program' });
+	const editor = resourceEditor(page, 'program');
 	const fields = editor.locator('.program-metadata-disclosure');
 	await fields.getByRole('button', { name: /Guide and graphics metadata/ }).click();
 	await fields.getByRole('button', { name: 'Add field' }).click();
@@ -384,8 +385,8 @@ test('recovers blank Sequence quantities and preserves newer independent Program
 	const { id } = await created.json();
 	const url = `/api/v1/programs/${id}`;
 	await page.goto(`/schedules/programs/${id}`);
-	const editor = page.getByRole('dialog', { name: 'Edit Program' });
-	const name = editor.getByPlaceholder('e.g. Evening Lineup');
+	const editor = resourceEditor(page, 'program');
+	const name = editor.getByRole('textbox', { name: 'Name', exact: true });
 	const count = editor.getByRole('spinbutton', { name: 'Step 1 count', exact: true });
 	const save = editor.getByRole('button', { name: 'Save', exact: true });
 	await name.fill('Recovered showcase rotation');
@@ -433,9 +434,9 @@ test('captures Templates', { tag: '@docs-screenshot' }, async ({ page, documenta
 	await capture(page, 'templates.png');
 	// Capture the creation editors with representative values, leaving their drafts unsaved.
 	await page.goto('/schedules/templates/new');
-	const templateEditor = page.getByRole('dialog', { name: 'Template editor', exact: true });
-	await expect(templateEditor.getByRole('heading', { name: 'Create Template', exact: true })).toBeVisible();
-	await templateEditor.getByRole('textbox', { name: 'Template name' }).fill('Evening Cinema Day');
+	const templateEditor = resourceEditor(page, 'template');
+	await templateEditor.locator('.resource-editor-header').getByRole('textbox', { name: 'Template name' }).fill('Evening Cinema Day');
+	await expect(templateEditor).toHaveAccessibleName('Evening Cinema Day');
 	await templateEditor.locator('.template-slot-fields').getByRole('combobox', { name: /^Program\b/u }).selectOption(sequenceProgramIds[0]!);
 	for (const programId of sequenceProgramIds.slice(1)) {
 		await templateEditor.getByRole('button', { name: 'Add Slot', exact: true }).click();
@@ -730,7 +731,7 @@ test('starts each new channel with encoding and presentation collapsed', async (
 	await page.goto('/channels');
 	for (let attempt = 0; attempt < 2; attempt += 1) {
 		await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-		const editor = page.getByRole('dialog', { name: 'Create Channel', exact: true });
+		const editor = resourceEditor(page, 'channel');
 		await expect(editor.getByRole('combobox', { name: 'Audio and video settings', exact: true })).toBeEnabled();
 		const encoding = editor.getByRole('button', { name: /Video & audio settings/u });
 		const subtitles = editor.getByRole('button', { name: /Presentation/u });
@@ -773,7 +774,7 @@ test('captures channel settings and operations', { tag: '@docs-screenshot' }, as
 	await regenerate.click();
 	const confirmation = page.getByRole('alertdialog', { name: 'Regenerate Schedule?' });
 	await expect(confirmation).toBeVisible();
-	await expect(page.getByRole('dialog', { name: 'Edit Channel', exact: true })).toBeHidden();
+	await expect(resourceEditor(page, 'channel')).toBeHidden();
 	await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
 	expect(regenerationRequests).toBe(0);
 	await regenerate.click();
@@ -800,7 +801,7 @@ test('captures channel settings and operations', { tag: '@docs-screenshot' }, as
 	await page.setViewportSize({ width: 1440, height: 1200 });
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
-	const broadcastEditor = page.getByRole('dialog', { name: /(?:Edit|Create) Channel/, exact: true });
+	const broadcastEditor = resourceEditor(page, 'channel');
 	await expect(broadcastEditor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Moonrise Classics');
 	await expect(broadcastEditor.locator('.fallback-filler-loading')).toBeHidden();
 	await expect(broadcastEditor.locator('.acceleration-prediction')).not.toHaveText('Checking…', { timeout: 45_000 });
@@ -1019,14 +1020,14 @@ test('captures music-video credit templates and verifies draft actions', { tag: 
 	await page.goto('/playback/credit-templates');
 	await capture(page, 'credit-templates.png');
 	await page.getByRole('button', { name: 'View', exact: true }).click();
-	const view = page.getByRole('dialog', { name: 'View Credit Template' });
-	await expect(view.getByLabel('Name', { exact: true })).toBeDisabled();
+	const view = resourceEditor(page, 'credit template');
+	await expect(view.getByLabel('Name', { exact: true })).toHaveCount(0);
 	await expect(view.getByLabel('Credit template (Liquid)')).toHaveAttribute('readonly', '');
 	await expect(view.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
 	await expect(view.getByRole('button', { name: 'Delete Credit Template' })).toHaveCount(0);
 	await capture(page, 'credit-template-view.png');
 	await view.getByRole('button', { name: 'Duplicate', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'New credit template' });
+	const editor = resourceEditor(page, 'credit template');
 	await expect(editor.getByLabel('Credit template (Liquid)')).toHaveValue(/\[Script Info\]/);
 	await capture(page, 'credit-template-editor.png');
 	await captureSection(page, editor.locator('.credit-preview'), 'credit-template-preview.png');
@@ -1034,7 +1035,7 @@ test('captures music-video credit templates and verifies draft actions', { tag: 
 	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(editor).toBeHidden();
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
-	const existing = page.getByRole('dialog', { name: 'Edit credit template' });
+	const existing = resourceEditor(page, 'credit template');
 	await expect(existing.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
 	await existing.getByLabel('Name', { exact: true }).fill('Changed credits');
 	await existing.getByRole('button', { name: 'Reset', exact: true }).click();
@@ -1049,13 +1050,13 @@ test('captures guide templates', { tag: '@docs-screenshot' }, async ({ page, doc
 	await expect(page.getByRole('navigation', { name: 'Playback sections' }).getByRole('link', { name: 'Guide Templates', exact: true })).toBeVisible();
 	await capture(page, 'guide-templates.png');
 	await page.getByRole('button', { name: 'View', exact: true }).click();
-	const view = page.getByRole('dialog', { name: 'View Guide Template' });
-	await expect(view.getByLabel('Name', { exact: true })).toBeDisabled();
+	const view = resourceEditor(page, 'guide template');
+	await expect(view.getByLabel('Name', { exact: true })).toHaveCount(0);
 	await expect(view.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
 	await expect(view.getByRole('tab', { name: 'Channel', exact: true })).toBeVisible();
 	await capture(page, 'guide-template-view.png');
 	await view.getByRole('button', { name: 'Duplicate', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'New Guide Template' });
+	const editor = resourceEditor(page, 'guide template');
 	await expect(editor.getByLabel('Name', { exact: true })).toBeEnabled();
 	await expect(editor.locator('.guide-template-preview-frame')).toBeVisible();
 	await expect(editor.locator('.guide-template-preview-overlay')).toHaveCount(0, { timeout: 30_000 });
@@ -1072,7 +1073,7 @@ test('captures encoding profiles and assigns or detaches channel settings', { ta
 	const csrf = await authenticateAdministrator(page);
 	await page.goto('/playback/encoding-profiles');
 	await page.getByRole('button', { name: 'New Profile', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'New Encoding Profile', exact: true });
+	const editor = resourceEditor(page, 'encoding profile');
 	await editor.getByLabel('Name', { exact: true }).fill('HD broadcast');
 	await editor.getByLabel('Width', { exact: true }).fill('1280');
 	await editor.getByLabel('Height', { exact: true }).fill('720');
@@ -1100,7 +1101,7 @@ test('captures encoding profiles and assigns or detaches channel settings', { ta
 	const profile = (await (await page.request.get('/api/v1/encoding-profiles')).json()).find((entry: { name: string }) => entry.name === 'HD broadcast');
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-	const channel = page.getByRole('dialog', { name: /(?:Edit|Create) Channel/ });
+	const channel = resourceEditor(page, 'channel');
 	await channel.getByLabel('Number', { exact: true }).fill('1');
 	await channel.getByLabel('Name', { exact: true }).fill('Music');
 	await channel.getByRole('combobox', { name: 'Audio and video settings', exact: true }).selectOption(profile.id);
@@ -1123,7 +1124,7 @@ test('captures encoding profiles and assigns or detaches channel settings', { ta
 	expect(saved.video.frameRate).toBe('8');
 	await page.goto('/playback/encoding-profiles');
 	await page.getByRole('button', { name: 'Edit', exact: true }).click();
-	const existing = page.getByRole('dialog', { name: 'Edit Encoding Profile', exact: true });
+	const existing = resourceEditor(page, 'encoding profile');
 	await existing.getByLabel('Width', { exact: true }).fill('1920');
 	await existing.getByRole('button', { name: /^(?:Add|Save)$/u, exact: true }).click();
 	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
@@ -1191,7 +1192,7 @@ test('chooses built-in defaults and protects presets while allowing custom copie
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const preset = page.locator('article').filter({ has: page.getByRole('heading', { name: '720p', exact: true }) });
 	await preset.getByRole('button', { name: 'View', exact: true }).click();
-	const view = page.getByRole('dialog', { name: 'View Encoding Profile' });
+	const view = resourceEditor(page, 'encoding profile');
 	await expect(view.getByLabel('Width', { exact: true })).toBeDisabled();
 	await expect(view.getByLabel('Description', { exact: true })).toBeDisabled();
 	await expect(view.getByRole('button', { name: 'Delete Encoding Profile' })).toHaveCount(0);
@@ -1208,7 +1209,7 @@ test('chooses built-in defaults and protects presets while allowing custom copie
 	await expect(preset).toContainText('Default');
 	await preset.getByRole('button', { name: 'View', exact: true }).click();
 	await view.getByRole('button', { name: 'Duplicate', exact: true }).click();
-	const copy = page.getByRole('dialog', { name: 'New Encoding Profile' });
+	const copy = resourceEditor(page, 'encoding profile');
 	await expect(copy.getByLabel('Width', { exact: true })).toBeEnabled();
 	await expect(copy.getByLabel('Description', { exact: true })).not.toHaveValue('');
 	await copy.getByLabel('Name', { exact: true }).fill('My preset');
@@ -1222,7 +1223,7 @@ test('chooses built-in defaults and protects presets while allowing custom copie
 	await expect(page.locator('article').filter({ has: page.getByRole('heading', { name: 'My preset', exact: true }) })).toContainText('Default');
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-	const channel = page.getByRole('dialog', { name: /(?:Edit|Create) Channel/ });
+	const channel = resourceEditor(page, 'channel');
 	await expect(channel.getByRole('combobox', { name: 'Audio and video settings', exact: true }).locator('option:checked')).toHaveText('My preset (default)');
 	await expect(channel.getByLabel('Height', { exact: true })).toHaveValue('720');
 	await expect(channel.getByRole('button', { name: 'Reset', exact: true })).toBeDisabled();
@@ -1243,7 +1244,7 @@ test('offers Camera Passthrough on channels and saves independent Copy choices',
 	const preset = page.locator('article').filter({ has: page.getByRole('heading', { name, exact: true }) });
 	await expect(preset).toContainText('Video copy');
 	await preset.getByRole('button', { name: 'View', exact: true }).click();
-	const view = page.getByRole('dialog', { name: 'View Encoding Profile' });
+	const view = resourceEditor(page, 'encoding profile');
 	const videoFormat = (editor: typeof view) => editor.getByRole('group', { name: 'Video', exact: true }).getByRole('combobox', { name: 'Format', exact: true });
 	const audioFormat = (editor: typeof view) => editor.getByRole('group', { name: 'Audio', exact: true }).getByRole('combobox', { name: 'Format', exact: true });
 	await expect(videoFormat(view)).toBeVisible();
@@ -1255,7 +1256,7 @@ test('offers Camera Passthrough on channels and saves independent Copy choices',
 	await captureSection(page, view.locator('.encoding-settings-sections'), 'encoding-profile-camera.png');
 
 	await view.getByRole('button', { name: 'Duplicate', exact: true }).click();
-	const copy = page.getByRole('dialog', { name: 'New Encoding Profile' });
+	const copy = resourceEditor(page, 'encoding profile');
 	await videoFormat(copy).selectOption({ label: 'H.264' });
 	await videoFormat(copy).selectOption({ label: 'Copy when compatible' });
 	await audioFormat(copy).selectOption({ label: 'Copy when compatible' });
@@ -1266,7 +1267,7 @@ test('offers Camera Passthrough on channels and saves independent Copy choices',
 	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
 
 	await page.goto('/channels/new');
-	const channel = page.getByRole('dialog', { name: 'Create Channel' });
+	const channel = resourceEditor(page, 'channel');
 	await channel.getByLabel('Number', { exact: true }).fill('42');
 	await channel.getByLabel('Name', { exact: true }).fill('Harbor Camera');
 	await channel.getByRole('combobox', { name: 'Audio and video settings', exact: true }).selectOption({ label: name });
@@ -1283,7 +1284,7 @@ test('offers Camera Passthrough on channels and saves independent Copy choices',
 test('protects program drafts when closing the editor', async ({ page, documentationServer }) => {
 	const { program } = await seedSchedule(page, documentationServer.directory);
 	await page.goto(`/schedules/programs/${program.id}`);
-	const editor = page.getByRole('dialog', { name: 'Edit Program', exact: true });
+	const editor = resourceEditor(page, 'program');
 	const name = editor.getByRole('textbox', { name: /^Name/u });
 	await editor.getByRole('button', { name: /Audio and subtitles.*optional/ }).click();
 	await name.fill('Pending program name');
@@ -1330,7 +1331,7 @@ test('animates encoding disclosure layout and respects reduced motion', async ({
 	await authenticateAdministrator(page);
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: /(?:Edit|Create) Channel/ });
+	const editor = resourceEditor(page, 'channel');
 	const disclosure = editor.locator('.channel-encoding-disclosure');
 	const trigger = disclosure.getByRole('button', { name: /Video & audio settings/ });
 	await expect(editor.getByRole('combobox', { name: 'Audio and video settings', exact: true })).toBeEnabled();
@@ -1373,7 +1374,7 @@ test('preserves subtitle settings across the Presentation disclosure', async ({ 
 	await authenticateAdministrator(page);
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: /(?:Edit|Create) Channel/ });
+	const editor = resourceEditor(page, 'channel');
 	await editor.getByLabel('Number', { exact: true }).fill('12');
 	await editor.getByLabel('Name', { exact: true }).fill('Subtitle layout');
 	const subtitles = editor.getByRole('group', { name: 'Subtitles', exact: true });
@@ -1412,7 +1413,7 @@ test('music video credits animate disclosure changes and respect reduced motion'
 	await seedSchedule(page, documentationServer.directory);
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const editor = resourceEditor(page, 'channel');
 	const credits = editor.locator('.subtitle-credits-option');
 	const toggle = credits.getByRole('switch', { name: 'Music video credits', exact: true });
 	const content = credits.locator('.form-disclosure-content');
@@ -1458,7 +1459,7 @@ test('remembers channel disclosures after reopening and refreshing', async ({ pa
 	await authenticateAdministrator(page);
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: /(?:Edit|Create) Channel/ });
+	const editor = resourceEditor(page, 'channel');
 	await expect(editor.getByRole('combobox', { name: 'Audio and video settings', exact: true })).toBeEnabled();
 	const states = [
 		{ name: /Video & audio settings/, open: false },
@@ -1628,7 +1629,7 @@ test('saves channel and inherited program audio and subtitle preferences', async
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeHidden();
 	await page.getByRole('button', { name: 'Close channel editor' }).click();
-	await expect(page.getByRole('dialog', { name: /(?:Edit|Create) Channel/ })).toBeHidden();
+	await expect(resourceEditor(page, 'channel')).toBeHidden();
 	expect((await (await page.request.get('/api/v1/channels')).json()).find((item: { id: string }) => item.id === channel.id).audioPreferences).toEqual({ language: 'en', title: 'Original Surround' });
 	expect((await (await page.request.get('/api/v1/channels')).json()).find((item: { id: string }) => item.id === channel.id).subtitlePreferences).toMatchObject({ title: 'Songs & Signs' });
 	await page.reload();
@@ -1640,7 +1641,7 @@ test('saves channel and inherited program audio and subtitle preferences', async
 	await page.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeHidden();
 	await page.getByRole('button', { name: 'Close channel editor' }).click();
-	await expect(page.getByRole('dialog', { name: /(?:Edit|Create) Channel/ })).toBeHidden();
+	await expect(resourceEditor(page, 'channel')).toBeHidden();
 	expect((await (await page.request.get('/api/v1/channels')).json()).find((item: { id: string }) => item.id === channel.id).audioPreferences).toEqual({ language: null });
 	await page.reload();
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
@@ -1746,7 +1747,7 @@ for (const nested of [false, true]) {
 		const editor = page.locator('.schedule-editor-modal');
 		const name = editor.getByRole('textbox', { name: /^Name/ });
 		await name.fill('Keep this draft');
-		const help = editor.getByRole('button', { name: 'Help with Programs', exact: true });
+		const help = editor.locator('footer').getByRole('button', { name: 'Help with Programs', exact: true });
 		const originalUrl = page.url();
 		let release!: () => void;
 		const pending = new Promise<void>((resolve) => {
@@ -1786,22 +1787,29 @@ for (const nested of [false, true]) {
 		await expect(help).toBeInViewport();
 		expect(await editor.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 		await editor.getByRole('button', { name: 'Close program editor' }).click();
-		await expect(page.getByRole('alertdialog', { name: 'Save Changes?' })).toBeVisible();
+		await expect(editor).toBeHidden();
+		if (nested) {
+			await page.locator('.template-slot-fields').getByRole('button', { name: /^Edit / }).first().click();
+		}
+		else {
+			await page.goto(originalUrl);
+		}
+		await expect(name).toHaveValue('Keep this draft');
 	});
 }
 
 
-test('opens the matching guide from each resource editor title', async ({ page, documentationServer }) => {
+test('opens the matching guide from resource editor footers and contextual headings', async ({ page, documentationServer }) => {
 	const { libraryId, channel, template, requestHeaders } = await seedSchedule(page, documentationServer.directory);
 	const response = await page.request.put(`/api/v1/channels/${channel.id}/schedule`, { headers: requestHeaders, data: { defaultTemplateId: template.id } });
 	expect(response.ok()).toBe(true);
 	const cases = [
 		{ path: '/schedules/programs/new', label: 'Programs', topic: '/help/scheduling/programs.html' },
 		{ path: '/schedules/templates/new', label: 'Templates', topic: '/help/scheduling/templates.html' },
-		{ path: `/schedules/channels/${channel.id}`, label: 'Channel schedules', topic: '/help/scheduling/channel-schedules.html' },
+		{ path: `/schedules/channels/${channel.id}`, label: 'Channel schedules', topic: '/help/scheduling/channel-schedules.html', headingHelp: true },
 		{ path: '/channels', label: 'Channels', topic: '/help/scheduling/channels.html', open: 'Edit Moonrise Classics' },
 		{ path: `/libraries/${libraryId}`, label: 'Libraries', topic: '/help/libraries/managing-libraries.html', open: 'Library settings' },
-		{ path: '/quick', label: 'Quick Setup', topic: '/help/getting-started/first-channel.html', open: 'Movie Channel' },
+		{ path: '/quick', label: 'Quick Setup', topic: '/help/getting-started/first-channel.html', open: 'Movie Channel', headingHelp: true },
 		{ path: '/playback/encoding-profiles', label: 'Encoding profiles', topic: '/help/playback/encoding-profiles.html', open: 'View' },
 		{ path: '/playback/guide-templates', label: 'Guide templates', topic: '/help/playback/guide-templates.html', open: 'View' },
 		{ path: '/playback/credit-templates', label: 'Credit templates', topic: '/help/playback/credit-templates.html', open: 'View' },
@@ -1811,7 +1819,8 @@ test('opens the matching guide from each resource editor title', async ({ page, 
 		if (entry.open) {
 			await page.getByRole('button', { name: entry.open }).first().click();
 		}
-		const help = page.locator('.resource-editor-header').getByRole('button', { name: `Help with ${entry.label}`, exact: true });
+		const location = entry.headingHelp ? '.resource-editor-header' : '.resource-editor-action-bar';
+		const help = page.getByRole('dialog').last().locator(location).getByRole('button', { name: `Help with ${entry.label}`, exact: true });
 		await help.click();
 		const drawer = page.locator('.help-drawer');
 		await expect(drawer.getByRole('link', { name: 'Open full guide' })).toHaveAttribute('href', entry.topic);
@@ -1823,18 +1832,30 @@ test('opens the matching guide from each resource editor title', async ({ page, 
 for (const kind of ['programs', 'templates'] as const) {
 	test(`returns focus after the ${kind} editor finishes loading beneath help`, async ({ page, documentationServer }) => {
 		const { program, template } = await seedSchedule(page, documentationServer.directory);
+		const templateLink = page.getByRole('link', { name: /^Edit / }).and(page.locator(`[href="/schedules/templates/${template.id}"]`));
+		if (kind === 'templates') {
+			await page.goto('/schedules/templates');
+			await expect(templateLink).toBeVisible();
+		}
 		let release!: () => void;
 		const pending = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		await page.route(kind === 'templates' ? '**/api/v1/schedule-templates**' : `/api/v1/${kind}`, async (route) => {
+		await page.route(kind === 'templates' ? '**/api/v1/scheduling/overview' : '**/api/v1/programs', async (route) => {
 			await pending;
 			await route.continue();
 		});
-		await page.goto(`/schedules/${kind}/${kind === 'programs' ? program.id : template.id}`);
+		if (kind === 'templates') {
+			await templateLink.click();
+		}
+		else {
+			await page.goto(`/schedules/programs/${program.id}`);
+		}
 		const header = page.locator('.resource-editor-header');
-		await expect(header).toBeVisible();
-		const help = header.getByRole('button', { name: /^Help with/ });
+		await expect(header.locator('h2')).toHaveText(/^Loading /);
+		const footer = page.getByRole('dialog').last().locator('.resource-editor-action-bar');
+		const help = footer.getByRole('button', { name: /^Help with/ });
+		await expect(footer.getByRole('button', { name: 'Reset', exact: true })).toHaveCount(0);
 		await help.click();
 		const drawer = page.locator('.help-drawer');
 		await expect(drawer).toBeFocused();
@@ -2008,7 +2029,7 @@ for (const context of ['channel', 'standalone', 'nested'] as const) {
 		else {
 			await page.goto(`/schedules/programs/${program.id}`);
 		}
-		const editor = page.getByRole('dialog', { name: context === 'channel' ? 'Edit Channel' : 'Edit Program', exact: true });
+		const editor = resourceEditor(page, context === 'channel' ? 'channel' : 'program');
 		if (context !== 'channel') {
 			const trigger = editor.locator('.program-subtitle-disclosure').getByRole('button', { name: /Audio and subtitles/ });
 			if (await trigger.getAttribute('aria-expanded') !== 'true') {
@@ -2044,7 +2065,7 @@ test('subtitle policy cards preserve saved aliases and validate named language c
 	expect(patched.ok()).toBe(true);
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const editor = resourceEditor(page, 'channel');
 	const subtitles = editor.getByRole('group', { name: 'Subtitles', exact: true });
 	const language = subtitles.getByRole('combobox', { name: 'Specific subtitle language', exact: true });
 	await expect(language).toHaveValue('ga');
@@ -2158,7 +2179,7 @@ test('subtitle rules remain usable when language names or credit templates fail 
 	});
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const editor = resourceEditor(page, 'channel');
 	const subtitles = editor.getByRole('group', { name: 'Subtitles', exact: true });
 	await subtitles.getByRole('switch', { name: 'Music video credits', exact: true }).check();
 	await expect(subtitles.getByText('Loading credit templates…', { exact: true })).toBeVisible();
@@ -2223,7 +2244,7 @@ test('captures the Custom Layer editor and catalog with a tested sample', { tag:
 	await page.setViewportSize({ width: 1440, height: 1000 });
 	await page.goto('/graphics/custom-layers');
 	await page.getByRole('button', { name: 'New Custom Layer' }).click();
-	const editor = page.locator('[aria-labelledby="custom-graphics-title"]');
+	const editor = resourceEditor(page, 'custom layer');
 	await editor.getByRole('textbox', { name: 'Name' }).fill('Mountain Resort ID');
 	await editor.getByRole('textbox', { name: 'JavaScript' }).fill(`function render(context, response) {
 	const label = context.channel.name.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
@@ -2296,7 +2317,7 @@ test('captures and saves advanced channel startup settings', { tag: '@docs-scree
 	const editorPath = `/channels/${channel.id}`;
 	await page.goto(editorPath);
 
-	const editor = page.getByRole('dialog', { name: 'Edit Channel' });
+	const editor = resourceEditor(page, 'channel');
 	const advanced = editor.getByRole('button', { name: 'Advanced', exact: true });
 	const slider = editor.getByRole('slider', { name: 'Startup segments', exact: true });
 	const save = editor.getByRole('button', { name: 'Save', exact: true });
@@ -2363,14 +2384,15 @@ test('captures media library server settings', { tag: '@docs-screenshot' }, asyn
 	await captureSection(page, page.locator('.settings-page'), 'media-library-servers.png');
 	await page.setViewportSize({ width: 1440, height: 1250 });
 	await panel.getByRole('button', { name: 'Edit media server Living room', exact: true }).click();
-	const serverEditor = page.getByRole('dialog', { name: 'Edit Media Server', exact: true });
+	const serverEditor = resourceEditor(page, 'media server');
+	await expect(serverEditor).toBeFocused();
 	await captureSection(page, serverEditor, 'media-server-editor.png');
 	await serverEditor.getByRole('button', { name: 'Close media server editor', exact: true }).click();
 	await expect(serverEditor).toBeHidden();
 	await page.unroute('**/api/v1/media-servers');
 	await page.route('**/api/v1/media-servers', (route) => route.fulfill({ json: [] }));
 	await page.goto('/libraries/new');
-	const libraryEditor = page.getByRole('dialog', { name: 'Add Library', exact: true });
+	const libraryEditor = resourceEditor(page, 'library');
 	await libraryEditor.getByRole('radio', { name: 'Jellyfin', exact: true }).click();
 	await libraryEditor.getByLabel('Server name', { exact: true }).fill('Home Jellyfin');
 	await libraryEditor.getByLabel('Server address', { exact: true }).fill('https://media.example:8096');

@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
@@ -31,7 +32,7 @@ test('creates, validates, reloads and edits Similar Items with only compatible s
 
 		await page.goto('/schedules/programs/new');
 		await page.getByRole('radio', { name: /^Similar Items/u }).check();
-		await page.getByPlaceholder('e.g. Evening Lineup').fill('Semantic recommendations');
+		await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Semantic recommendations');
 		const select = page.getByLabel('Source Program', { exact: true });
 		await expect(select.locator('option')).not.toContainText(['Incompatible query']);
 		await expect(select.locator('option', { hasText: 'Semantic anchors' })).toHaveCount(1);
@@ -114,7 +115,7 @@ test('shows draft sample loading, populated and failed states, and saved list sa
 		});
 		await page.goto('/schedules/programs/new');
 		await page.getByRole('radio', { name: /^Similar Items/u }).check();
-		await page.getByPlaceholder('e.g. Evening Lineup').fill('Sample program');
+		await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Sample program');
 		await page.getByLabel('Source Program', { exact: true }).selectOption(source.id);
 		await expect(page.getByText('Finding sample matches…')).toBeVisible();
 		await expect(page.getByText('No related items are ready for matching yet.')).toBeHidden();
@@ -233,7 +234,7 @@ test('creates a Theme Program with library filters and preserves edits', async (
 	try {
 		await page.goto('/schedules/programs/new');
 		await page.getByRole('radio', { name: /^Theme/u }).check();
-		await page.getByPlaceholder('e.g. Evening Lineup').fill('Space discovery');
+		await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Space discovery');
 		await page.getByLabel('Target library', { exact: true }).selectOption(library.id);
 		await expect(page.getByLabel('Source Program', { exact: true })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
@@ -287,7 +288,7 @@ test('saves and reopens optional Similar Items filters from the source library',
 	try {
 		await page.goto('/schedules/programs/new');
 		await page.getByRole('radio', { name: /^Similar Items/u }).check();
-		await page.getByPlaceholder('e.g. Evening Lineup').fill('Filtered recommendations');
+		await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Filtered recommendations');
 		await page.getByLabel('Source Program', { exact: true }).selectOption(source.id);
 		const disclosure = page.locator('.similarity-library-filters');
 		await expect(disclosure.locator('.plain-disclosure-trigger')).toHaveAttribute('aria-expanded', 'false');

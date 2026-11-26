@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { expect, test, type Locator } from '@playwright/test';
 import { availableWeatherFields, DEFAULT_WEATHER_REFRESH_MINUTES, formatWeatherReading, graphicsExampleIds, graphicsSampleStart, sampleWeatherView, weatherArtwork, weatherArtworkGeometry, weatherConditions, weatherFieldLabels, weatherGraphicLayout, weatherGraphicSvg, weatherLayouts, type WeatherPresentation } from '@moirai/shared';
@@ -131,7 +132,7 @@ test('creates, edits, tests, and deletes a named WeatherKit source while keeping
 	await page.goto('/settings/data-sources');
 	const panel = page.getByRole('region', { name: 'Weather Sources' });
 	await panel.getByRole('button', { name: 'New Weather Source' }).click();
-	const editor = page.getByRole('dialog', { name: 'New Weather Source' });
+	const editor = resourceEditor(page, 'weather source');
 	const refresh = editor.getByLabel('Refresh interval (minutes)');
 	await expect(refresh).toHaveValue(String(DEFAULT_WEATHER_REFRESH_MINUTES));
 	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeDisabled();
@@ -152,7 +153,7 @@ test('creates, edits, tests, and deletes a named WeatherKit source while keeping
 	await expect(editor.getByRole('status')).toContainText('Current conditions received.');
 	await editor.getByRole('button', { name: 'Add', exact: true }).click();
 
-	const saved = page.getByRole('dialog', { name: 'Edit Weather Source' });
+	const saved = resourceEditor(page, 'weather source');
 	const replace = saved.getByRole('textbox', { name: 'Replace private key' });
 	await expect(replace).toHaveValue('');
 	await expect(saved.getByText('Key saved', { exact: true })).toBeVisible();
@@ -190,14 +191,14 @@ test('aligns the Weather Source group labels and keeps the LAN control on one li
 	await authenticateAdministrator(page);
 	await page.goto('/settings/data-sources');
 	await page.getByRole('button', { name: 'New Weather Source' }).click();
-	const editor = page.getByRole('dialog', { name: 'New Weather Source' });
+	const editor = resourceEditor(page, 'weather source');
 	await editor.getByRole('radio', { name: /^Custom/ }).check();
 	const checkbox = editor.getByRole('checkbox', { name: 'Allow this exact LAN origin' });
 	const label = editor.getByText('Allow this exact LAN origin', { exact: true });
 
 	for (const width of [1440, 390]) {
 		await page.setViewportSize({ width, height: 900 });
-		for (const [name, field] of [['Source type', 'Name'], ['Test location', 'Latitude']] as const) {
+		for (const [name, field] of [['Source type', 'Refresh interval (minutes)'], ['Test location', 'Latitude']] as const) {
 			const legend = editor.locator('legend').filter({ hasText: new RegExp('^' + name + '$') });
 			const left = await legend.evaluate(element => {
 				const range = document.createRange();
@@ -216,7 +217,7 @@ test('shows validation only after leaving the relevant field in a new weather so
 	await authenticateAdministrator(page);
 	await page.goto('/settings/data-sources');
 	await page.getByRole('button', { name: 'New Weather Source' }).click();
-	const editor = page.getByRole('dialog', { name: 'New Weather Source' });
+	const editor = resourceEditor(page, 'weather source');
 	await editor.getByRole('radio', { name: /^Custom/ }).check();
 	const endpoint = editor.getByLabel('GET endpoint');
 	const headers = editor.getByLabel('Private request headers (JSON)');
@@ -311,7 +312,7 @@ test('shows Open-Meteo access options and requires an OpenWeatherMap key after t
 	await authenticateAdministrator(page);
 	await page.goto('/settings/data-sources');
 	await page.getByRole('button', { name: 'New Weather Source' }).click();
-	const editor = page.getByRole('dialog', { name: 'New Weather Source' });
+	const editor = resourceEditor(page, 'weather source');
 	const name = editor.getByLabel('Name', { exact: true });
 	const add = editor.getByRole('button', { name: 'Add', exact: true });
 	const key = editor.getByLabel('API key', { exact: true });

@@ -2,11 +2,12 @@ import { expect } from '@playwright/test';
 import { test } from './fixture';
 import { authenticateAdministrator } from '../authentication';
 import { capture } from './capture';
+import { resourceEditor } from '../resource-editor';
 
 for (const section of [
-	{ name: 'Filler', base: '/filler', initial: 'pre-rolls', labels: ['Pre-Rolls', 'Mid-Rolls', 'Post-Rolls', 'Tail Fillers'], paths: ['pre-rolls', 'mid-rolls', 'post-rolls', 'tail-fillers'], create: 'New Pre-Roll', dialog: 'New Pre-Roll', help: 'Pre-Rolls' },
-	{ name: 'Playback', base: '/playback', initial: 'encoding-profiles', labels: ['Credit Templates', 'Encoding Profiles', 'Guide Templates'], paths: ['credit-templates', 'encoding-profiles', 'guide-templates'], create: 'New Profile', dialog: 'New Encoding Profile', help: 'Encoding Profiles' },
-]) {
+	{ name: 'Filler', base: '/filler', initial: 'pre-rolls', labels: ['Pre-Rolls', 'Mid-Rolls', 'Post-Rolls', 'Tail Fillers'], paths: ['pre-rolls', 'mid-rolls', 'post-rolls', 'tail-fillers'], create: 'New Pre-Roll', editor: 'filler preset', help: 'Pre-Rolls' },
+	{ name: 'Playback', base: '/playback', initial: 'encoding-profiles', labels: ['Credit Templates', 'Encoding Profiles', 'Guide Templates'], paths: ['credit-templates', 'encoding-profiles', 'guide-templates'], create: 'New Profile', editor: 'encoding profile', help: 'Encoding Profiles' },
+] as const) {
 	test(`captures ${section.name} tabs and preserves collection navigation`, { tag: '@docs-screenshot' }, async ({ page }) => {
 		await authenticateAdministrator(page);
 		await page.goto(section.base);
@@ -37,7 +38,7 @@ for (const section of [
 		// Existing editor URLs and retention remain independent of the collection navigation.
 		await page.goto(`${section.base}/${section.initial}`);
 		await page.getByRole('button', { name: section.create, exact: true }).click();
-		const editor = page.getByRole('dialog', { name: section.dialog, exact: true });
+		const editor = resourceEditor(page, section.editor);
 		await expect(editor).toBeVisible();
 		await expect(tabs.locator('[aria-current="page"]')).toHaveCount(1);
 		await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Retained navigation draft');

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Database, MonitorPlay, Server, Workflow } from '@lucide/vue';
 import { computed, reactive, ref } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { useDraftProtection } from '../draft-protection';
@@ -28,10 +29,10 @@ const mediaServersDirty = ref(false);
 const mediaServersBusy = ref(false);
 const restoring = ref(false);
 const sections = computed(() => [
-	{ id: 'playback', label: 'Playback', dirty: dirty.playback, attention: attention.playback, to: { path: '/settings/playback', query: route.query, hash: route.hash } },
-	{ id: 'media-servers', label: 'Media Servers', dirty: mediaServersDirty.value, attention: attention.mediaServers, to: { path: '/settings/media-servers', query: route.query, hash: route.hash } },
-	{ id: 'data-sources', label: 'Data Sources', dirty: dirty.ai || dirty.dataSources, attention: attention.ai || attention.dataSources, to: { path: '/settings/data-sources', query: route.query, hash: route.hash } },
-	{ id: 'backups', label: 'Backups', dirty: dirty.backups, attention: attention.backups, to: { path: '/settings/backups', query: route.query, hash: route.hash } },
+	{ id: 'playback', label: 'Playback', icon: MonitorPlay, dirty: dirty.playback, attention: attention.playback, to: { path: '/settings/playback', query: route.query, hash: route.hash } },
+	{ id: 'media-servers', label: 'Media Servers', icon: Server, dirty: mediaServersDirty.value, attention: attention.mediaServers, to: { path: '/settings/media-servers', query: route.query, hash: route.hash } },
+	{ id: 'data-sources', label: 'Data Sources', icon: Workflow, dirty: dirty.ai || dirty.dataSources, attention: attention.ai || attention.dataSources, to: { path: '/settings/data-sources', query: route.query, hash: route.hash } },
+	{ id: 'backups', label: 'Backups', icon: Database, dirty: dirty.backups, attention: attention.backups, to: { path: '/settings/backups', query: route.query, hash: route.hash } },
 ]);
 const unsavedSections = computed(() => sections.value.filter(section => section.dirty).map(section => section.label));
 const busy = computed(() => mediaServersBusy.value || Object.values(saving).some(Boolean));

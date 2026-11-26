@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -147,20 +148,21 @@ test('keeps program media browsing visible and contains selection drawers', asyn
 	// A warm store must not expose an editable draft before its refresh finishes.
 	await page.goto('/schedules/programs');
 	await expect(page.getByRole('button', { name: `Compact program ${id}`, exact: true })).toBeVisible();
-	let releaseOverview!: () => void;
-	const overviewGate = new Promise<void>((resolve) => {
-		releaseOverview = resolve;
+	let releasePrograms!: () => void;
+	const programsGate = new Promise<void>((resolve) => {
+		releasePrograms = resolve;
 	});
-	await page.route('**/api/v1/scheduling/overview', async (route) => {
-		await overviewGate;
+	await page.route('**/api/v1/programs', async (route) => {
+		await programsGate;
 		await route.continue();
 	});
 	await page.getByRole('link', { name: 'New Program' }).click();
 	await expect(page.getByRole('heading', { name: 'Loading Program' })).toBeVisible();
+	await expect(page.getByRole('dialog').getByRole('textbox', { name: 'Name', exact: true })).toHaveCount(0);
 	await expect(page.getByLabel('Source type')).toHaveCount(0);
-	releaseOverview();
+	releasePrograms();
 	await page.getByLabel('Source type').selectOption('collection');
-	await page.unroute('**/api/v1/scheduling/overview');
+	await page.unroute('**/api/v1/programs');
 	await expect(page.getByRole('searchbox', { name: 'Search source media' })).toBeVisible();
 	await page.getByRole('button', { name: 'Close program editor' }).click();
 
@@ -298,7 +300,7 @@ test('keeps acceleration and two-step logo draft actions usable in the channel e
 	await expect(remove).toBeHidden();
 	expect((await (await page.request.get(`/api/v1/channels/${channel.id}`)).json()).logo).not.toBeNull();
 	await page.getByRole('button', { name: 'Close channel editor' }).click();
-	await expect(page.getByRole('dialog', { name: 'Edit Channel', exact: true })).toHaveCount(0);
+	await expect(resourceEditor(page, 'channel')).toHaveCount(0);
 
 	await expect(page.getByRole('alertdialog')).toBeHidden();
 	await page.getByRole('button', { name: `Edit ${channel.name}`, exact: true }).click();

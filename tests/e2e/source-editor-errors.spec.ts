@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test, type Locator } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
 
@@ -10,7 +11,7 @@ async function expectPinnedError(editor: Locator, message: string): Promise<void
 			element.scrollTop = atBottom ? element.scrollHeight : 0;
 		}, bottom);
 		await expect(alert).toBeInViewport({ ratio: 1 });
-		const heading = await editor.getByRole('heading', { level: 2 }).boundingBox();
+		const heading = await editor.locator('.resource-editor-title-input').boundingBox();
 		const bounds = await alert.boundingBox();
 		expect(bounds!.y).toBeGreaterThanOrEqual(heading!.y + heading!.height);
 		await expect(editor.getByRole('button', { name: /^(Save|Add and Scan)$/ })).toBeInViewport();
@@ -31,7 +32,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 			: { json: { serverKey: 'test', serverName: 'Test Plex', libraries: [] } }));
 		await page.goto('/settings/media-servers');
 		await page.getByRole('button', { name: 'Add Media Server', exact: true }).click();
-		const editor = page.getByRole('dialog', { name: 'Add Media Server', exact: true });
+		const editor = resourceEditor(page, 'media server');
 		await editor.getByRole('radio', { name: 'Plex', exact: true }).click();
 		await editor.getByLabel('Server name', { exact: true }).fill('Home Plex');
 		await editor.getByLabel('Server address', { exact: true }).fill('https://plex.example');
@@ -64,7 +65,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 			? { status: 400, json: { message: 'Cannot connect to library server', code: 'request_failed', requestId: 'test' } }
 			: { json: { serverKey: 'test', serverName: 'Test Jellyfin', libraries: [{ id: 'films', name: 'Films', typeKey: 'movies' }] } }));
 		await page.goto('/libraries/new');
-		const editor = page.getByRole('dialog', { name: 'Add Library', exact: true });
+		const editor = resourceEditor(page, 'library');
 		await editor.getByLabel('Name', { exact: true }).fill('Films');
 		await editor.getByRole('radio', { name: 'Jellyfin', exact: true }).click();
 		await editor.getByLabel('Server name', { exact: true }).fill('Home Jellyfin');
@@ -111,7 +112,7 @@ test('keeps saved-library save and delete failures visible on a phone', async ({
 			: pathname.endsWith('/media') ? { entries: [], groups: [], items: [], navigation: [], pagination: { page: 1, pageSize: 100, totalEntries: 0, totalPages: 0 } } : [] });
 	});
 	await page.goto(`/libraries/${id}/settings`);
-	const editor = page.getByRole('dialog', { name: 'Library settings for Films', exact: true });
+	const editor = resourceEditor(page, 'library');
 	await editor.getByLabel('Name', { exact: true }).fill('Renamed films');
 	await editor.getByRole('button', { name: 'Save', exact: true }).click();
 	await expectPinnedError(editor, 'Library change rejected');

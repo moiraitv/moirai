@@ -10,16 +10,17 @@ test('opens Settings card help at the matching tab guide section', async ({ page
 	await page.goto('/settings');
 	await expect(page.getByRole('button', { name: 'Help with Settings', exact: true })).toHaveCount(0);
 	const sections = [
-		['Playback', 'Playback capacity', 'playback', 'playback-capacity', 'Maximum active channel sessions'],
-		['Playback', 'Audio selection defaults', 'playback', 'audio-selection-defaults', 'Preferred language code'],
-		['Playback', 'Filler', 'playback', 'filler', 'Warn when filler supplies less than'],
-		['Playback', 'Viewing preferences', 'playback', 'viewing-preferences', 'View Current Scores'],
-		['Playback', 'Playback status', 'playback', 'playback-status', 'Refresh Status'],
-		['Data Sources', 'AI Providers', 'ai', 'ai-provider', 'Custom'],
-		['Data Sources', 'Weather Sources', 'data-sources', 'weather-sources', 'Test Connection'],
-		['Backups', 'Backup & Restore', 'backups', 'backup-and-restore', 'exclude'],
-		['Backups', 'Automatic Backup', 'backups', 'automatic-backup', 'Backup interval'],
-		['Backups', 'Backups', 'backups', 'backups', 'Create Backup'],
+		['Playback', 'Playback capacity', 'settings/playback', 'playback-capacity', 'Maximum active channel sessions'],
+		['Playback', 'Audio selection defaults', 'settings/playback', 'audio-selection-defaults', 'Preferred language code'],
+		['Playback', 'Filler', 'settings/playback', 'filler', 'Warn when filler supplies less than'],
+		['Playback', 'Viewing preferences', 'settings/playback', 'viewing-preferences', 'View Current Scores'],
+		['Playback', 'Playback status', 'settings/playback', 'playback-status', 'Refresh Status'],
+		['Media Servers', 'Media library servers', 'playback/settings', 'media-library-servers', 'Add Media Server'],
+		['Data Sources', 'AI Providers', 'settings/ai', 'ai-provider', 'Custom'],
+		['Data Sources', 'Weather Sources', 'settings/data-sources', 'weather-sources', 'Test Connection'],
+		['Backups', 'Backup & Restore', 'settings/backups', 'backup-and-restore', 'exclude'],
+		['Backups', 'Automatic Backup', 'settings/backups', 'automatic-backup', 'Backup interval'],
+		['Backups', 'Backups', 'settings/backups', 'backups', 'Create Backup'],
 	] as const;
 	for (const [tab, title, guide, anchor, content] of sections) {
 		await page.getByRole('tab', { name: new RegExp(`^${tab}`) }).click();
@@ -30,7 +31,7 @@ test('opens Settings card help at the matching tab guide section', async ({ page
 		await expect(drawer.getByRole('heading', { name: title, exact: true })).toBeVisible();
 		await expect(drawer.locator('.help-markdown')).toContainText(content);
 		const fullGuide = drawer.getByRole('link', { name: 'Open full guide' });
-		await expect(fullGuide).toHaveAttribute('href', `/help/settings/${guide}.html#${anchor}`);
+		await expect(fullGuide).toHaveAttribute('href', `/help/${guide}.html#${anchor}`);
 		const popup = page.waitForEvent('popup');
 		await fullGuide.click();
 		const guidePage = await popup;

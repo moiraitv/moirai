@@ -458,7 +458,6 @@
 }
 
 .backup-automatic-copy {
-	flex: 1;
 	min-width: 0;
 }
 
@@ -499,17 +498,6 @@
 .backup-automatic-content {
 	display: grid;
 	gap: 16px;
-}
-
-.backup-automatic-heading {
-	display: flex;
-	align-items: flex-start;
-	gap: 14px;
-	min-width: 0;
-
-	> .settings-card-icon {
-		margin-top: 4px;
-	}
 }
 
 .settings-enable {

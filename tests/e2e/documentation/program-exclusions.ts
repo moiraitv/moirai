@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect } from '@playwright/test';
 import { test } from './fixture';
 import { captureSection } from './capture';
@@ -6,7 +7,7 @@ import { mediaFixtures, seedLibrary } from './seed';
 test('captures Current and Exclusions tabs for Content Programs', { tag: '@docs-screenshot' }, async ({ page, documentationServer }) => {
 	const { libraryId } = await seedLibrary(page, documentationServer.directory);
 	await page.goto('/schedules/programs/new');
-	await page.getByPlaceholder('e.g. Primetime Movies').fill('Evening Cinema Selection');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Evening Cinema Selection');
 	await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(libraryId);
 	await page.getByLabel('Limit', { exact: true }).fill('10');
 	await page.getByRole('button', { name: 'Manage exclusions', exact: true }).click();

@@ -11,15 +11,8 @@
 }
 
 .template-toolbar {
-	padding: 0;
 	display: grid;
-	grid-template-columns: minmax(280px, 560px) auto;
-	align-items: end;
-	gap: 14px;
-}
-
-.template-toolbar label {
-	min-width: 0;
+	justify-items: start;
 }
 
 .draft-badge {
@@ -940,7 +933,6 @@
 	margin-block-start: 0;
 }
 
-.scheduling-workspace-content > .template-toolbar,
 .scheduling-workspace-content > .channel-schedule-toolbar {
 	border-width: 0 0 1px;
 	border-radius: 0;

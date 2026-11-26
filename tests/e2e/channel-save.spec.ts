@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
 
@@ -6,10 +7,10 @@ test('shows a confirmed new channel and releases Save while lineup refreshes are
 	await page.goto('/channels');
 	await expect(page.getByText('Loading channels and guide…', { exact: true })).toBeHidden();
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Create Channel', exact: true });
+	const editor = resourceEditor(page, 'channel');
 	await editor.getByRole('textbox', { name: 'Number', exact: true }).fill('987');
 	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Immediately visible');
-	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
 
 	let releaseRefreshes!: () => void;
 	const refreshGate = new Promise<void>(resolve => {
@@ -30,14 +31,16 @@ test('shows a confirmed new channel and releases Save while lineup refreshes are
 	try {
 		const created = page.waitForResponse(response => response.request().method() === 'POST'
 			&& new URL(response.url()).pathname === '/api/v1/channels');
-		await editor.getByRole('button', { name: 'Save', exact: true }).click();
+		await editor.getByRole('button', { name: 'Add', exact: true }).click();
 		const response = await created;
 		expect(response.status()).toBe(201);
 		channelId = (await response.json()).id;
 		await expect.poll(() => pendingRefreshes).toBeGreaterThan(0);
+		await expect(editor).toHaveAccessibleName('Immediately visible');
+		await editor.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(editor).toBeHidden();
 		await page.getByRole('button', { name: 'Edit Immediately visible', exact: true }).click();
-		const reopened = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+		const reopened = resourceEditor(page, 'channel');
 		await reopened.getByRole('textbox', { name: 'Name', exact: true }).fill('Ready to edit');
 		await expect(reopened.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
 	}

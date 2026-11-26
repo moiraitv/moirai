@@ -15,7 +15,9 @@ export const helpTopicIds = [
 	'scheduling.templates',
 	'filler.presets',
 	'playback.graphics',
+	'playback.graphics#custom-layers',
 	'scheduling.channel-schedules',
+	'playback.settings#media-library-servers',
 	'settings.playback',
 	'settings.playback#playback-capacity',
 	'settings.playback#audio-selection-defaults',
@@ -84,6 +86,9 @@ export function helpTopicForPath(pathname: string): string {
 	}
 	if (pathname.startsWith('/schedules/programs')) {
 		return 'scheduling.programs';
+	}
+	if (pathname.startsWith('/graphics/custom-layers')) {
+		return 'playback.graphics#custom-layers';
 	}
 	if (pathname.startsWith('/graphics')) {
 		return 'playback.graphics';

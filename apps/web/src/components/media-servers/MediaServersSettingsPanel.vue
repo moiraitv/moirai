@@ -5,6 +5,7 @@ import type { MediaServer } from '@moirai/shared';
 import { api } from '../../api';
 import { errorMessage } from '../../error-message';
 import LoadingState from '../LoadingState.vue';
+import PageHelpButton from '../PageHelpButton.vue';
 import MediaServerEditor from './MediaServerEditor.vue';
 
 const emit = defineEmits<{ dirty: [value: boolean]; busy: [value: boolean]; attention: [value: boolean]; saved: [message: string] }>();
@@ -73,7 +74,13 @@ onMounted(() => void load());
 		<header class="media-servers-settings-heading span-2">
 			<div class="settings-card-heading">
 				<span class="settings-card-icon"><Server :size="24" aria-hidden="true" /></span>
-				<div><h2 id="media-servers-settings-heading">Media library servers</h2><p>Manage shared Plex, Jellyfin, and Emby connections. Choose a saved server when adding a library.</p></div>
+				<div>
+					<div class="settings-card-title">
+						<h2 id="media-servers-settings-heading">Media library servers</h2>
+						<PageHelpButton label="Media library servers" topic-id="playback.settings#media-library-servers" />
+					</div>
+					<p>Manage shared Plex, Jellyfin, and Emby connections. Choose a saved server when adding a library.</p>
+				</div>
 			</div>
 			<button class="button secondary" type="button" :disabled="loading || Boolean(loadError)" @click="edit()"><Plus :size="17" />Add Media Server</button>
 		</header>

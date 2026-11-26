@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test } from '@playwright/test';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -60,7 +61,7 @@ test('excludes a show, season and episode, backfills a limited query, and retain
 		await expect(page).toHaveURL(/direction=desc/u);
 
 		await page.goto('/schedules/programs/new');
-		await page.getByPlaceholder('e.g. Primetime Movies').fill('Selected episodes');
+		await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Selected episodes');
 		await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(libraryId!);
 		const sourceType = page.getByLabel('Source type', { exact: true });
 		await sourceType.selectOption('collection');

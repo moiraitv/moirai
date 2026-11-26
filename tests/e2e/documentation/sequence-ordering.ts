@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { test } from './fixture';
@@ -29,7 +30,7 @@ test('saves all sequence ordering modes and resets ordering drafts', async ({ pa
 			await page.getByRole('button', { name: /^Chance / }).click();
 			await expect(page.getByRole('spinbutton', { name: 'Step 2 chance (%)', exact: true })).toHaveValue('30');
 		}
-		await page.getByPlaceholder('e.g. Evening Lineup').fill(`Ordering fixture ${type}`);
+		await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill(`Ordering fixture ${type}`);
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
 		await page.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(page).toHaveURL(/\/schedules\/programs(?:\?.*)?$/);
@@ -58,7 +59,7 @@ test('saves all sequence ordering modes and resets ordering drafts', async ({ pa
 
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto(`/schedules/templates/${template.id}`);
-	const editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const editor = resourceEditor(page, 'template');
 	await editor.getByRole('group', { name: 'Template default filler', exact: true }).getByRole('radio', { name: /^Pre-Roll / }).check();
 	const preRoll = editor.getByRole('group', { name: 'Template default pre-roll', exact: true });
 	await preRoll.getByRole('checkbox').check();

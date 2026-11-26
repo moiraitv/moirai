@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect, type Page } from '@playwright/test';
 import { test } from './fixture';
 import { seedLibrary, seedSchedule } from './seed';
@@ -16,7 +17,7 @@ async function applyActor(page: Page): Promise<void> {
 test('persists top-billed Actor filters in Programs and similarity and applies them in Quick Setup', async ({ page, documentationServer }) => {
 	const { libraryId, sequenceProgramIds } = await seedSchedule(page, documentationServer.directory);
 	await page.goto('/schedules/programs/new');
-	await page.getByPlaceholder('e.g. Primetime Movies').fill('Actor query');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Actor query');
 	await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(libraryId);
 	await expect(page.locator('.quick-query-carousel-item').first()).toBeVisible();
 	await applyActor(page);
@@ -39,7 +40,7 @@ test('persists top-billed Actor filters in Programs and similarity and applies t
 	await page.goto('/schedules/programs/new');
 	await page.getByRole('radio', { name: /^Similar Items/ }).check();
 	await page.getByLabel('Source Program', { exact: true }).selectOption(sequenceProgramIds[1]!);
-	await page.getByPlaceholder('e.g. Evening Lineup').fill('Actor similarity');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Actor similarity');
 	await page.getByRole('button', { name: /^Additional filters/ }).click();
 	await applyActor(page);
 	const createdSimilarity = page.waitForResponse(response => response.url().endsWith('/api/v1/programs') && response.request().method() === 'POST');

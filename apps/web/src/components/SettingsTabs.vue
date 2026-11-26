@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { LucideIcon } from '@lucide/vue';
 import { useId } from 'vue';
 import { RouterLink, type RouteLocationRaw } from 'vue-router';
 
@@ -6,6 +7,7 @@ import { RouterLink, type RouteLocationRaw } from 'vue-router';
 interface SettingsSection {
 	id: string;
 	label: string;
+	icon: LucideIcon;
 	to: RouteLocationRaw;
 	dirty?: boolean;
 	attention?: boolean;
@@ -60,7 +62,7 @@ function navigate(event: KeyboardEvent, index: number): void {
 					@click="follow"
 					@keydown="navigate($event, index)"
 				>
-					{{ section.label }}
+					<component :is="section.icon" :size="18" aria-hidden="true" />{{ section.label }}
 					<span v-if="section.dirty" class="settings-tab-dirty"><span aria-hidden="true">●</span><span class="visually-hidden">Unsaved changes</span></span>
 					<span v-if="section.attention" class="settings-tab-attention"><span aria-hidden="true">!</span><span class="visually-hidden">Needs attention</span></span>
 				</a>

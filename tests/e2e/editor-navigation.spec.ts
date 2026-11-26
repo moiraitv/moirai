@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,36 +7,133 @@ import { test } from './documentation/fixture';
 import { authenticateAdministrator } from './authentication';
 import { seedSchedule } from './documentation/seed';
 
+test('focuses the title field of every new standalone draft', async ({ page }) => {
+	await authenticateAdministrator(page);
+	for (const [resource, url, action, label] of [
+		['channel', '/channels/new'],
+		['program', '/schedules/programs/new'],
+		['template', '/schedules/templates/new', undefined, 'Template name'],
+		['graphics preset', '/graphics/new'],
+		['custom layer', '/graphics/custom-layers', 'New Custom Layer'],
+		['encoding profile', '/playback/encoding-profiles/new'],
+		['guide template', '/playback/guide-templates/new'],
+		['credit template', '/playback/credit-templates/new'],
+		['filler preset', '/filler/pre-rolls/new'],
+		['filler preset', '/filler/mid-rolls/new'],
+		['filler preset', '/filler/post-rolls/new'],
+		['filler preset', '/filler/tail-fillers/new'],
+		['external resolver', '/playback/external-resolvers', 'New Resolver'],
+		['library', '/libraries/new'],
+		['media server', '/settings/media-servers', 'Add Media Server', 'Server name'],
+		['weather source', '/settings/data-sources', 'New Weather Source'],
+	] as const) {
+		await test.step(url, async () => {
+			await page.goto(url);
+			if (action) {
+				await page.getByRole('button', { name: action, exact: true }).click();
+			}
+			const editor = resourceEditor(page, resource);
+			const name = editor.getByRole('textbox', { name: label ?? 'Name', exact: true });
+			await expect(name).toHaveCount(1);
+			await expect(editor.locator('.resource-editor-header').getByRole('textbox', { name: label ?? 'Name', exact: true })).toBeEditable();
+			await expect(name).toBeFocused();
+		});
+	}
+});
+
+test('preserves focus on Help if a new Program finishes loading after the user moves focus', async ({ page }) => {
+	await authenticateAdministrator(page);
+	let release!: () => void;
+	const pending = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	await page.route('**/api/v1/programs', async route => {
+		await pending;
+		await route.continue();
+	});
+	try {
+		await page.goto('/schedules/programs/new');
+		const help = page.locator('.schedule-editor-modal footer').getByRole('button', { name: 'Help with Programs', exact: true });
+		await expect(page.getByRole('heading', { name: 'Loading Program', exact: true })).toBeVisible();
+		await help.focus();
+		release();
+		await expect(resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true })).toBeEditable();
+		await expect(help).toBeFocused();
+	}
+	finally {
+		release();
+	}
+});
+
+test('renames a channel through its keyboard-accessible title and saves through the draft', async ({ page, documentationServer }) => {
+	const { channel } = await seedSchedule(page, documentationServer.directory);
+	const close = page.getByRole('button', { name: 'Close channel editor', exact: true });
+	const editor = resourceEditor(page, 'channel');
+	const name = editor.getByRole('textbox', { name: 'Name', exact: true });
+	const save = editor.getByRole('button', { name: 'Save', exact: true });
+	await page.goto(`/channels/${channel.id}`);
+	await expect(editor).toBeFocused();
+	await page.keyboard.press('Tab');
+	await expect(name).toBeFocused();
+	const originalName = await name.inputValue();
+	await name.fill('');
+	await expect(save).toBeDisabled();
+	for (const width of [1440, 390, 320]) {
+		await page.setViewportSize({ width, height: 844 });
+		await name.fill('A long channel name with enough words to span the title bar');
+		await expect(name).toBeInViewport({ ratio: 1 });
+		await expect(close).toBeInViewport({ ratio: 1 });
+		expect((await name.boundingBox())!.x + (await name.boundingBox())!.width).toBeLessThan((await close.boundingBox())!.x);
+	}
+	await editor.getByRole('button', { name: 'Reset', exact: true }).click();
+	await editor.getByRole('button', { name: 'Confirm Reset', exact: true }).click();
+	await expect(name).toHaveValue(originalName);
+	await name.fill('Renamed in the title bar');
+	await name.press('Escape');
+	await expect(editor).toBeHidden();
+	await page.goto(`/channels/${channel.id}`);
+	await expect(name).toHaveValue('Renamed in the title bar');
+	await save.click();
+	await expect.poll(async () => (await (await page.request.get('/api/v1/channels')).json()).find((item: { id: string }) => item.id === channel.id)?.name)
+		.toBe('Renamed in the title bar');
+});
+
 for (const collection of ['encoding-profiles', 'credit-templates', 'guide-templates', 'pre-rolls', 'mid-rolls', 'post-rolls', 'tail-fillers']) {
 	test(`restores ${collection} viewing, duplication, and retained history drafts`, async ({ page }) => {
 		await authenticateAdministrator(page);
 		const base = `${collection.endsWith('templates') || collection === 'encoding-profiles' ? '/playback' : '/filler'}/${collection}`;
 		await page.goto(base);
 		await page.getByRole('button', { name: 'View', exact: true }).first().click();
-		await expect(page).toHaveURL(new RegExp(`${base}/[^/?]+$`));
+		await expect(page).toHaveURL(url => url.pathname.startsWith(`${base}/`) && url.pathname !== `${base}/new`);
 		const originalUrl = page.url();
 		const dialog = page.getByRole('dialog').last();
 		const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
-		await expect(name).toBeDisabled();
+		await expect(name).toHaveCount(0);
+		const title = await dialog.getByRole('heading', { level: 2 }).textContent();
+		expect(title?.trim()).toBeTruthy();
+		await expect(dialog).toHaveAccessibleName(title!.trim());
 		await page.reload();
-		await expect(name).toBeDisabled();
+		await expect(dialog).toHaveAccessibleName(title!.trim());
+		await expect(name).toHaveCount(0);
 		await dialog.getByRole('button', { name: 'Duplicate', exact: true }).click();
-		await expect(page).toHaveURL(new RegExp(`${base}/new\\?duplicate=`));
-		await expect(name).toBeEnabled();
+		await expect(page).toHaveURL(url => url.pathname === `${base}/new` && url.searchParams.has('duplicate'));
+		await expect(name).toBeFocused();
+		await expect(dialog.locator('header').getByRole('textbox', { name: 'Name', exact: true })).toBeEnabled();
 		const originalName = await name.inputValue();
 		await page.reload();
 		await expect(name).toHaveValue(originalName);
 		await name.fill('Unsaved navigation draft');
 		await page.goBack();
 		await expect(page).toHaveURL(originalUrl);
-		await expect(name).toBeDisabled();
+		await expect(dialog).toHaveAccessibleName(title!.trim());
+		await expect(name).toHaveCount(0);
 		await page.goForward();
 		await expect(name).toHaveValue('Unsaved navigation draft');
 		await page.reload();
 		await expect(name).toHaveValue('Unsaved navigation draft');
 		await expect(page.getByRole('alertdialog')).toHaveCount(0);
 		await dialog.locator('.resource-editor-close').click();
-		await expect(page).toHaveURL(base);
+		await expect(page).toHaveURL(url => url.pathname === base);
 		await expect(dialog).toHaveCount(0);
 	});
 }
@@ -48,10 +146,13 @@ test('uses channel paths, preserves dirty drafts, and accepts old bookmarks', as
 	await page.getByRole('button', { name: `Edit ${channel.name}`, exact: true }).click();
 	await expect(page).toHaveURL(`/channels/${channel.id}`);
 	await page.reload();
-	const dialog = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const dialog = resourceEditor(page, 'channel');
 	const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+	await expect(dialog).toBeFocused();
 	await expect(name).toHaveValue(channel.name);
+	await expect(dialog).toHaveAccessibleName(channel.name);
 	await name.fill('Retained channel draft');
+	await expect(dialog).toHaveAccessibleName('Retained channel draft');
 	await page.goBack();
 	await expect(page).toHaveURL('/channels');
 	await page.goForward();
@@ -62,7 +163,7 @@ test('uses channel paths, preserves dirty drafts, and accepts old bookmarks', as
 	await expect(name).toHaveValue('Retained channel draft');
 	await page.goto('/channels?new=1');
 	await expect(page).toHaveURL('/channels/new');
-	await expect(page.getByRole('dialog', { name: 'Create Channel', exact: true })).toBeVisible();
+	await expect(resourceEditor(page, 'channel')).toBeVisible();
 });
 
 test('preserves a pending library type and path through subsequent saves and reset', async ({ page, documentationServer }) => {
@@ -124,15 +225,17 @@ test('restores library settings and retains changes between library routes', asy
 	await expect(page).toHaveURL(new RegExp(`/libraries/${libraryId}/settings\\?q=moon(?:&anchor=[^&]+)?$`));
 	await page.reload();
 	const dialog = page.getByRole('dialog').last();
+	await expect(dialog).toBeFocused();
 	await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Unsaved library settings');
 	await page.goBack();
 	await expect(page).toHaveURL(new RegExp(`/libraries/${libraryId}\\?q=moon(?:&anchor=[^&]+)?$`));
 	await expect(dialog).toHaveCount(0);
 	await page.goForward();
 	await expect(dialog.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Unsaved library settings');
+	await expect(dialog).toBeFocused();
 	await page.goto('/libraries/new');
 	await page.reload();
-	await expect(page.getByRole('dialog', { name: 'Add Library', exact: true })).toBeVisible();
+	await expect(resourceEditor(page, 'library')).toBeVisible();
 });
 
 for (const base of ['/channels', '/playback/encoding-profiles', '/filler/mid-rolls']) {

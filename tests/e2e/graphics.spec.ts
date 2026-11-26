@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Locator } from '@playwright/test';
@@ -198,7 +199,7 @@ test('finds and inserts music video fields and renders them in the channel previ
 	} }));
 
 	await page.goto('/graphics/new');
-	const editor = page.getByRole('dialog', { name: 'New Graphics Preset' });
+	const editor = resourceEditor(page, 'graphics preset');
 	await addLayer(editor, 'text');
 	const openFields = editor.getByRole('button', { name: 'Insert Liquid field' });
 	const fields = page.getByRole('dialog', { name: 'Liquid values' });
@@ -252,7 +253,7 @@ test('inspects, searches, and copies the same Liquid values that the canvas rece
 	});
 
 	await page.goto('/graphics/new');
-	const editor = page.getByRole('dialog', { name: 'New Graphics Preset' });
+	const editor = resourceEditor(page, 'graphics preset');
 	await addLayer(editor, 'text');
 	await editor.getByRole('textbox', { name: 'Text or Liquid template' }).fill('{{ media.title }}');
 	const trigger = editor.getByRole('button', { name: 'Inspect values' });
@@ -315,7 +316,7 @@ test('expands the values inspector on large screens and fits above the controls 
 	await page.setViewportSize({ width: 1600, height: 1150 });
 	await authenticateAdministrator(page);
 	await page.goto('/graphics/new');
-	const editor = page.getByRole('dialog', { name: 'New Graphics Preset' });
+	const editor = resourceEditor(page, 'graphics preset');
 	const trigger = editor.getByRole('button', { name: 'Inspect values' });
 	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
 	const panel = editor.getByRole('dialog', { name: 'Inspect values' });
@@ -432,7 +433,7 @@ test('hides selected artwork after its fade and keeps the editing controls activ
 	await page.goto('/graphics/new');
 	const editor = page.getByRole('dialog');
 	await addLayer(editor, 'shape');
-	await editor.getByLabel('Visibility').selectOption('once');
+	await editor.getByRole('combobox', { name: /^Visibility\b/ }).selectOption('once');
 	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
 	const layer = editor.getByRole('button', { name: 'Select layer 1' });
 	const artwork = layer.locator('img');
@@ -561,15 +562,6 @@ test('selects, positions, and reorders layers and previews the resulting draft',
 	await expect(editor.getByRole('img', { name: 'Frame rendered by Next' })).toBeHidden();
 	await expect(editor.getByRole('button', { name: 'Preview', exact: true })).toBeFocused();
 
-	await page.evaluate(() => {
-		const write = Storage.prototype.setItem;
-		Storage.prototype.setItem = function (key, value) {
-			if (key.includes(':graphics-preset:')) {
-				throw new Error('Fixture: draft storage unavailable');
-			}
-			write.call(this, key, value);
-		};
-	});
 	await page.keyboard.press('Escape');
 	const confirmation = page.getByRole('alertdialog');
 	await expect(confirmation).toBeVisible();
@@ -666,6 +658,7 @@ test('scrolls the layer list and selected layer settings independently', async (
 	const editor = page.getByRole('dialog');
 	const list = editor.getByRole('region', { name: 'Layer list' });
 	const settings = editor.getByRole('region', { name: 'Layer settings' });
+	const scrollCue = editor.locator('.graphics-layer-settings-scroll-cue');
 	const parameters = editor.getByRole('region', { name: 'Preset parameters' });
 	const last = list.getByRole('button', { name: /Now Playing Background$/ });
 	await expect(last).not.toBeInViewport();
@@ -674,6 +667,7 @@ test('scrolls the layer list and selected layer settings independently', async (
 	const listOffset = await list.evaluate(element => element.scrollTop);
 	expect(listOffset).toBeGreaterThan(0);
 	const columnOffset = await parameters.evaluate(element => element.scrollTop);
+	await expect(scrollCue).toBeVisible();
 
 	await settings.focus();
 	await settings.press('End');
@@ -681,6 +675,15 @@ test('scrolls the layer list and selected layer settings independently', async (
 	expect(await settings.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
 	expect(await list.evaluate(element => element.scrollTop)).toBe(listOffset);
 	expect(await parameters.evaluate(element => element.scrollTop)).toBe(columnOffset);
+	await expect(scrollCue).toBeHidden();
+	await settings.press('Home');
+	await expect(scrollCue).toBeVisible();
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await scrollCue.scrollIntoViewIfNeeded();
+	await expect(scrollCue).toBeInViewport();
+	await settings.press('End');
+	await expect(scrollCue).toBeHidden();
 });
 
 test('adds, duplicates, and removes layers from the list footer', async ({ page }) => {

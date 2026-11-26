@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { SECONDS_PER_SCHEDULING_DAY, type TimelinePreview } from '@moirai/shared';
@@ -95,7 +96,7 @@ test('opens cause-specific editors without losing the channel draft', async ({ p
 	const reviewFiller = page.locator('#dead-air-diagnostic-filler-gap').getByRole('button', { name: 'Review filler', exact: true });
 	await reviewFiller.focus();
 	await page.keyboard.press('Enter');
-	const templateEditor = page.getByRole('dialog', { name: 'Template editor' });
+	const templateEditor = resourceEditor(page, 'template');
 	await expect(templateEditor).toBeVisible();
 	await expect(templateEditor.getByLabel('Template name')).toHaveValue(templateName);
 	await templateEditor.getByRole('button', { name: 'Close template editor', exact: true }).click();

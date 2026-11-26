@@ -3,11 +3,6 @@
 	min-width: 0;
 	gap: 18px;
 
-	.backup-intro p:last-child {
-		margin-bottom: 0;
-		color: var(--muted-strong);
-	}
-
 	.backup-policy-fields {
 		margin-bottom: 0;
 	}
@@ -22,23 +17,7 @@
 		background: rgba(8, 19, 29, 0.28);
 	}
 
-	.backup-section-header,
 	.backup-section-title {
-		display: flex;
-		align-items: center;
-		gap: 18px;
-		min-width: 0;
-	}
-
-	.backup-section-header {
-		justify-content: space-between;
-		flex-wrap: wrap;
-		gap: 20px;
-	}
-
-	.backup-section-title {
-		gap: 14px;
-
 		h3 {
 			margin: 0;
 		}

@@ -7,7 +7,7 @@ import { bindHelp } from './help.mjs';
 import { bindShell } from './shell.mjs';
 /* global document, window */
 import { editorSurface } from './pages.mjs';
-import { menuItems, actionIcon, programs } from './fixtures.mjs';
+import { menuItems, actionIcon, programs, syncEditorTitle } from './fixtures.mjs';
 import { bindLibrary } from './library-interactions.mjs';
 import { bindMediaSelection } from './media-selection.mjs';
 import { bindSettings } from './settings.mjs';
@@ -80,6 +80,7 @@ function bindEditor(form) {
 		update();
 	});
 	const update = () => {
+		syncEditorTitle(form);
 		reset.disabled = !dirty();
 		form.querySelector('[data-channel-schedule]').hidden = dirty();
 		form.querySelector('[data-channel-schedule-disabled]').hidden = !dirty();
@@ -178,7 +179,7 @@ export function bindInteractions() {
 	bindSequences(toast);
 	bindDomain(toast);
 	bindLanguages();
-	document.body.insertAdjacentHTML('beforeend', '<dialog id="editor-dialog" aria-labelledby="editor-title"></dialog><dialog class="confirm" role="alertdialog" id="confirm-dialog" aria-labelledby="confirm-title"></dialog><div class="toast-region"></div><div id="action-popover" popover class="popover-sample menu-live"></div>');
+	document.body.insertAdjacentHTML('beforeend', '<dialog id="editor-dialog" aria-labelledby="editor-title" tabindex="-1"></dialog><dialog class="confirm" role="alertdialog" id="confirm-dialog" aria-labelledby="confirm-title"></dialog><div class="toast-region"></div><div id="action-popover" popover class="popover-sample menu-live"></div>');
 	document.addEventListener('click', event => {
 		const picker = event.target.closest('[data-logo-pick]');
 		if (picker) {
@@ -191,7 +192,7 @@ export function bindInteractions() {
 		editor.innerHTML = editorSurface();
 		bindEditor(editor.querySelector('form'));
 		editor.showModal();
-		editor.querySelector('#channel-name').focus();
+		editor.focus({ preventScroll: true });
 	};
 	document.querySelectorAll('[data-open-editor]').forEach(button => button.addEventListener('click', openEditor));
 	document.querySelectorAll('[data-editor-form]').forEach(bindEditor);

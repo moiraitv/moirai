@@ -128,10 +128,6 @@
 		display: none;
 	}
 
-	.template-toolbar {
-		grid-template-columns: minmax(240px, 1fr) auto;
-	}
-
 	.template-schedule-main {
 		grid-template-columns: 1fr;
 	}
@@ -395,11 +391,6 @@
 
 	.templates-pagination > select {
 		justify-self: end;
-	}
-
-	.template-toolbar {
-		padding: 14px;
-		grid-template-columns: 1fr;
 	}
 
 	.draft-badge {

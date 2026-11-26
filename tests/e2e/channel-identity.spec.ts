@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
 
@@ -39,7 +40,7 @@ test('opens a channel editor link after a newer catalog request supersedes its i
 		await guideLoaded;
 		await expect(page.getByText('Channel not found. It may have been deleted.', { exact: true })).toBeHidden();
 		releaseLatest();
-		const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+		const editor = resourceEditor(page, 'channel');
 		await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(channel.name);
 	}
 	finally {
@@ -61,7 +62,7 @@ test('checks channel identity while typing and keeps mobile editor actions compa
 		created.push((await response.json()).id);
 	}
 	await page.goto(`/channels?edit=${created[0]}`);
-	const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const editor = resourceEditor(page, 'channel');
 	const number = editor.getByRole('textbox', { name: 'Number', exact: true });
 	await expect(number).toHaveAttribute('inputmode', 'decimal');
 	await expect(number).toHaveAttribute('aria-invalid', 'false');

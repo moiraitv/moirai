@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect } from '@playwright/test';
 import { test } from './documentation/fixture';
 import { seedLibrary, seedSchedule } from './documentation/seed';
@@ -8,7 +9,7 @@ test('creates libraries in a protected modal with reset, error recovery, and con
 	await authenticateAdministrator(page);
 	await page.goto('/libraries');
 	await page.getByRole('button', { name: 'Add Library', exact: true }).first().click();
-	const dialog = page.getByRole('dialog', { name: 'Add Library', exact: true });
+	const dialog = resourceEditor(page, 'library');
 	const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
 	await expect(name).toBeFocused();
 	await page.setViewportSize({ width: 390, height: 600 });
@@ -116,7 +117,7 @@ test('opens linked channels directly and rejects invalid usage requests', async 
 	await page.getByRole('button', { name: /^Used by/ }).click();
 	await page.getByRole('link', { name: 'Linked channel' }).click();
 	await expect(page).toHaveURL(new RegExp(`/channels/${channel.id}`));
-	await expect(page.getByRole('dialog', { name: 'Edit Channel' }).getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Linked channel');
+	await expect(resourceEditor(page, 'channel').getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Linked channel');
 	await page.getByRole('button', { name: 'Close channel editor' }).click();
 	await expect(page).toHaveURL(/\/channels$/);
 	await page.goto(`/channels?edit=${randomUUID()}`);
@@ -145,7 +146,7 @@ for (const dirtyOwner of ['template', 'channel schedule'] as const) {
 		let editor;
 		if (dirtyOwner === 'template') {
 			await schedule.getByRole('button', { name: 'Edit Evening Cinema Day', exact: true }).click();
-			editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+			editor = resourceEditor(page, 'template');
 			await editor.getByRole('textbox', { name: 'Template name', exact: true }).fill('Unsaved template');
 		}
 		else {
@@ -205,7 +206,7 @@ test('dismisses the nested program after accepted usage navigation between templ
 	await confirmation.getByRole('button', { name: /Discard/ }).click();
 	await expect(page).toHaveURL(new RegExp(`/schedules/templates/${destination.id}$`));
 	await expect(program).toHaveCount(0);
-	const editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const editor = resourceEditor(page, 'template');
 	await expect(editor.getByRole('textbox', { name: 'Template name', exact: true })).toHaveValue('Destination template');
 	await editor.getByRole('textbox', { name: 'Template name', exact: true }).fill('Editable destination');
 	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
@@ -217,7 +218,7 @@ test('fits the External Media label and extends the Program type divider through
 	await authenticateAdministrator(page);
 	await page.goto('/schedules/programs/new');
 
-	const editor = page.getByRole('dialog', { name: 'Create Program' });
+	const editor = resourceEditor(page, 'program');
 	const types = editor.getByRole('radiogroup', { name: 'Program type' });
 	const external = types.getByText('External Media', { exact: true });
 	const name = editor.getByRole('textbox', { name: /^Name\b/u });
@@ -475,13 +476,13 @@ for (const cached of [false, true]) {
 		try {
 			await page.getByRole('link', { name: 'Current channel', exact: true }).click();
 			await expect.poll(() => requestedRefresh).toBe(true);
-			await expect(page.getByRole('dialog', { name: 'Edit Channel' })).toHaveCount(0);
+			await expect(resourceEditor(page, 'channel')).toHaveCount(0);
 			await expect(page.getByText('Channel not found. It may have been deleted.')).toHaveCount(0);
 		}
 		finally {
 			releaseRefresh();
 		}
-		await expect(page.getByRole('dialog', { name: 'Edit Channel' }).getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Current channel');
+		await expect(resourceEditor(page, 'channel').getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('Current channel');
 	});
 }
 

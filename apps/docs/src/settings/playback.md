@@ -7,7 +7,7 @@ contextual: true
 
 # Playback settings
 
-Open **Settings → Playback** to adjust stream capacity, audio selection defaults, filler, and viewing preferences.
+Open **Settings** and select the **Playback** tab to adjust stream capacity, audio selection defaults, filler, and viewing preferences.
 
 ![Moirai playback settings](/screenshots/settings.png)
 

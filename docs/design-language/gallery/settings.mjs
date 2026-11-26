@@ -1,12 +1,12 @@
 import { helpButton } from './help.mjs';
 /* global document, window */
 import { bindTwoStep } from './two-step.mjs';
-import { field, select, icon } from './fixtures.mjs';
+import { actionIcon, field, select, icon } from './fixtures.mjs';
 
 /** Render working settings tabs with retained drafts and saved-value disclosures. */
 export function settingsLayout() {
-	const sections = [['playback', 'Playback'], ['ai', 'AI'], ['backups', 'Backups']];
-	return `<div data-settings><div class="tabs settings-tabs" role="tablist" aria-label="Settings sections">${sections.map(([id, label], index) => `<button id="${id}-tab" role="tab" aria-controls="${id}-panel" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${label}<span data-dirty hidden aria-label="Unsaved changes">●</span></button>`).join('')}</div>
+	const sections = [['playback', 'Playback', 'monitor-play'], ['ai', 'AI', 'brain-circuit'], ['backups', 'Backups', 'database']];
+	return `<div data-settings><div class="tabs settings-tabs" role="tablist" aria-label="Settings sections">${sections.map(([id, label, glyph], index) => `<button id="${id}-tab" role="tab" aria-controls="${id}-panel" aria-selected="${index === 0}" tabindex="${index === 0 ? 0 : -1}">${actionIcon(glyph)}${label}<span data-dirty hidden aria-label="Unsaved changes">●</span></button>`).join('')}</div>
 	<section id="playback-panel" role="tabpanel" aria-labelledby="playback-tab" tabindex="0">
 	<div class="panel settings-readiness"><div class="settings-readiness-title"><span class="pill success">Ready</span><strong>2 / 4 streams active</strong>${settingsHelp('Playback status')}</div><div class="row settings-readiness-actions"><button type="button" data-refresh-status>${icon('refresh-cw')}Refresh Status</button><button type="button" data-engine-toggle aria-expanded="false" aria-controls="settings-engine-details" aria-describedby="settings-engine-details">Engine details${icon('chevron-down')}</button></div><div id="settings-engine-details" popover="auto" role="tooltip"><span>Engine version · local fixture</span><code>Contract revision · local fixture</code></div></div>
 	<div class="stack settings-form"><section class="panel" data-settings-section>${settingsHeading('Playback capacity', 'monitor-play', 'Set how many channel streams can play at once.')}<label>Maximum active channel sessions<input type="number" value="4" min="1" max="32" required><small>Additional tune requests receive a retryable capacity response. Default: 4.</small></label></section>

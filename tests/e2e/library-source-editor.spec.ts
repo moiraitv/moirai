@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test, type Page } from '@playwright/test';
 import type { MediaServer } from '@moirai/shared';
 import { authenticateAdministrator } from './authentication';
@@ -15,7 +16,7 @@ async function openLibrary(page: Page) {
 	await authenticateAdministrator(page);
 	await page.route('**/api/v1/media-servers', (route) => route.fulfill({ json: [] }));
 	await page.goto('/libraries/new');
-	const editor = page.getByRole('dialog', { name: 'Add Library', exact: true });
+	const editor = resourceEditor(page, 'library');
 	await editor.getByLabel('Name', { exact: true }).fill('My Movies');
 	return editor;
 }
@@ -86,7 +87,7 @@ for (const provider of ['Jellyfin', 'Emby'] as const) {
 		const dialogNode = await editor.elementHandle();
 		await editor.getByRole('button', { name: 'Add and Scan', exact: true }).click();
 		await expect(page).toHaveURL(`/libraries/${libraryId}/settings`);
-		const savedEditor = page.getByRole('dialog', { name: 'Library settings for My Movies', exact: true });
+		const savedEditor = resourceEditor(page, 'library');
 		await expect(savedEditor.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
 		expect(await dialogNode!.evaluate(node => node.isConnected)).toBe(true);
 		await expect(savedEditor.getByRole('combobox', { name: 'Remote library', exact: true })).toHaveValue('films');
@@ -98,7 +99,7 @@ for (const provider of ['Jellyfin', 'Emby'] as const) {
 		await page.reload();
 		await page.getByRole('link', { name: 'Libraries', exact: true }).click();
 		await page.getByRole('button', { name: 'Add Library', exact: true }).first().click();
-		const nextEditor = page.getByRole('dialog', { name: 'Add Library', exact: true });
+		const nextEditor = resourceEditor(page, 'library');
 		await expect(nextEditor.getByLabel('Name', { exact: true })).toHaveValue('');
 		await expect(nextEditor.getByRole('status').filter({ hasText: 'Previous draft restored' })).toHaveCount(0);
 	});
@@ -245,7 +246,7 @@ for (const discovery of ['offline', 'missing the attached library'] as const) {
 				: pathname.endsWith('/media') ? { entries: [], groups: [], items: [], navigation: [], pagination: { page: 1, pageSize: 100, totalEntries: 0, totalPages: 0 } } : [] });
 		});
 		await page.goto(`/libraries/${id}/settings`);
-		const editor = page.getByRole('dialog', { name: /^Library settings for/ });
+		const editor = resourceEditor(page, 'library');
 		if (discovery === 'offline') {
 			await expect(editor.getByRole('alert').filter({ hasText: 'Synthetic offline server' })).toBeVisible();
 		}
@@ -323,7 +324,7 @@ test('protects and saves a replacement server when both servers use the same rem
 			: pathname.endsWith('/media') ? { entries: [], groups: [], items: [], navigation: [], pagination: { page: 1, pageSize: 100, totalEntries: 0, totalPages: 0 } } : [] });
 	});
 	await page.goto(`/libraries/${id}/settings`);
-	const editor = page.getByRole('dialog', { name: 'Library settings for Films', exact: true });
+	const editor = resourceEditor(page, 'library');
 	const selector = editor.getByRole('combobox', { name: 'Server', exact: true });
 	const remote = editor.getByRole('combobox', { name: 'Remote library', exact: true });
 	const save = editor.getByRole('button', { name: 'Save', exact: true });
@@ -385,7 +386,7 @@ test('saves and closes a remote-source draft from the unsaved-changes prompt', a
 			: pathname.endsWith('/media') ? { entries: [], groups: [], items: [], navigation: [], pagination: { page: 1, pageSize: 100, totalEntries: 0, totalPages: 0 } } : [] });
 	});
 	await page.goto(`/libraries/${id}/settings`);
-	const editor = page.getByRole('dialog', { name: 'Library settings for Films', exact: true });
+	const editor = resourceEditor(page, 'library');
 	const selector = editor.getByRole('combobox', { name: 'Server', exact: true });
 	const remote = editor.getByRole('combobox', { name: 'Remote library', exact: true });
 	const save = editor.getByRole('button', { name: 'Save', exact: true });

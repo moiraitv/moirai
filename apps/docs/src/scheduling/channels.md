@@ -34,7 +34,7 @@ If a logo or fallback upload fails after the channel is saved, the error identif
 ## Lineup: identity and schedule
 
 - **Number** identifies the ![](/icons/tv-minimal.svg) Channel in the lineup. As you type, the editor shows up to three existing channels matching the number prefix and flags a number already in use. Numbers must be distinct; choose stable values because IPTV applications may use them when organizing favorites.
-- **Name** is the viewer-facing name.
+- Edit the viewer-facing **Name** in the title bar beside the pencil, then choose **Save**.
 - **Group** provides a category for the lineup, such as “Movies.” Choose a suggested existing group as you type, or enter a new one. How groups appear depends on the IPTV client.
 - **Manage Layered Schedule** opens the ![](/icons/tv-minimal-play.svg) [Channel Schedule](/scheduling/channel-schedules), where you assign ![](/icons/calendar-range.svg) Templates and conditions. Save a new or changed ![](/icons/tv-minimal.svg) Channel first; the schedule link is disabled while the profile has pending changes.
 

@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { waitForLibraryScan } from './library-scan';
@@ -107,7 +108,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(scanStartedToast).toBeVisible();
 	await expect(scanStartedToast).toBeHidden({ timeout: 7000 });
 	await settingsButton.click();
-	const librarySettings = page.getByRole('dialog', { name: `Library settings for ${libraryName}` });
+	const librarySettings = resourceEditor(page, 'library');
 	await expect(librarySettings.getByLabel('Name')).toHaveValue(libraryName);
 	const saveLibrarySettings = librarySettings.getByRole('button', { name: 'Save', exact: true });
 	const resetLibrarySettings = librarySettings.getByRole('button', { name: 'Reset', exact: true });
@@ -889,7 +890,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await page.addStyleTag({ content: '.modal, .modal-backdrop { display: none !important; }' });
 	await expect(page.getByRole('heading', { name: 'No templates yet' })).toBeVisible();
 	await page.getByRole('link', { name: 'Create Your First Template' }).click();
-	await expect(page.getByRole('dialog', { name: 'Template editor' })).toBeVisible();
+	await expect(resourceEditor(page, 'template')).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
 	await expect(page.getByRole('button', { name: 'Delete Template' })).toHaveCount(0);
 	await page.setViewportSize({ width: 1440, height: 900 });
@@ -967,7 +968,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	const unsavedTemplateName = `${templateName} Draft`;
 	await page.getByLabel('Template name').fill(unsavedTemplateName);
 	await page.getByRole('button', { name: `Edit ${programName}` }).click();
-	const nestedProgramEditor = page.getByRole('dialog', { name: 'Edit Program' });
+	const nestedProgramEditor = resourceEditor(page, 'program');
 	await expect(nestedProgramEditor).toBeVisible();
 	await expect(nestedProgramEditor.getByRole('button', { name: 'Delete Program' })).toHaveCount(0);
 	await nestedProgramEditor.getByLabel('Name').fill(`${programName} Quick Edit`);
@@ -1001,7 +1002,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await page.getByRole('button', { name: /^(?:Add|Save)$/u, exact: true }).click();
 	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(page).toHaveURL(/\/schedules\/templates$/);
-	await expect(page.getByRole('dialog', { name: 'Template editor', exact: true })).toBeHidden();
+	await expect(resourceEditor(page, 'template')).toBeHidden();
 	await expect(page.locator('.notice.error')).toHaveCount(0);
 	await page.getByRole('link', { name: `Edit ${templateName}`, exact: true }).click();
 	await page.reload();
@@ -1067,7 +1068,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	const conditionalLayer = page.locator('.schedule-layer.conditional');
 	await expect(conditionalLayer.getByRole('button', { name: /Edit/ })).toHaveCount(0);
 	await page.getByRole('button', { name: `Edit ${templateName}` }).click();
-	const nestedTemplateEditor = page.getByRole('dialog', { name: 'Template editor' });
+	const nestedTemplateEditor = resourceEditor(page, 'template');
 	await expect(nestedTemplateEditor).toBeVisible();
 	await expect(nestedTemplateEditor.getByRole('button', { name: 'Delete Template' })).toHaveCount(0);
 	const quickTemplateName = `${templateName} Quick Edit`;
@@ -1397,7 +1398,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 			.evaluate((element) => getComputedStyle(element).getPropertyValue('--program-color').trim()),
 	).toBe(editorColor);
 	await templateRow.locator('.template-row-duration').click();
-	await expect(page.getByRole('dialog', { name: 'Template editor' })).toBeVisible();
+	await expect(resourceEditor(page, 'template')).toBeVisible();
 	await page.getByRole('button', { name: 'Close template editor' }).click();
 	await expect(templateRow).toBeVisible();
 	await page.getByRole('searchbox', { name: 'Search templates' }).fill(templateName);

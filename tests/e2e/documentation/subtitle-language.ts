@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect } from '@playwright/test';
 import { test } from './fixture';
 import { seedSchedule } from './seed';
@@ -21,7 +22,7 @@ test('subtitle language loading protects edited values while preserving saved al
 	});
 	try {
 		await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
-		const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+		const editor = resourceEditor(page, 'channel');
 		const language = editor.getByRole('combobox', { name: 'Specific subtitle language', exact: true });
 		const name = editor.getByRole('textbox', { name: 'Name', exact: true });
 		const save = editor.getByRole('button', { name: 'Save', exact: true });
@@ -72,7 +73,7 @@ test('subtitle language loading cannot restore a cleared rule', async ({ page, d
 	await seedSchedule(page, documentationServer.directory);
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const editor = resourceEditor(page, 'channel');
 	let release!: () => void;
 	const pending = new Promise<void>(resolve => {
 		release = resolve;

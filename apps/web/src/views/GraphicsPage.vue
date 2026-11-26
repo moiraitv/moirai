@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
-import { ArrowDown, ArrowUp, Braces, Clock3, CloudSun, Copy, Eye, EyeOff, Image, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
+import { ArrowDown, ArrowUp, Braces, Clock3, CloudSun, Copy, Eye, EyeOff, Image, Layers, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
 import { emptyGraphicsContext, graphicsDraftSchema, graphicsExampleIds, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
 import { isMap, isSeq } from 'yaml';
 import { ApiError, api, request } from '../api';
@@ -25,11 +25,14 @@ import { useResourceDraft } from '../composables/useResourceDraft';
 import type { CustomGraphicsSummary, WeatherSourceSummary } from '@moirai/shared';
 import CustomGraphicsPanel from '../components/graphics/CustomGraphicsPanel.vue';
 import GraphicsLayerInspector from '../components/graphics/GraphicsLayerInspector.vue';
+import GraphicsLayerSettings from '../components/graphics/GraphicsLayerSettings.vue';
 import GraphicsValuesInspector from '../components/graphics/GraphicsValuesInspector.vue';
 import LoadingState from '../components/LoadingState.vue';
+import PageHelpButton from '../components/PageHelpButton.vue';
 import PageHeader from '../components/PageHeader.vue';
 import SettingsTabs from '../components/SettingsTabs.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../components/ResourceEditorTitle.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import TwoStepActionButton from '../components/TwoStepActionButton.vue';
 
@@ -49,8 +52,8 @@ const route = useRoute();
 const router = useRouter();
 /** Keep existing preset routes and expose the library at a distinct URL. */
 const tabs = [
-	{ id: 'presets', label: 'Graphics Presets', to: '/graphics' },
-	{ id: 'custom', label: 'Custom Layers', to: '/graphics/custom-layers' },
+	{ id: 'presets', label: 'Graphics Presets', icon: Layers, to: '/graphics' },
+	{ id: 'custom', label: 'Custom Layers', icon: Braces, to: '/graphics/custom-layers' },
 ];
 const activeTab = computed({
 	get: () => route.meta.customGraphics ? 'custom' : 'presets',
@@ -694,11 +697,10 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 		<div v-if="editing && activeTab === 'presets'" class="moirai-dialog-backdrop" @click.self="close">
 			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal graphics-editor" role="dialog" aria-modal="true" aria-labelledby="graphics-editor-title" @submit.prevent="save()" @keydown.esc="dismissValues">
 				<ResourceEditorHeader close-label="Close graphics preset" :disabled="busy" @close="close">
-					<h2 id="graphics-editor-title" :class="{ 'sr-only': !protectedPreset && (active || route.params.id === 'new') }">{{ name.trim() || 'New Graphics Preset' }}</h2>
-					<label v-if="!protectedPreset && (active || route.params.id === 'new')" class="graphics-title-field">
-						<Pencil :size="16" aria-hidden="true" />
-						<input v-model="name" class="graphics-title-input" type="text" aria-label="Name" placeholder="New Graphics Preset" maxlength="120" required :disabled="busy" />
-					</label>
+					<ResourceEditorTitle
+						v-model="name" heading-id="graphics-editor-title" fallback="New Graphics Preset"
+						:editable="!protectedPreset && Boolean(active || route.params.id === 'new')" :focus-on-create="route.params.id === 'new'" :disabled="busy" maxlength="120" required
+					/>
 					<template v-if="active || route.params.id === 'new'" #actions>
 						<div class="graphics-mode" role="group" aria-label="Editing mode">
 							<button type="button" :aria-pressed="mode === 'visual'" :disabled="busy || !draft.data" @click="mode = 'visual'">Visual</button>
@@ -793,10 +795,10 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 										</div>
 									</div>
 								</div>
-								<div v-if="currentLayer" :key="currentLayer.id" class="graphics-layer-settings-scroll" role="region" aria-label="Layer settings" tabindex="0">
+								<GraphicsLayerSettings v-if="currentLayer" :key="currentLayer.id">
 									<p v-if="customLayoutNotice" class="notice warning" role="status">{{ customLayoutNotice }}</p>
 									<GraphicsLayerInspector :layer="currentLayer" :layers="layerStack" :assets="assets" :disabled="protectedPreset" :weather-sources="weatherSources" :weather-sources-error="weatherSourcesError" :custom-layers="customLayers" @retry-weather-sources="loadWeatherSources" @patch="patchLayer($event)" @upload-media="upload" />
-								</div>
+								</GraphicsLayerSettings>
 							</section>
 							<p v-if="draft.error" class="notice error" role="alert">{{ draft.error }}</p>
 							<p v-else-if="!valid && name.trim()" class="notice error" role="alert">Check the referenced media and fonts.</p>
@@ -821,8 +823,16 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 					:draft-warning="retained.warning.value" :draft-restored="retained.recovered.value" resource-type="Graphics Preset"
 					:show-delete="Boolean(active)" :busy="busy" :saving="saving" :reset-disabled="!dirty" :save-disabled="!valid || (!newPreset && !dirty)"
 					save-submits @close="close" @reset="reset" @delete="remove"
-				/>
-				<footer v-else class="resource-editor-action-bar"><button v-if="active" type="button" class="button secondary" @click="openEditor('new', active.id)"><Copy :size="18" /> Duplicate</button></footer>
+				>
+					<template #help><PageHelpButton label="Graphics Presets" topic-id="playback.graphics" /></template>
+				</ResourceEditorActionBar>
+				<footer v-else-if="active" class="resource-editor-action-bar">
+					<button class="button secondary" type="button" @click="close">Close</button>
+					<div class="resource-editor-save-actions">
+						<PageHelpButton label="Graphics Presets" topic-id="playback.graphics" />
+						<button type="button" class="button secondary" @click="openEditor('new', active.id)"><Copy :size="18" aria-hidden="true" />Duplicate</button>
+					</div>
+				</footer>
 			</form>
 		</div>
 	</div>

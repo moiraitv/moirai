@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect, test } from '@playwright/test';
 import { schedulingProgramSchema, scheduleTemplateSchema } from '@moirai/shared/api-contracts';
 import { SECONDS_PER_SCHEDULING_DAY } from '@moirai/shared';
@@ -40,9 +41,9 @@ test('profiles large scheduling catalogs and program editor navigation', async (
 	await expect(page).toHaveURL(/q=Program\+49/);
 	await page.locator('.program-management-identity').first().click();
 	await page.locator('.program-inspector').getByRole('link', { name: 'Edit Program', exact: true }).click();
-	await expect(page.getByRole('dialog', { name: 'Edit Program' })).toBeVisible();
+	await expect(resourceEditor(page, 'program')).toBeVisible();
 	await page.getByRole('button', { name: 'Close program editor' }).click();
-	await expect(page.getByRole('dialog', { name: 'Edit Program' })).toBeHidden();
+	await expect(resourceEditor(page, 'program')).toBeHidden();
 	samples.push({ filterAndEditor: performance.now() - start });
 	console.log(JSON.stringify({ catalogs: samples, errors }));
 	await saveProfile(testInfo, 'catalog-profile', { samples, errors });

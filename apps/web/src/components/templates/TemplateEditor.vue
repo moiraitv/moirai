@@ -40,6 +40,7 @@ import LoadingState from '../LoadingState.vue';
 import AnimatedDisclosure from '../AnimatedDisclosure.vue';
 import ResourceEditorActionBar from '../ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../ResourceEditorTitle.vue';
 import TwoStepActionButton from '../TwoStepActionButton.vue';
 import ProgramsPage from '../../views/ProgramsPage.vue';
 import { cloneContractValue } from '../../reactive-clone';
@@ -316,6 +317,14 @@ async function loadDraft(restore = true): Promise<void> {
 /** Mark the materialized preview stale after authored settings change. */
 function markChanged(): void {
 	previewStale.value = preview.value !== null;
+}
+
+/** Rename the draft and invalidate any preview prepared for its previous state. */
+function renameTemplate(name: string): void {
+	if (draft.value) {
+		draft.value.name = name;
+		markChanged();
+	}
 }
 
 /** Describe placement for display or diagnostics. */
@@ -924,10 +933,14 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 			:class="{ 'nested-modal-backdrop': embedded }"
 			@click.self="closeEditor"
 		>
-			<div v-modal-focus="{ escape: closeEditor }" class="moirai-dialog scheduling-workspace-modal template-workspace" role="dialog" aria-modal="true" aria-label="Template editor">
+			<div v-modal-focus="{ escape: closeEditor }" class="moirai-dialog scheduling-workspace-modal template-workspace" role="dialog" aria-modal="true" aria-labelledby="template-editor-title">
 				<ResourceEditorHeader close-label="Close template editor" :disabled="saving || deleting || restoringDraft" @close="closeEditor">
 					<p class="eyebrow">{{ !draft ? 'Template editor' : editingId ? 'Edit template' : 'New template' }}</p>
-					<div class="resource-editor-title-with-help"><h2>{{ !draft ? 'Loading Template' : editingId ? draft.name : 'Create Template' }}</h2><PageHelpButton label="Templates" topic-id="scheduling.templates" /></div>
+					<ResourceEditorTitle
+						:model-value="draft?.name ?? ''" heading-id="template-editor-title" label="Template name"
+						:fallback="!draft ? 'Loading Template' : editingId ? 'Edit Template' : 'Create Template'" :editable="Boolean(draft)"
+						:focus-on-create="!editingId" :disabled="saving || deleting || restoringDraft" autocapitalize="words" @update:model-value="renameTemplate"
+					/>
 				</ResourceEditorHeader>
 				<LoadingState v-if="!draft" label="Loading template editor…" />
 				<template v-else>
@@ -936,12 +949,8 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 
 						<div class="scheduling-workspace-scroll">
 							<ResourceUsage kind="template" :resource-id="editingId ?? undefined">
-								<section class="template-toolbar">
-									<label class="resource-primary-field">
-										<span>Template name</span>
-										<input v-model="draft.name" aria-label="Template name" autocapitalize="words" @input="markChanged" />
-									</label>
-									<span v-if="hasPendingSave" class="draft-badge">Unsaved changes</span>
+								<section v-if="hasPendingSave" class="template-toolbar">
+									<span class="draft-badge">Unsaved changes</span>
 								</section>
 								<TemplateTimelineEditor
 									ref="timelineEditor"
@@ -1222,22 +1231,24 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 							@refresh="refreshPreviewNow"
 						/>
 					</div>
-					<ResourceEditorActionBar
-						:pending="hasPendingSave" :draft-warning="draftWarning" :draft-restored="retained.recovered.value"
-						:save-label="editingId ? 'Save' : 'Add'" resource-type="Template"
-						:validation-message="error"
-						:show-delete="!embedded && Boolean(editingId)"
-						:busy="saving || deleting || restoringDraft"
-						:deleting="deleting"
-						:reset-disabled="!isDirty"
-						:save-disabled="templateSaveDisabled"
-						:saving="saving"
-						@close="closeEditor"
-						@delete="deleteTemplate"
-						@reset="resetTemplate"
-						@save="save"
-					/>
 				</template>
+				<ResourceEditorActionBar
+					:show-draft-actions="Boolean(draft)" :pending="hasPendingSave" :draft-warning="draftWarning" :draft-restored="retained.recovered.value"
+					:save-label="editingId ? 'Save' : 'Add'" resource-type="Template"
+					:validation-message="error"
+					:show-delete="!embedded && Boolean(editingId)"
+					:busy="saving || deleting || restoringDraft"
+					:deleting="deleting"
+					:reset-disabled="!isDirty"
+					:save-disabled="templateSaveDisabled"
+					:saving="saving"
+					@close="closeEditor"
+					@delete="deleteTemplate"
+					@reset="resetTemplate"
+					@save="save"
+				>
+					<template #help><PageHelpButton label="Templates" topic-id="scheduling.templates" /></template>
+				</ResourceEditorActionBar>
 			</div>
 		</div>
 		<Teleport to="body">

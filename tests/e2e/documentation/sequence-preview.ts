@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { test } from './fixture';
@@ -23,7 +24,7 @@ test('previews sequence drafts and saved guides without refreshing for a rename'
 	await expect(preview.locator('.sequence-guide-segment').first()).toBeVisible();
 	await expect(preview.getByRole('status')).toHaveCount(0);
 	const initial = requests;
-	await page.getByPlaceholder('e.g. Evening Lineup').fill('Renamed Sequence');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Renamed Sequence');
 	await page.waitForTimeout(700);
 	expect(requests).toBe(initial);
 	const scroll = preview.locator('.sequence-guide-scroll');
@@ -81,7 +82,7 @@ test('creates and previews a Sequence without crypto.randomUUID', async ({ page,
 	});
 	await page.goto('/schedules/programs/new');
 	await page.getByRole('radio', { name: /^Sequence/u }).check();
-	await page.getByPlaceholder('e.g. Evening Lineup').fill('HTTP Sequence');
+	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('HTTP Sequence');
 	await page.getByRole('button', { name: 'Add Step', exact: true }).click();
 	await page.locator('.sequence-entry select').first().selectOption(sequenceProgramIds[0]!);
 	await expect(page.locator('.sequence-guide-segment').first()).toBeAttached();

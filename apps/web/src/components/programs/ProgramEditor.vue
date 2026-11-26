@@ -34,6 +34,7 @@ import { cloneContractValue } from '../../reactive-clone';
 import LoadingState from '../../components/LoadingState.vue';
 import ResourceEditorActionBar from '../../components/ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../ResourceEditorTitle.vue';
 import { mediaGroupSubtitle, mediaItemSubtitle } from '../../media-labels';
 import { useLibrariesStore } from '../../stores/libraries';
 import { useChannelsStore } from '../../stores/channels';
@@ -1140,14 +1141,17 @@ watch(() => [form.type, form.sourceType], () => {
 					<p class="eyebrow">
 						{{ !editorReady ? 'Program editor' : editingId ? form.type === 'external-media' ? 'Edit external media' : `Edit ${form.type} rule` : 'New program' }}
 					</p>
-					<div class="resource-editor-title-with-help"><h2 id="program-editor-title">
-						{{ initialLoading ? 'Loading Program' : editingId ? 'Edit Program' : 'Create Program' }}
-					</h2><PageHelpButton label="Programs" topic-id="scheduling.programs" /></div>
-					<p v-if="editorReady">
+					<ResourceEditorTitle
+						:model-value="editorReady ? form.name : ''" heading-id="program-editor-title"
+						:fallback="initialLoading ? 'Loading Program' : editingId ? 'Edit Program' : 'Create Program'"
+						:editable="editorReady" :focus-on-create="!editingId" :disabled="saving || deleting" autocapitalize="words" required
+						:aria-describedby="form.type === 'external-media' ? 'program-editor-description' : undefined" @update:model-value="form.name = $event"
+					/>
+					<p v-if="editorReady" id="program-editor-description">
 						{{
 							form.type === 'content'
 								? 'Define what content can play and how it should be selected.'
-								: form.type === 'theme' ? 'Find media matching a theme in a target library.' : form.type === 'similarity' ? 'Select related media from a Specific media items or AI Program.' : form.type === 'external-media' ? 'Schedule a video file or live feed from a URL.' : 'Arrange reusable programs in a custom repeating order.'
+								: form.type === 'theme' ? 'Find media matching a theme in a target library.' : form.type === 'similarity' ? 'Select related media from a Specific media items or AI Program.' : form.type === 'external-media' ? 'Schedule a video file or live feed from a URL. The name appears in the guide.' : 'Arrange reusable programs in a custom repeating order.'
 						}}
 					</p>
 				</ResourceEditorHeader>
@@ -1162,20 +1166,6 @@ watch(() => [form.type, form.sourceType], () => {
 						<ProgramTypeRail v-model="form.type" :disabled="Boolean(editingId)" />
 						<div class="program-editor-main">
 							<p v-if="error" class="notice error">{{ error }}</p>
-							<label class="program-name-field resource-primary-field">
-								<span>Name</span>
-								<small>{{ form.type === 'external-media' ? 'This name appears in the guide.' : `A descriptive name for this ${form.type} rule.` }}</small>
-								<input
-									v-model="form.name"
-									autocapitalize="words"
-									required
-									:placeholder="
-										form.type === 'external-media' ? 'e.g., Driveway Camera'
-										: form.type === 'content' ? 'e.g. Primetime Movies' : 'e.g. Evening Lineup'
-									"
-								/>
-							</label>
-
 							<template v-if="form.type === 'content'">
 								<section class="program-editor-section">
 									<div class="program-section-heading">
@@ -1320,7 +1310,7 @@ watch(() => [form.type, form.sourceType], () => {
 					</div></ResourceUsage>
 				</div>
 				<ResourceEditorActionBar
-					v-if="editorReady" :pending="!editingId || isDirty" :save-label="editingId ? 'Save' : 'Add'"
+					:show-draft-actions="editorReady" :pending="!editingId || isDirty" :save-label="editingId ? 'Save' : 'Add'"
 					:draft-warning="aiDraft.warning.value" :draft-restored="aiDraft.recovered.value"
 					resource-type="Program" :show-delete="!embedded && Boolean(editingId)"
 					:validation-message="subtitlesInvalid ? 'Complete the specific subtitle rules before saving.' : !metadataValid ? 'Correct the metadata keys before saving.' : ''"
@@ -1329,7 +1319,9 @@ watch(() => [form.type, form.sourceType], () => {
 					:saving="saving" save-submits
 					@close="closeEditor"
 					@delete="deleteProgram" @reset="resetProgram"
-				/>
+				>
+					<template #help><PageHelpButton label="Programs" topic-id="scheduling.programs" /></template>
+				</ResourceEditorActionBar>
 			</form>
 		</div>
 		<MediaSelectionDrawer

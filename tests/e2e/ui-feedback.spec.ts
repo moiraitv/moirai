@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect } from '@playwright/test';
 import { test } from './documentation/fixture';
 import { authenticateAdministrator } from './authentication';
@@ -40,7 +41,7 @@ test('retries music-video credit template loading without changing the channel d
 		? route.fulfill({ status: 503, json: { message: 'Credits unavailable' } })
 		: route.continue());
 	await page.goto('/channels/new');
-	const dialog = page.getByRole('dialog', { name: 'Create Channel', exact: true });
+	const dialog = resourceEditor(page, 'channel');
 	await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Retained credit draft');
 	await dialog.getByRole('button', { name: /Video & audio settings/ }).click();
 	await dialog.getByRole('switch', { name: 'Music video credits', exact: true }).click();
@@ -63,7 +64,7 @@ test('retries contextual help while retaining its owning editor', async ({ page 
 			'channels.manage': { id: 'channels.manage', title: 'Channels', description: 'Channel guidance', html: '<p>Recovered guidance</p>', fullPath: '/help/scheduling/channels.html', reviewStatus: 'needs-review' },
 		} } }));
 	await page.goto('/channels/new');
-	const dialog = page.getByRole('dialog', { name: 'Create Channel', exact: true });
+	const dialog = resourceEditor(page, 'channel');
 	await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Help draft');
 	await dialog.getByRole('button', { name: 'Help with Channels', exact: true }).click();
 	const help = page.locator('.help-drawer');

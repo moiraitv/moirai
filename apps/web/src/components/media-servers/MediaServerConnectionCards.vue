@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
 	typeKey?: string;
 	disabled?: boolean;
 	autoTest?: boolean;
+	hideName?: boolean;
 }>(), { saved: undefined, typeKey: 'movies', disabled: false, autoTest: false });
 const form = defineModel<MediaServerCreate>({ required: true });
 const emit = defineEmits<{
@@ -55,7 +56,7 @@ defineExpose({ testConnection });
 <template>
 	<EditorCard title="Server" :description="$slots['server-selector'] ? 'Choose an existing server or add a new one.' : saved ? 'Update this shared server connection.' : 'Add a shared media server connection.'" :icon="Server">
 		<slot name="server-selector" />
-		<label :class="{ 'span-2': !$slots['server-selector'] }"><span>Server name</span><input v-model="form.name" :disabled="disabled" maxlength="120" :placeholder="`e.g. Home ${form.provider === 'plex' ? 'Plex' : form.provider === 'jellyfin' ? 'Jellyfin' : 'Emby'}`" /></label>
+		<label v-if="!hideName" :class="{ 'span-2': !$slots['server-selector'] }"><span>Server name</span><input v-model="form.name" :disabled="disabled" maxlength="120" :placeholder="`e.g. Home ${form.provider === 'plex' ? 'Plex' : form.provider === 'jellyfin' ? 'Jellyfin' : 'Emby'}`" /></label>
 		<div class="span-2 source-editor-address-row">
 			<label><span>Server address</span><input v-model="form.baseUrl" :disabled="disabled" type="url" autocapitalize="off" placeholder="https://media.example:32400" /></label>
 			<label class="source-editor-tls"><input v-model="form.allowInsecureTls" :disabled="disabled" type="checkbox" role="switch" /><span>Allow untrusted certificate<small>Use this if your server has a self-signed certificate.</small></span></label>

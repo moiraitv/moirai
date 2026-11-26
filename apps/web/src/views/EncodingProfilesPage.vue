@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { duplicateResourceName } from '../duplicate-resource-name';
 import { useResourceDraft } from '../composables/useResourceDraft';
 import { useRoute } from 'vue-router';
 import { readWithRetry } from '../read-recovery';
@@ -16,6 +17,7 @@ import { closeUnsavedEditor } from '../unsaved-editor';
 import ManagementPageHeader from '../components/ManagementPageHeader.vue';
 import LoadingState from '../components/LoadingState.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../components/ResourceEditorTitle.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import EncodingSettingsEditor from '../components/EncodingSettingsEditor.vue';
 import { useHardwareAccelerationPrediction } from '../channel-acceleration';
@@ -39,7 +41,6 @@ const displayProfiles = computed(() => [...profiles.value].sort((left, right) =>
 		: left.name.localeCompare(right.name))));
 const selectedDefault = computed(() => profiles.value.find((profile) => profile.isDefault)?.id ?? '');
 const isCurrentDefault = computed(() => Boolean(id.value && id.value === selectedDefault.value));
-const nameInput = ref<HTMLInputElement>();
 const encodingInvalid = ref(false);
 const form = reactive({ name: '', description: '', audio: audioNormalizationSchema.parse({}), video: videoNormalizationSchema.parse({}) });
 const { prediction: accelerationPrediction, text: accelerationPredictionText } = useHardwareAccelerationPrediction(
@@ -86,7 +87,7 @@ async function openDraft(profile?: EncodingProfile, duplicate = false): Promise<
 	opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 	id.value = duplicate ? undefined : profile?.id;
 	readonlyPreset.value = Boolean(profile?.isBuiltin && !duplicate);
-	form.name = profile ? profile.name + (duplicate ? ' copy' : '') : 'New encoding profile';
+	form.name = profile ? (duplicate ? duplicateResourceName(profile.name, profiles.value, encodingProfileCreateSchema.shape.name.maxLength!) : profile.name) : 'New encoding profile';
 	form.description = profile?.description ?? '';
 	form.audio = profile ? cloneContractValue(profile.audio) : audioNormalizationSchema.parse({});
 	form.video = profile ? cloneContractValue(profile.video) : videoNormalizationSchema.parse({});
@@ -96,12 +97,9 @@ async function openDraft(profile?: EncodingProfile, duplicate = false): Promise<
 	}
 	editorError.value = '';
 	open.value = true;
-	await nextTick();
 	if (readonlyPreset.value) {
+		await nextTick();
 		document.querySelector<HTMLButtonElement>('.encoding-profile-editor .resource-editor-close')?.focus();
-	}
-	else {
-		nameInput.value?.focus();
 	}
 }
 
@@ -263,11 +261,19 @@ useDraftProtection(() => open.value && !readonlyPreset.value && dirty.value && r
 		</div>
 		<div v-if="open" class="moirai-dialog-backdrop" @click.self="close">
 			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal encoding-profile-editor" role="dialog" aria-modal="true" aria-labelledby="encoding-editor-title" @submit.prevent="save">
-				<ResourceEditorHeader close-label="Close encoding profile" :disabled="busy" @close="close"><div class="encoding-editor-title"><div class="resource-editor-title-with-help"><h2 id="encoding-editor-title">{{ readonlyPreset ? 'View' : id ? 'Edit' : 'New' }} Encoding Profile</h2><PageHelpButton label="Encoding profiles" topic-id="playback.encoding-profiles" /></div><span v-if="readonlyPreset" class="encoding-profile-badge builtin-badge">Built-in</span></div></ResourceEditorHeader>
+				<ResourceEditorHeader close-label="Close encoding profile" :disabled="busy" @close="close">
+					<div class="encoding-editor-title">
+						<ResourceEditorTitle
+							v-model="form.name" heading-id="encoding-editor-title" :fallback="id ? 'Edit Encoding Profile' : 'New Encoding Profile'"
+							:editable="!readonlyPreset" :focus-on-create="!id" :disabled="busy" maxlength="120" required
+						/>
+						<span v-if="readonlyPreset" class="encoding-profile-badge builtin-badge">Built-in</span>
+					</div>
+				</ResourceEditorHeader>
 				<div :inert="busy" class="resource-editor-scroll">
 					<ResourceUsage kind="encoding-profile" :resource-id="id ?? undefined">
 						<p v-if="readonlyPreset" class="encoding-profile-info"><Info :size="22" aria-hidden="true" /><span>Built-in presets are read-only. Duplicate this preset to customize its settings.</span></p>
-						<div class="encoding-profile-metadata"><label class="resource-primary-field"><span>Name</span><input ref="nameInput" v-model="form.name" :disabled="readonlyPreset" required maxlength="120" /></label>
+						<div class="encoding-profile-metadata">
 							<label><span>Description</span><input v-model="form.description" type="text" :disabled="busy || readonlyPreset" maxlength="500" placeholder="Describe when to use this profile" /></label></div>
 						<p v-if="!readonlyPreset && id" class="encoding-profile-usage-note">Saving changes updates every channel using this profile. Choose Custom on a channel to keep its settings independent.</p>
 						<p v-if="!readonlyPreset && isCurrentDefault">Choose another default before deleting this profile.</p>
@@ -275,8 +281,16 @@ useDraftProtection(() => open.value && !readonlyPreset.value && dirty.value && r
 						<p v-if="editorError" class="notice error">{{ editorError }}</p>
 					</ResourceUsage>
 				</div>
-				<ResourceEditorActionBar v-if="!readonlyPreset" :pending="!id || dirty" :draft-warning="draftWarning" :draft-restored="retained.recovered.value" :save-label="id ? 'Save' : 'Add'" :validation-message="encodingInvalid ? 'Correct the highlighted video or audio settings before saving.' : ''" resource-type="Encoding Profile" :show-delete="Boolean(id) && !isCurrentDefault" :busy="busy" :saving="busy" :reset-disabled="!dirty" :save-disabled="!valid || (Boolean(id) && !dirty)" save-submits @close="close" @reset="resetDraft" @delete="remove" />
-				<footer v-if="readonlyPreset" class="resource-editor-action-bar encoding-profile-view-actions"><button class="button secondary" type="button" @click="close"><span>Close</span></button><button class="button secondary" type="button" @click="duplicateViewedProfile"><Copy :size="20" aria-hidden="true" /><span>Duplicate</span></button></footer>
+				<ResourceEditorActionBar v-if="!readonlyPreset" :pending="!id || dirty" :draft-warning="draftWarning" :draft-restored="retained.recovered.value" :save-label="id ? 'Save' : 'Add'" :validation-message="encodingInvalid ? 'Correct the highlighted video or audio settings before saving.' : ''" resource-type="Encoding Profile" :show-delete="Boolean(id) && !isCurrentDefault" :busy="busy" :saving="busy" :reset-disabled="!dirty" :save-disabled="!valid || (Boolean(id) && !dirty)" save-submits @close="close" @reset="resetDraft" @delete="remove">
+					<template #help><PageHelpButton label="Encoding profiles" topic-id="playback.encoding-profiles" /></template>
+				</ResourceEditorActionBar>
+				<footer v-if="readonlyPreset" class="resource-editor-action-bar encoding-profile-view-actions">
+					<button class="button secondary" type="button" @click="close"><span>Close</span></button>
+					<div class="resource-editor-save-actions">
+						<PageHelpButton label="Encoding profiles" topic-id="playback.encoding-profiles" />
+						<button class="button secondary" type="button" @click="duplicateViewedProfile"><Copy :size="20" aria-hidden="true" /><span>Duplicate</span></button>
+					</div>
+				</footer>
 			</form>
 		</div>
 	</div>

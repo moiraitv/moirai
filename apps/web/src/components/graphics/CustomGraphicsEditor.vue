@@ -8,8 +8,10 @@ import { useDraftProtection } from '../../draft-protection';
 import { errorMessage } from '../../error-message';
 import { randomUuid } from '../../random-uuid';
 import { closeUnsavedEditor } from '../../unsaved-editor';
+import PageHelpButton from '../PageHelpButton.vue';
 import ResourceEditorActionBar from '../ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../ResourceEditorTitle.vue';
 
 const props = defineProps<{ record?: CustomGraphicsDetail | undefined; copy?: CustomGraphicsConfig | undefined; draftIdentity: string }>();
 const emit = defineEmits<{ close: []; changed: [message: string]; created: [id: string] }>();
@@ -239,10 +241,12 @@ async function remove(): Promise<void> {
 	<div class="moirai-dialog-backdrop" @click.self="close">
 		<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal custom-graphics-editor" role="dialog" aria-modal="true" aria-labelledby="custom-graphics-title" @submit.prevent="save">
 			<ResourceEditorHeader close-label="Close Custom Layer" :disabled="busy" @close="close">
-				<h2 id="custom-graphics-title">{{ saved ? 'Edit Custom Layer' : 'New Custom Layer' }}</h2>
+				<ResourceEditorTitle
+					v-model="draft.name" heading-id="custom-graphics-title" :fallback="saved ? 'Edit Custom Layer' : 'New Custom Layer'"
+					editable :focus-on-create="!saved" :disabled="busy" :maxlength="MAX_CUSTOM_GRAPHICS_NAME_LENGTH" required
+				/>
 			</ResourceEditorHeader>
 			<div class="resource-editor-scroll custom-graphics-fields" :inert="busy">
-				<label><span>Name</span><input v-model="draft.name" maxlength="120" required /></label>
 				<label><span>JavaScript</span><textarea v-model="draft.script" rows="9" maxlength="16384" spellcheck="false" required /></label>
 				<div class="form-grid">
 					<label><span :id="fieldId + '-refresh'">Refresh</span><select v-model="draft.mode" :aria-labelledby="fieldId + '-refresh'">
@@ -284,7 +288,9 @@ async function remove(): Promise<void> {
 				:pending="pending" resource-type="Custom Layer" :show-delete="Boolean(saved)" :busy="busy"
 				:saving="operation === 'save'" :reset-disabled="!dirty || testing" :save-disabled="!form.success || !pending || testing || reentryNeeded"
 				save-submits @close="close" @reset="reset" @delete="remove"
-			/>
+			>
+				<template #help><PageHelpButton label="Custom Layers" topic-id="playback.graphics#custom-layers" /></template>
+			</ResourceEditorActionBar>
 		</form>
 	</div>
 </template>

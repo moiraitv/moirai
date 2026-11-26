@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
@@ -15,7 +16,7 @@ test('names the saved resolver in the delete confirmation after a draft rename',
 		await page.goto('/playback/external-resolvers');
 		await page.locator('article').filter({ has: page.getByRole('heading', { name: savedName, exact: true }) })
 			.getByRole('button', { name: 'Edit', exact: true }).click();
-		const editor = page.getByRole('dialog', { name: 'Edit External Resolver' });
+		const editor = resourceEditor(page, 'external resolver');
 		const name = editor.getByRole('textbox', { name: 'Name', exact: true });
 		await name.fill('Unsaved name');
 		await editor.getByRole('button', { name: 'Delete External Resolver', exact: true }).click();
@@ -51,7 +52,7 @@ test('confirms resolver saves and keeps a rejected deletion visible without a su
 		await page.goto('/playback/external-resolvers');
 		const card = page.locator('article').filter({ has: page.getByRole('heading', { name: resolverName, exact: true }) });
 		await card.getByRole('button', { name: 'Edit', exact: true }).click();
-		const editor = page.getByRole('dialog', { name: 'Edit External Resolver' });
+		const editor = resourceEditor(page, 'external resolver');
 		const name = editor.getByRole('textbox', { name: 'Name', exact: true });
 		const notice = editor.getByRole('status').filter({ hasText: 'External Resolver saved.' });
 		await name.fill(renamed);

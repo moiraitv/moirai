@@ -12,6 +12,7 @@ const props = withDefaults(defineProps<{
 	saveLabel?: string;
 	savingLabel?: string;
 	validationMessage?: string;
+	showDraftActions?: boolean;
 	showDelete?: boolean;
 	busy?: boolean;
 	deleting?: boolean;
@@ -27,6 +28,7 @@ const props = withDefaults(defineProps<{
 	saveLabel: 'Save',
 	savingLabel: 'Saving…',
 	validationMessage: '',
+	showDraftActions: true,
 	showDelete: false,
 	busy: false,
 	deleting: false,
@@ -74,7 +76,7 @@ function activateSave(): void {
 	<footer class="resource-editor-action-bar">
 		<div class="resource-editor-danger-actions">
 			<button
-				v-if="showDelete"
+				v-if="showDraftActions && showDelete"
 				type="button"
 				class="button resource-editor-delete"
 				:disabled="busy"
@@ -85,10 +87,12 @@ function activateSave(): void {
 				<Trash2 class="resource-editor-action-icon" :size="18" aria-hidden="true" /><span>{{ deleting ? 'Deleting…' : deleteLabel }}</span>
 			</button>
 		</div>
-		<p v-if="draftWarning" class="field-error resource-editor-validation" role="alert">{{ draftWarning }}</p>
-		<p v-else-if="validationMessage" class="field-error resource-editor-validation" role="status">{{ validationMessage }}</p>
+		<p v-if="showDraftActions && draftWarning" class="field-error resource-editor-validation" role="alert">{{ draftWarning }}</p>
+		<p v-else-if="showDraftActions && validationMessage" class="field-error resource-editor-validation" role="status">{{ validationMessage }}</p>
 		<div class="resource-editor-save-actions">
+			<slot name="help" />
 			<TwoStepActionButton
+				v-if="showDraftActions"
 				class="button secondary"
 				tone="caution"
 				label="Reset"
@@ -99,6 +103,7 @@ function activateSave(): void {
 				<span>Reset</span>
 			</TwoStepActionButton>
 			<button
+				v-if="showDraftActions"
 				:type="pending && saveSubmits ? 'submit' : 'button'"
 				class="button"
 				:class="{ secondary: !pending }"
@@ -110,6 +115,6 @@ function activateSave(): void {
 				<Save v-if="pending" class="resource-editor-action-icon" :size="18" aria-hidden="true" /><span>{{ saving ? savingLabel : pending ? saveLabel : 'Close' }}</span>
 			</button>
 		</div>
-		<div v-if="noticeMessage" class="resource-editor-save-notice"><TransientToast inline :message="noticeMessage" :tone="noticeMessage === 'Previous draft restored' ? 'neutral' : 'success'" @close="noticeMessage = ''" /></div>
+		<div v-if="showDraftActions && noticeMessage" class="resource-editor-save-notice"><TransientToast inline :message="noticeMessage" :tone="noticeMessage === 'Previous draft restored' ? 'neutral' : 'success'" @close="noticeMessage = ''" /></div>
 	</footer>
 </template>

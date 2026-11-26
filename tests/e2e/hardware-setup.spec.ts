@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
 
@@ -9,7 +10,7 @@ test('shows readable hardware setup failures and links installation guidance fro
 	});
 	await page.goto('/playback/encoding-profiles');
 	await page.getByRole('button', { name: 'New Profile', exact: true }).click();
-	const editor = page.getByRole('dialog', { name: 'New Encoding Profile', exact: true });
+	const editor = resourceEditor(page, 'encoding profile');
 	const details = editor.locator('.acceleration-setup-details');
 	await expect(details.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
 	await expect(details).toContainText('Permission denied');

@@ -21,13 +21,21 @@ Make the next intentional step obvious. A button combines a verb, leading icon f
 | Variant     | Parameters                                                                             | Use                                                                                  |
 | ----------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | Primary     | 42px minimum, 16px horizontal / 8px vertical padding, 8px gap, 4px radius, 14/20px 600 | Green `--color-primary` fill, mint border; white `--color-on-primary` text and icons |
-| Secondary   | Same geometry, raised fill, control border, primary text                               | Reset, Edit, other supporting actions                                                |
+| Secondary   | Same geometry, raised fill, control border, primary text                               | Reset, Duplicate, and other supporting actions                                       |
 | Ghost       | Same target, transparent boundary, secondary text                                      | Cancel or a clearly contextual action                                                |
 | Destructive | Same geometry, danger surface/text/border                                              | Delete persisted resource; opens a modal                                             |
 | Compact     | 32px minimum, 12px horizontal / 4px vertical, 12/18px 600                              | Dense desktop row action; never phone-only target                                    |
 | Icon-only   | 42×42px desktop; 20px icon                                                             | Bezel-free for utilities such as refresh; accessible name required                   |
 | Link        | 14/22px, mint, visible underline                                                       | Navigation embedded in prose                                                         |
 | Help link   | 14/22px 600, mint, visible underline, trailing 16px `ArrowUpRight`                     | [Contextual guide links that open in a new tab](#external-help-links)                |
+
+## Preset card actions
+
+Use a primary **Edit**, **View**, or **Preview** button on each preset card, with the label that
+describes how the resource opens. Place secondary **Duplicate** immediately after it in the shared
+action group. Align the group to the start of the card and keep the same action order if it wraps.
+Suggest the first available copy name in the collection, using the resource's name limit and the
+sequence `copy`, `copy 2`, and so on.
 
 ## External help links
 

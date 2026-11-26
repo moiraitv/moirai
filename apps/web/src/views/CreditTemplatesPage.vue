@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { duplicateResourceName } from '../duplicate-resource-name';
 import FormDisclosure from '../components/FormDisclosure.vue';
 import { useResourceDraft } from '../composables/useResourceDraft';
 import { useRoute } from 'vue-router';
@@ -18,6 +19,7 @@ import { closeUnsavedEditor } from '../unsaved-editor';
 import ManagementPageHeader from '../components/ManagementPageHeader.vue';
 import LoadingState from '../components/LoadingState.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../components/ResourceEditorTitle.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import CreditTemplatePreview from '../components/CreditTemplatePreview.vue';
 
@@ -32,7 +34,6 @@ const id = ref<string>();
 const readonlyTemplate = ref(false);
 const busy = ref(false);
 const previewBusy = ref(false);
-const nameInput = ref<HTMLInputElement>();
 const form = reactive({ name: '', description: '', source: '' });
 const baseline = ref('');
 const dirty = computed(() => JSON.stringify(form) !== baseline.value);
@@ -67,7 +68,7 @@ async function openDraft(template?: CreditTemplate, duplicate = false): Promise<
 	id.value = duplicate ? undefined : template?.id;
 	readonlyTemplate.value = Boolean(template?.isBuiltin && !duplicate);
 	form.description = template?.description ?? '';
-	form.name = template ? template.name + (duplicate ? ' copy' : '') : 'New credit template';
+	form.name = template ? (duplicate ? duplicateResourceName(template.name, templates.value, creditTemplateCreateSchema.shape.name.maxLength!) : template.name) : 'New credit template';
 	form.source = template?.source ?? MUSIC_VIDEO_CREDIT_TEMPLATE;
 	baseline.value = JSON.stringify(form);
 	if (!readonlyTemplate.value) {
@@ -75,12 +76,9 @@ async function openDraft(template?: CreditTemplate, duplicate = false): Promise<
 	}
 	editorError.value = '';
 	open.value = true;
-	await nextTick();
 	if (readonlyTemplate.value) {
+		await nextTick();
 		document.querySelector<HTMLButtonElement>('.credit-template-editor .resource-editor-close')?.focus();
-	}
-	else {
-		nameInput.value?.focus();
 	}
 }
 
@@ -210,10 +208,18 @@ useDraftProtection(() => open.value && !readonlyTemplate.value && dirty.value &&
 		</div>
 		<div v-if="open" class="moirai-dialog-backdrop" @click.self="close">
 			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal credit-template-editor" role="dialog" aria-modal="true" aria-labelledby="credit-editor-title" @submit.prevent="save">
-				<ResourceEditorHeader close-label="Close credit template" :disabled="busy || previewBusy" @close="close"><div class="credit-template-title"><div class="resource-editor-title-with-help"><h2 id="credit-editor-title">{{ readonlyTemplate ? 'View' : id ? 'Edit' : 'New' }} Credit Template</h2><PageHelpButton label="Credit templates" topic-id="playback.credit-templates" /></div><span v-if="readonlyTemplate" class="credit-template-badge">Built-in</span></div></ResourceEditorHeader>
+				<ResourceEditorHeader close-label="Close credit template" :disabled="busy || previewBusy" @close="close">
+					<div class="credit-template-title">
+						<ResourceEditorTitle
+							v-model="form.name" heading-id="credit-editor-title" :fallback="id ? 'Edit Credit Template' : 'New Credit Template'"
+							:editable="!readonlyTemplate" :focus-on-create="!id" :disabled="busy || previewBusy" maxlength="120" required
+						/>
+						<span v-if="readonlyTemplate" class="credit-template-badge">Built-in</span>
+					</div>
+				</ResourceEditorHeader>
 				<div :inert="busy" class="resource-editor-scroll">
 					<ResourceUsage kind="credit-template" :resource-id="id ?? undefined">
-						<div class="credit-template-metadata"><label class="resource-primary-field"><span>Name</span><input ref="nameInput" v-model="form.name" :disabled="busy || readonlyTemplate" required maxlength="120" /></label><label><span>Description</span><input v-model="form.description" type="text" :disabled="busy || readonlyTemplate" maxlength="500" placeholder="Describe when to use this template" /></label></div>
+						<div class="credit-template-metadata"><label><span>Description</span><input v-model="form.description" type="text" :disabled="busy || readonlyTemplate" maxlength="500" placeholder="Describe when to use this template" /></label></div>
 						<p v-if="readonlyTemplate" class="credit-template-info"><Info :size="22" aria-hidden="true" /><span>Built-in templates are read-only. Duplicate this template to customize its credits.</span></p>
 						<label><span class="credit-template-source-label"><FileCode :size="20" aria-hidden="true" />Credit template (Liquid)</span><textarea v-model="form.source" :readonly="readonlyTemplate" :disabled="busy" class="credit-template-source" :maxlength="MAX_CREDIT_TEMPLATE_LENGTH" spellcheck="false" required /></label>
 						<p class="credit-template-syntax-help">Use <a href="https://liquidjs.com/tutorials/intro-to-liquid.html" target="_blank" rel="noopener noreferrer">Liquid expressions and tags</a> to generate subtitles in <a href="https://aegisub.org/docs/latest/ass_tags/" target="_blank" rel="noopener noreferrer">Advanced SubStation Alpha (ASS) format</a>. Text values are escaped automatically. Use <code>ass_time</code> to format seconds. Credits use fixed source time and require Burn mode.</p>
@@ -222,8 +228,16 @@ useDraftProtection(() => open.value && !readonlyTemplate.value && dirty.value &&
 						<p v-if="editorError" class="notice error">{{ editorError }}</p>
 					</ResourceUsage>
 				</div>
-				<ResourceEditorActionBar v-if="!readonlyTemplate" :pending="!id || dirty" :draft-warning="draftWarning" :draft-restored="retained.recovered.value" :save-label="id ? 'Save' : 'Add'" resource-type="Credit Template" :show-delete="Boolean(id)" :busy="busy || previewBusy" :saving="busy" :reset-disabled="!dirty" :save-disabled="!valid || (Boolean(id) && !dirty)" save-submits @close="close" @reset="resetDraft" @delete="remove" />
-				<footer v-if="readonlyTemplate" class="resource-editor-action-bar credit-template-view-actions"><button class="button secondary" type="button" :disabled="previewBusy" @click="close">Close</button><button class="button secondary" type="button" :disabled="previewBusy" @click="duplicateViewedTemplate"><Copy :size="20" aria-hidden="true" />Duplicate</button></footer>
+				<ResourceEditorActionBar v-if="!readonlyTemplate" :pending="!id || dirty" :draft-warning="draftWarning" :draft-restored="retained.recovered.value" :save-label="id ? 'Save' : 'Add'" resource-type="Credit Template" :show-delete="Boolean(id)" :busy="busy || previewBusy" :saving="busy" :reset-disabled="!dirty" :save-disabled="!valid || (Boolean(id) && !dirty)" save-submits @close="close" @reset="resetDraft" @delete="remove">
+					<template #help><PageHelpButton label="Credit templates" topic-id="playback.credit-templates" /></template>
+				</ResourceEditorActionBar>
+				<footer v-if="readonlyTemplate" class="resource-editor-action-bar credit-template-view-actions">
+					<button class="button secondary" type="button" :disabled="previewBusy" @click="close">Close</button>
+					<div class="resource-editor-save-actions">
+						<PageHelpButton label="Credit templates" topic-id="playback.credit-templates" />
+						<button class="button secondary" type="button" :disabled="previewBusy" @click="duplicateViewedTemplate"><Copy :size="20" aria-hidden="true" />Duplicate</button>
+					</div>
+				</footer>
 			</form>
 		</div>
 	</div>

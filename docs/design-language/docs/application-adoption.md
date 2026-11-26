@@ -20,7 +20,7 @@ Settings uses section permalinks at `/settings/playback`, `/settings/ai`, and `/
 
 ## Contextual-help alignment
 
-Page titles, resource-editor titles and Settings card titles share the foundation heading-row rule: 8px gap, centered alignment, margin-free headings, and the same compact 24px help control with its 20px icon and extended hit target. Library uses the shared page row; media-detail exterior spacing belongs to its containing row. Backup subtitle spacing no longer shifts its heading, and playback-status help uses the same gap. Topic ownership, independent disclosure controls, focus restoration and draft protection are unchanged.
+Page titles, Quick Setup, Channel Schedule headings and Settings card titles share the foundation heading-row rule: 8px gap, centered alignment, margin-free headings, and the same compact 24px help control with its 20px icon and extended hit target. Library uses the shared page row; media-detail exterior spacing belongs to its containing row. Backup subtitle spacing no longer shifts its heading, and playback-status help uses the same gap. Editors with title-bar naming use a 44px footer help button before Reset or the protected view’s Duplicate action. Explicit topic IDs and focus restoration preserve contextual help for nested and standalone editors.
 
 The application browser check passed 36 page/editor scenarios at each of 1440px, 390px and 320px, including wrapped titles, Quick Setup and help focus return. The dedicated backup check also passed all three heading pairs at these widths. The standalone guide places Automatic Backup help in the title row beside its independent disclosure title and restores the source-owned Status/Logs help buttons.
 

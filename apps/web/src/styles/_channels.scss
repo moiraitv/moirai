@@ -623,7 +623,7 @@ legend {
 
 .channel-identity-fields {
 	display: grid;
-	grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr) minmax(0, 1fr);
+	grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr);
 	gap: 1rem;
 	margin-bottom: 1rem;
 }

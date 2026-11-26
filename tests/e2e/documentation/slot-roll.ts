@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect } from '@playwright/test';
 import { captureSection } from './capture';
 import { test } from './fixture';
@@ -16,7 +17,7 @@ test('saves roll frequency at each assignment level', { tag: '@docs-screenshot' 
 	const closingId = (await preset.json()).id;
 
 	await page.goto(`/schedules/templates/${template.id}`);
-	const editor = page.getByRole('dialog', { name: 'Template editor' });
+	const editor = resourceEditor(page, 'template');
 	const defaults = editor.getByRole('group', { name: 'Template default filler', exact: true });
 	await defaults.getByRole('radio', { name: /^Post-Roll / }).check();
 	const closing = defaults.getByRole('group', { name: 'Template default post-roll', exact: true });

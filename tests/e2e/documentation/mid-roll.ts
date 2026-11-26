@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { expect } from '@playwright/test';
 import { test } from './fixture';
 import { seedSchedule } from './seed';
@@ -37,7 +38,7 @@ test('creates guided Mid-Rolls and saves reusable assignments', async ({ page, d
 	expect(preset.predicate).toMatchObject({ type: 'any', children: [{ type: 'number' }, { type: 'all', children: [{ type: 'number' }, { type: 'every-nth', interval: 2, negated: true }] }] });
 
 	await page.goto(`/schedules/templates/${template.id}`);
-	const editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const editor = resourceEditor(page, 'template');
 	const defaults = editor.getByRole('group', { name: 'Template default mid-roll', exact: true });
 	await expect(defaults.getByRole('checkbox')).not.toBeChecked();
 	await expect(defaults.getByRole('combobox', { name: 'Preset', exact: true })).toBeDisabled();
@@ -169,7 +170,7 @@ test('configures all filler types and captures clock and random budgets', { tag:
 		const preset = await response.json();
 		expect(preset.kind).toBe(kind);
 		await page.goto(`/schedules/templates/${template.id}`);
-		const templateEditor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+		const templateEditor = resourceEditor(page, 'template');
 		await templateEditor.getByRole('group', { name: 'Template default filler', exact: true }).getByRole('radio', { name: new RegExp(`^${label} `) }).check();
 		const panel = templateEditor.getByRole('group', { name: `Template default ${kind === 'tail' ? 'tail filler' : kind}`, exact: true });
 		await panel.getByRole('checkbox').check();
@@ -192,7 +193,7 @@ test('switches combined filler types by keyboard and keeps a narrow assignment i
 	const { template } = await seedSchedule(page, documentationServer.directory);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto(`/schedules/templates/${template.id}`);
-	const editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const editor = resourceEditor(page, 'template');
 	const combined = editor.getByRole('group', { name: 'Template default filler', exact: true });
 	const mid = combined.getByRole('radio', { name: 'Mid-Roll Inactive', exact: true });
 	await mid.focus();
@@ -216,7 +217,7 @@ test('excludes Sequence Programs from filler defaults, slot overrides, and fallb
 	expect(response.ok()).toBe(true);
 	const sequence = await response.json();
 	await page.goto(`/schedules/templates/${template.id}`);
-	const editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const editor = resourceEditor(page, 'template');
 	const defaults = editor.getByRole('group', { name: 'Template default filler', exact: true });
 	const labels = ['Pre-Roll', 'Mid-Roll', 'Post-Roll', 'Tail Filler'];
 	for (const label of labels) {

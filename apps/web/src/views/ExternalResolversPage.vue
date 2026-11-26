@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link, Plus } from '@lucide/vue';
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
 import { externalResolverCreateSchema, type ExternalResolver, type ExternalResolverSummary, type ExternalResolverTestResult } from '@moirai/shared';
 import { api } from '../api';
@@ -12,6 +12,7 @@ import LoadingState from '../components/LoadingState.vue';
 import ManagementPageHeader from '../components/ManagementPageHeader.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../components/ResourceEditorTitle.vue';
 import TransientToast from '../components/TransientToast.vue';
 
 const list = ref<ExternalResolverSummary[]>();
@@ -23,7 +24,6 @@ const operation = ref<'opening' | 'saving' | 'deleting'>();
 const busy = computed(() => operation.value !== undefined);
 const id = ref<string>();
 const builtin = ref(false);
-const nameInput = ref<HTMLInputElement>();
 const sample = ref('');
 const testResult = ref<ExternalResolverTestResult>();
 const testError = ref('');
@@ -62,7 +62,7 @@ function setForm(record?: ExternalResolver): void {
 	baseline.value = { ...draft };
 }
 
-/** Open a named resolver or a new draft and focus the form. */
+/** Open a saved resolver or initialize a new draft. */
 async function edit(row?: ExternalResolverSummary): Promise<void> {
 	opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 	operation.value = 'opening';
@@ -71,8 +71,6 @@ async function edit(row?: ExternalResolverSummary): Promise<void> {
 		editorError.value = '';
 		sample.value = '';
 		open.value = true;
-		await nextTick();
-		nameInput.value?.focus();
 	}
 	catch (cause) {
 		listError.value = errorMessage(cause);
@@ -219,10 +217,12 @@ useDraftProtection(() => dirty.value);
 		<div v-if="open" class="moirai-dialog-backdrop" @click.self="close">
 			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal external-resolver-editor" role="dialog" aria-modal="true" aria-labelledby="resolver-editor-title" @submit.prevent="save">
 				<ResourceEditorHeader close-label="Close external resolver" :disabled="busy" @close="close">
-					<h2 id="resolver-editor-title">{{ builtin ? 'View' : id ? 'Edit' : 'New' }} External Resolver</h2>
+					<ResourceEditorTitle
+						v-model="draft.name" heading-id="resolver-editor-title" :fallback="id ? 'Edit External Resolver' : 'New External Resolver'"
+						:editable="!builtin" :focus-on-create="!id" :disabled="busy" maxlength="120" required
+					/>
 				</ResourceEditorHeader>
 				<div class="resource-editor-scroll">
-					<label><span>Name</span><input ref="nameInput" v-model="draft.name" :readonly="builtin" :disabled="busy" maxlength="120" required /></label>
 					<template v-if="!builtin">
 						<label class="checkbox-label"><input v-model="draft.enabled" :disabled="busy" type="checkbox" />Enabled</label>
 						<label><span>Allowed public origins</span><textarea v-model="draft.publicOrigins" :disabled="busy" rows="2" placeholder="https://*.example.com" /></label>

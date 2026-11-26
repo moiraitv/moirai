@@ -59,6 +59,7 @@ import LoadingState from '../components/LoadingState.vue';
 import PageHeader from '../components/PageHeader.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../components/ResourceEditorTitle.vue';
 import ResourceEmptyState from '../components/ResourceEmptyState.vue';
 import TwoStepActionButton from '../components/TwoStepActionButton.vue';
 import { liveEvents } from '../live-events';
@@ -1033,7 +1034,10 @@ useDraftProtection(() => showForm.value && channelFormDirty.value && retained.un
 						</button>
 					</template>
 					<p class="eyebrow">{{ editorMode === 'edit' ? 'Edit' : 'New' }} channel</p>
-					<div class="resource-editor-title-with-help"><h2 id="channel-editor-title">{{ editorMode === 'edit' ? 'Edit Channel' : 'Create Channel' }}</h2><PageHelpButton label="Channels" topic-id="channels.manage" /></div>
+					<ResourceEditorTitle
+						v-model="form.name" heading-id="channel-editor-title" :fallback="editorMode === 'edit' ? 'Edit Channel' : 'Create Channel'"
+						editable :focus-on-create="!editingId" :disabled="saving || deleting || restoringDraft" autocapitalize="words" required
+					/>
 				</ResourceEditorHeader>
 				<div :inert="saving || deleting || restoringDraft" class="resource-editor-scroll">
 					<div class="channel-identity-fields">
@@ -1047,7 +1051,6 @@ useDraftProtection(() => showForm.value && channelFormDirty.value && retained.un
 									<ul><li v-for="channel in numberSuggestions.matches" :key="channel.id">{{ channel.number }} · {{ channel.name }}</li></ul>
 								</template>
 							</div></label
-						><label><span>Name</span><input v-model="form.name" autocapitalize="words" required /></label
 						><label><span>Group</span><input v-model="form.group" list="channel-group-suggestions" autocapitalize="words" /><datalist id="channel-group-suggestions"><option v-for="group in groupSuggestions" :key="group" :value="group" /></datalist></label>
 					</div>
 					<div class="channel-schedule-link">
@@ -1229,7 +1232,9 @@ useDraftProtection(() => showForm.value && channelFormDirty.value && retained.un
 					@close="closeForm"
 					@delete="deleteChannel"
 					@reset="resetChannel"
-				/>
+				>
+					<template #help><PageHelpButton label="Channels" topic-id="channels.manage" /></template>
+				</ResourceEditorActionBar>
 			</form>
 		</div>
 	</section>

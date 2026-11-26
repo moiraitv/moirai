@@ -6,7 +6,7 @@
 
 ## Current UI baseline
 
-The channel editor begins with Number, Name and Group, then schedule access, logo, subtitles, encoding profile, guide template and channel fallback. Do not add a per-channel Guide title or Description field because a mockup looked plausible.
+The channel editor uses a title-bar name field, then Number and Group in the body, followed by schedule access, logo, subtitles, encoding profile, guide template and channel fallback. Do not add a per-channel Guide title or Description field because a mockup looked plausible.
 
 Source owners: [ChannelsPage.vue](../../../apps/web/src/views/ChannelsPage.vue), [LibraryFields.vue](../../../apps/web/src/components/library/LibraryFields.vue).
 

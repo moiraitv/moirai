@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
@@ -26,9 +27,9 @@ test('preserves catalog scroll, filters and selection when closing a Program edi
 		expect(position).toBeGreaterThan(0);
 		await opener.click();
 		await page.getByRole('link', { name: 'Edit Program', exact: true }).click();
-		await expect(page.getByRole('dialog', { name: 'Edit Program' })).toBeVisible();
+		await expect(resourceEditor(page, 'program')).toBeVisible();
 		await page.getByRole('button', { name: 'Close program editor' }).click();
-		await expect(page.getByRole('dialog', { name: 'Edit Program' })).toBeHidden();
+		await expect(resourceEditor(page, 'program')).toBeHidden();
 		await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(position);
 		expect(new URL(page.url()).searchParams.get('page')).toBeNull();
 		expect(new URL(page.url()).searchParams.get('q')).toBe('Scroll');

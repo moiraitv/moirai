@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, type Locator } from '@playwright/test';
 import sharp from 'sharp';
 import { mkdir } from 'node:fs/promises';
@@ -142,7 +143,7 @@ test('shows the saved External Media source URL in the editor and Program summar
 	await authenticateAdministrator(page);
 	const base = '/schedules/programs';
 	await page.goto(`${base}/new`);
-	const editor = page.getByRole('dialog', { name: /Program/u });
+	const editor = resourceEditor(page, 'program');
 	await editor.getByRole('radiogroup', { name: 'Program type' }).getByText('External Media', { exact: true }).click();
 	await editor.getByRole('textbox', { name: /^Name\b/u }).fill('Harbor Camera');
 	await editor.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('rtsp-live');
@@ -182,7 +183,7 @@ test('changes a saved External Media source type, resets the draft, and reuses a
 	await authenticateAdministrator(page);
 	const base = '/schedules/programs';
 	await page.goto(`${base}/new`);
-	const editor = page.getByRole('dialog', { name: /Program/u });
+	const editor = resourceEditor(page, 'program');
 	await editor.getByRole('radiogroup', { name: 'Program type' }).getByText('External Media', { exact: true }).click();
 	await editor.getByRole('textbox', { name: /^Name\b/u }).fill('Switchable feed');
 	const type = editor.getByRole('combobox', { name: 'Source type', exact: true });
@@ -228,7 +229,7 @@ test('offers only tail filler for an External Media slot and restores library ro
 	} });
 	expect(source.ok(), await source.text()).toBe(true);
 	await page.goto(`/schedules/templates/${template.id}`);
-	const editor = page.getByRole('dialog', { name: 'Template editor' });
+	const editor = resourceEditor(page, 'template');
 	await editor.getByRole('button', { name: 'Advanced scheduling behavior' }).click();
 	const slot = editor.getByRole('group', { name: 'Slot filler', exact: true });
 	const defaults = editor.getByRole('group', { name: 'Template default filler', exact: true });
@@ -251,7 +252,7 @@ test('restores a new HTTP-file Program draft with a fractional duration', async 
 	await authenticateAdministrator(page);
 	const base = '/schedules/programs';
 	await page.goto(`${base}/new`);
-	const editor = page.getByRole('dialog', { name: 'Create Program' });
+	const editor = resourceEditor(page, 'program');
 	await editor.getByRole('radiogroup', { name: 'Program type' }).getByText('External Media', { exact: true }).click();
 	const name = editor.getByRole('textbox', { name: /^Name\b/u });
 	const duration = editor.getByRole('spinbutton', { name: 'Duration (seconds)', exact: true });
@@ -285,7 +286,7 @@ test('disables Program Reset while detecting the duration of a saved HTTP file',
 		await route.fulfill({ json: { durationMs: 25_000 } });
 	});
 	await page.goto(`/schedules/programs/${id}`);
-	const editor = page.getByRole('dialog', { name: 'Edit Program' });
+	const editor = resourceEditor(page, 'program');
 	const name = editor.getByRole('textbox', { name: /^Name\b/u });
 	const duration = editor.getByRole('spinbutton', { name: 'Duration (seconds)', exact: true });
 	try {
@@ -441,7 +442,7 @@ for (const outcome of ['committed', 'failed', 'changed'] as const) {
 		const mediaRoot = path.join(documentationServer.directory, 'media');
 		await mkdir(mediaRoot);
 		await page.goto('/libraries/new');
-		const editor = page.getByRole('dialog', { name: 'Add Library', exact: true });
+		const editor = resourceEditor(page, 'library');
 		await editor.getByLabel('Name', { exact: true }).fill('Interrupted library creation');
 		await editor.getByLabel('Path Moirai scans', { exact: true }).fill(mediaRoot);
 		await page.route('**/api/v1/libraries', async route => {
@@ -479,13 +480,13 @@ test('keeps embedded Program and Template editors open after saving', async ({ p
 	const { channel } = await seedSchedule(page, documentationServer.directory);
 	await page.goto(`/schedules/channels/${channel.id}`);
 	await page.getByRole('dialog').last().locator('.base-inspector').getByRole('button', { name: /^Edit /u }).click();
-	const templateEditor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const templateEditor = resourceEditor(page, 'template');
 	await templateEditor.getByRole('textbox', { name: 'Template name', exact: true }).fill('Embedded template');
 	await templateEditor.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(templateEditor.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
 	await expect(page).toHaveURL(`/schedules/channels/${channel.id}`);
 	await templateEditor.locator('.template-edit-program-button:enabled').click();
-	const programEditor = page.getByRole('dialog', { name: 'Edit Program', exact: true });
+	const programEditor = resourceEditor(page, 'program');
 	await programEditor.getByRole('textbox', { name: /^Name/u }).fill('Embedded program');
 	await programEditor.getByRole('button', { name: 'Save', exact: true }).click();
 	await expect(programEditor.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();

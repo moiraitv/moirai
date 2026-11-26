@@ -512,6 +512,9 @@ textarea {
 }
 
 .settings-tabs > button {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--space-2);
 	flex-shrink: 0;
 	border: 0;
 	border-bottom: 2px solid transparent;
@@ -698,6 +701,15 @@ textarea {
 	mask-position: center;
 	mask-size: contain;
 	mask-repeat: no-repeat;
+}
+.action-brain-circuit {
+	mask-image: url(../assets/icons/brain-circuit.svg);
+}
+.action-database {
+	mask-image: url(../assets/icons/database.svg);
+}
+.action-monitor-play {
+	mask-image: url(../assets/icons/monitor-play.svg);
 }
 .action-calendar-days {
 	mask-image: url(../assets/icons/calendar-days.svg);

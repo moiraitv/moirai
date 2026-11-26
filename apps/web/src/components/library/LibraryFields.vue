@@ -261,7 +261,6 @@ defineExpose({ prepareSource });
 	<div class="source-editor-sections">
 		<SourceSelector :value="form.sourceType ?? 'on-disk'" :disabled="disabled" @select="selectSource" />
 		<EditorCard title="Library Details" description="Basic information about this library." :icon="File">
-			<label><span>Name</span><input v-model="form.name" :disabled="disabled" required maxlength="120" autocapitalize="words" placeholder="e.g. My Movies" /></label>
 			<label><span>Type</span><select v-model="form.typeKey" :disabled="disabled"><option value="movies">Movies</option><option value="shows">Shows</option><option value="music-videos">Music videos</option><option value="other">Other</option></select></label>
 		</EditorCard>
 		<EditorCard v-if="!provider" title="Folder" description="Choose the folder Moirai scans for media and NFO metadata." :icon="Folder">

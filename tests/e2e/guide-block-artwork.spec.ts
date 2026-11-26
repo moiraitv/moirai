@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { expect, test } from '@playwright/test';
 import sharp from 'sharp';
 import { authenticateAdministrator } from './authentication';
@@ -13,7 +14,7 @@ test('reuses block uploads within an editor, refreshes recovered uploads, and ke
 		}
 	});
 	await page.goto('/schedules/templates/new');
-	const editor = page.getByRole('dialog', { name: 'Template editor', exact: true });
+	const editor = resourceEditor(page, 'template');
 	await editor.getByLabel('Template name').fill('Custom block image');
 	await editor.getByLabel('Show in guide').selectOption('block');
 	const chooser = page.waitForEvent('filechooser');

@@ -42,6 +42,7 @@ export const screenshotNames = [
 	'dashboard.png',
 	'graphics-editor.png',
 	'graphics-custom-layer.png',
+	'graphics-custom-layers.png',
 	'graphics-weather.png',
 	'graphics-presets.png',
 	'guide.png',

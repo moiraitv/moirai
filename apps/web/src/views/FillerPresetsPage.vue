@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { duplicateResourceName } from '../duplicate-resource-name';
 import GraphicsAssignmentEditor from '../components/graphics/GraphicsAssignmentEditor.vue';
 import { useResourceDraft } from '../composables/useResourceDraft';
 import { useRoute } from 'vue-router';
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { useResourceEditorRoute } from '../composables/useResourceEditorRoute';
 import { Copy, Eye, Pencil, Plus } from '@lucide/vue';
-import { BUILTIN_MID_ROLL_PRESETS, BUILTIN_FILLER_PRESETS, anyFillerPresetCreateSchema, type AnyFillerPreset, type AnyFillerPresetCreate, type FillerKind } from '@moirai/shared';
+import { BUILTIN_MID_ROLL_PRESETS, BUILTIN_FILLER_PRESETS, anyFillerPresetCreateSchema, midRollPresetCreateSchema, type AnyFillerPreset, type AnyFillerPresetCreate, type FillerKind } from '@moirai/shared';
 import { api } from '../api';
 import { cloneContractValue } from '../reactive-clone';
 import { errorMessage } from '../error-message';
@@ -17,6 +18,7 @@ import ManagementPageHeader from '../components/ManagementPageHeader.vue';
 import LoadingState from '../components/LoadingState.vue';
 import ResourceUsage from '../components/ResourceUsage.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../components/ResourceEditorTitle.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import { fillerBudgetSummary } from '../filler-budget';
 import FillerBudgetEditor from '../components/schedules/FillerBudgetEditor.vue';
@@ -38,7 +40,6 @@ const baseline = ref('');
 const dirty = computed(() => JSON.stringify(form.value) !== baseline.value);
 const validation = computed(() => anyFillerPresetCreateSchema.safeParse(form.value));
 const validationError = computed(() => validation.value.success ? '' : validation.value.error.issues[0]?.message ?? 'Review the Mid-Roll settings');
-const nameInput = ref<HTMLInputElement>();
 const route = useRoute();
 const retained = useResourceDraft({
 	kind: () => `filler:${props.kind}`, identity: () => id.value ?? `new:${String(route.query.duplicate ?? '')}`,
@@ -69,19 +70,17 @@ async function openDraft(preset?: AnyFillerPreset, duplicate = false): Promise<v
 	id.value = duplicate ? undefined : preset?.id;
 	readonlyPreset.value = Boolean(preset?.isBuiltin && !duplicate);
 	const source = preset ?? defaultPreset.value;
-	form.value = cloneContractValue({ ...source, name: preset ? preset.name + (duplicate ? ' copy' : '') : `New ${label.value}` });
+	const name = preset ? (duplicate ? duplicateResourceName(preset.name, presets.value, midRollPresetCreateSchema.shape.name.maxLength!) : preset.name) : `New ${label.value}`;
+	form.value = cloneContractValue({ ...source, name });
 	baseline.value = JSON.stringify(form.value);
 	if (!readonlyPreset.value) {
 		await retained.open(baseline.value);
 	}
 	editorError.value = '';
 	open.value = true;
-	await nextTick();
 	if (readonlyPreset.value) {
+		await nextTick();
 		document.querySelector<HTMLButtonElement>('.mid-roll-preset-editor .resource-editor-close')?.focus();
-	}
-	else {
-		nameInput.value?.focus();
 	}
 }
 
@@ -197,18 +196,31 @@ useDraftProtection(() => open.value && !readonlyPreset.value && dirty.value && r
 		</div>
 		<div v-if="open" class="moirai-dialog-backdrop" @click.self="close">
 			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal mid-roll-preset-editor" role="dialog" aria-modal="true" aria-labelledby="mid-roll-preset-title" @submit.prevent="save">
-				<ResourceEditorHeader :close-label="`Close ${label}`" :disabled="busy" @close="close"><div class="resource-editor-title-with-help"><h2 id="mid-roll-preset-title">{{ readonlyPreset ? 'View' : id ? 'Edit' : 'New' }} {{ label }}</h2><PageHelpButton :label="`${label}s`" topic-id="filler.presets" /></div></ResourceEditorHeader>
+				<ResourceEditorHeader :close-label="`Close ${label}`" :disabled="busy" @close="close">
+					<ResourceEditorTitle
+						v-model="form.name" heading-id="mid-roll-preset-title" :fallback="`${id ? 'Edit' : 'New'} ${label}`"
+						:editable="!readonlyPreset" :focus-on-create="!id" :disabled="busy" maxlength="120" required
+					/>
+				</ResourceEditorHeader>
 				<div :inert="busy" class="resource-editor-scroll"><ResourceUsage kind="filler-preset" :resource-id="id ?? undefined">
 					<p v-if="readonlyPreset">Built-in {{ label }}s are read-only. Duplicate this {{ label }} to customize its settings.</p>
-					<div class="form-grid"><label class="resource-primary-field"><span>Name</span><input ref="nameInput" v-model="form.name" :disabled="busy || readonlyPreset" maxlength="120" required /></label><label><span>Description</span><input v-model="form.description" :disabled="busy || readonlyPreset" maxlength="500" /></label></div>
+					<div class="form-grid"><label><span>Description</span><input v-model="form.description" :disabled="busy || readonlyPreset" maxlength="500" /></label></div>
 					<p v-if="id && !readonlyPreset">Changing break settings affects every assignment using this {{ label }}. Existing airings finish before pending settings apply.</p>
 					<MidRollSettingsEditor v-if="form.kind === 'mid-roll'" :model-value="form" :disabled="busy || readonlyPreset" @update:model-value="form = { ...form, ...$event }" />
 					<GraphicsAssignmentEditor v-model="form.graphicsAssignment" :disabled="busy || readonlyPreset" description="Applies to clips played with this Filler preset." />
 					<fieldset v-if="form.kind !== 'mid-roll'" :disabled="busy || readonlyPreset" class="mid-roll-settings"><legend>Filler Settings</legend><FillerBudgetEditor :model-value="form.budget" :allow-remaining="kind === 'tail'" @update:model-value="form = { ...form, budget: $event }" /></fieldset>
 					<p v-if="validationError" class="notice error" role="alert">{{ validationError }}</p><p v-if="editorError" class="notice error">{{ editorError }}</p>
 				</ResourceUsage></div>
-				<ResourceEditorActionBar v-if="!readonlyPreset" :pending="!id || dirty" :draft-warning="draftWarning" :draft-restored="retained.recovered.value" :save-label="id ? 'Save' : 'Add'" :resource-type="label" :show-delete="Boolean(id)" :busy="busy" :saving="busy" :reset-disabled="!dirty" :save-disabled="!validation.success || (Boolean(id) && !dirty)" save-submits @close="close" @reset="resetDraft" @delete="remove" />
-				<footer v-else class="resource-editor-action-bar"><button type="button" class="button secondary" @click="close">Close</button><button type="button" class="button secondary" @click="duplicateViewed"><Copy :size="19" />Duplicate</button></footer>
+				<ResourceEditorActionBar v-if="!readonlyPreset" :pending="!id || dirty" :draft-warning="draftWarning" :draft-restored="retained.recovered.value" :save-label="id ? 'Save' : 'Add'" :resource-type="label" :show-delete="Boolean(id)" :busy="busy" :saving="busy" :reset-disabled="!dirty" :save-disabled="!validation.success || (Boolean(id) && !dirty)" save-submits @close="close" @reset="resetDraft" @delete="remove">
+					<template #help><PageHelpButton :label="`${label}s`" topic-id="filler.presets" /></template>
+				</ResourceEditorActionBar>
+				<footer v-else class="resource-editor-action-bar">
+					<button type="button" class="button secondary" @click="close">Close</button>
+					<div class="resource-editor-save-actions">
+						<PageHelpButton :label="`${label}s`" topic-id="filler.presets" />
+						<button type="button" class="button secondary" @click="duplicateViewed"><Copy :size="19" />Duplicate</button>
+					</div>
+				</footer>
 			</form>
 		</div>
 	</div>

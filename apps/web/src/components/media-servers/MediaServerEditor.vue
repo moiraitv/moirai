@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { ChevronDown } from '@lucide/vue';
 import { mediaServerCreateSchema, mediaServerUpdateSchema, type MediaServer, type MediaServerCreate } from '@moirai/shared';
 import { api } from '../../api';
@@ -11,6 +11,7 @@ import { closeUnsavedEditor } from '../../unsaved-editor';
 import FormDisclosure from '../FormDisclosure.vue';
 import ResourceEditorActionBar from '../ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../ResourceEditorTitle.vue';
 import MediaServerConnectionCards from './MediaServerConnectionCards.vue';
 import MediaServerFolderMappings from './MediaServerFolderMappings.vue';
 import SourceSelector from './SourceSelector.vue';
@@ -45,7 +46,6 @@ const deleting = ref(false);
 const busy = computed(() => saving.value || deleting.value || testing.value);
 const error = ref('');
 const connectionError = ref('');
-const dialog = ref<HTMLElement>();
 const valid = computed(() => Boolean(props.server?.hasCredential || form.value.accessToken.trim())
 	&& (!authenticationDirty.value || Boolean(form.value.accessToken))
 	&& (props.server ? mediaServerUpdateSchema : mediaServerCreateSchema).safeParse(form.value).success);
@@ -131,18 +131,19 @@ function tested(result: MediaServerProbeResult): void {
 	}
 	emit('tested', 'Media server connection successful.');
 }
-
-onMounted(() => dialog.value?.querySelector('input')?.focus());
 </script>
 
 <template>
 	<Teleport to="body">
 		<Transition name="moirai-overlay" appear @after-leave="finishClose">
 			<div v-show="visible" class="moirai-dialog-backdrop" :inert="!visible" :aria-hidden="!visible" @click.self="close" @keydown.esc.stop.prevent="close">
-				<form ref="dialog" v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal media-server-editor source-editor-modal" role="dialog" aria-modal="true" aria-labelledby="media-server-editor-heading" @submit.prevent="save">
+				<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal media-server-editor source-editor-modal" role="dialog" aria-modal="true" aria-labelledby="media-server-editor-heading" @submit.prevent="save">
 					<ResourceEditorHeader close-label="Close media server editor" :disabled="saving || deleting" @close="close">
 						<p class="eyebrow">Media library servers</p>
-						<h2 id="media-server-editor-heading">{{ server ? 'Edit Media Server' : 'Add Media Server' }}</h2>
+						<ResourceEditorTitle
+							v-model="form.name" heading-id="media-server-editor-heading" label="Server name"
+							:fallback="server ? 'Edit Media Server' : 'Add Media Server'" editable :focus-on-create="!server" :disabled="saving || deleting" maxlength="120"
+						/>
 
 						<template #notice>
 							<div v-if="error || connectionError" class="source-editor-errors">
@@ -153,7 +154,7 @@ onMounted(() => dialog.value?.querySelector('input')?.focus());
 					</ResourceEditorHeader>
 					<div class="resource-editor-scroll source-editor-sections">
 						<SourceSelector :value="form.provider" :include-folder="false" :disabled="Boolean(server) || saving || deleting" @select="form.provider = $event === 'on-disk' ? 'plex' : $event" />
-						<MediaServerConnectionCards :key="connectionKey" v-model="form" :saved="server" :disabled="saving || deleting" @tested="tested" @busy="testing = $event" @dirty="authenticationDirty = $event" @error="connectionError = $event" />
+						<MediaServerConnectionCards :key="connectionKey" v-model="form" :saved="server" :disabled="saving || deleting" hide-name @tested="tested" @busy="testing = $event" @dirty="authenticationDirty = $event" @error="connectionError = $event" />
 						<FormDisclosure class="source-editor-advanced"><template #summary><strong class="form-disclosure-copy">Advanced</strong><ChevronDown class="form-disclosure-chevron" :size="20" aria-hidden="true" /></template><div class="form-grid"><MediaServerFolderMappings v-model="form.pathReplacements" :disabled="saving || deleting" /></div></FormDisclosure>
 					</div>
 					<ResourceEditorActionBar resource-type="Media Server" :show-delete="Boolean(server)" :busy="busy" :deleting="deleting" :reset-disabled="!dirty" :save-disabled="!dirty || !valid" :saving="saving" saving-label="Checking…" save-submits @delete="remove" @reset="reset" />

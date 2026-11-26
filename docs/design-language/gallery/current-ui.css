@@ -274,7 +274,7 @@ h3 {
 }
 .current-channel-identity {
 	display: grid;
-	grid-template-columns: 100px minmax(0, 1.5fr) minmax(0, 1fr);
+	grid-template-columns: 100px minmax(0, 1fr);
 	gap: 12px;
 }
 .current-logo-placeholder {

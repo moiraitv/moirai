@@ -1,5 +1,5 @@
 /* global document, window */
-import { actionIcon, detailedChoices, field, select, mediaCarousel, programs } from './fixtures.mjs';
+import { actionIcon, detailedChoices, editorTitle, field, select, mediaCarousel, programs, syncEditorTitle } from './fixtures.mjs';
 import { helpButton } from './help.mjs';
 import { audioPreferences, subtitlePreferences, bindPreferences } from './preferences.mjs';
 import { bindTwoStep } from './two-step.mjs';
@@ -16,7 +16,7 @@ export function sequenceGuidePreview() {
 
 /** ProgramEditor preserves its fixed type rail, numbered sections and persistent actions. */
 export function programEditor() {
-	return `<form class="editor-surface program-reference-editor" data-program-editor><header class="editor-header"><div><span class="eyebrow">Edit sequence rule</span><div class="current-title-help"><h2 id="program-editor-title">Edit Program</h2>${helpButton('Programs')}</div><p class="small secondary">Arrange reusable programs in a custom repeating order.</p></div><button type="button" class="program-usage-toggle" data-program-usage aria-expanded="false" aria-controls="program-reference-usage">${actionIcon('git-branch')}Used by</button><button type="button" class="icon" aria-label="Close program editor" data-program-close>${actionIcon('x')}</button></header><div class="editor-body"><div class="program-reference-layout"><aside class="program-type-rail"><h3>Program type</h3><strong>Sequence</strong><p class="small secondary">Arrange programs in a custom order</p></aside><div class="stack"><label>Name<input value="Weekend discoveries" required data-program-name></label><section class="stack"><h3>1 · Sequence steps</h3><p class="secondary">Combine existing programs in a counted custom order.</p>${authoredSequence()}</section><section class="stack"><h3>2 · Ordering</h3><p class="secondary">Choose how the sequence takes selections from its steps.</p>${detailedChoices(true)}<p class="small secondary">Each child program’s Selection and Playback order determine which items it contributes. Sequence ordering arranges those selections; Shuffled allocations and Balanced rotation may change their placement within the cycle.</p><h4>Playback progress</h4><p class="small secondary">When assigned directly to a channel, this program continues from its saved position automatically. In a template, each slot can continue from its saved position or restart each day.</p><label data-sequence-seed hidden>Stable seed<input placeholder="Optional deterministic seed"></label></section><section class="stack"><div class="row between"><h3>Guide preview</h3><button type="button" class="icon" aria-label="Refresh guide preview">${actionIcon('refresh-cw')}</button></div><p class="small secondary">Sample day starting with fresh sequence and child progress. Four hours visible; scroll horizontally to explore the day.</p>${sequenceGuidePreview()}</section><details><summary>3 · Audio and subtitles — optional</summary><p class="secondary">Override inherited audio and subtitle settings for this program.</p>${audioPreferences(true)}${subtitlePreferences(false)}</details></div></div><aside id="program-reference-usage" class="program-reference-usage panel stack" aria-label="Resource usage" hidden><h3>Used by</h3><p>This program is currently used by 1 resource.</p><a href="?layout=schedules">Night flight · Channel · Base program</a><p class="small secondary">Changes affect these direct references. Other channels may be affected indirectly.</p></aside></div><footer class="editor-footer"><button type="button" class="danger" data-program-permanent-delete>${actionIcon('trash-2')}Delete Program</button><div class="row"><button type="button" data-program-reset disabled>Reset</button><button type="button" data-program-save>Close</button></div></footer></form>`;
+	return `<form class="editor-surface program-reference-editor" data-program-editor aria-labelledby="program-editor-title"><header class="editor-header"><div><span class="eyebrow">Edit sequence rule</span>${editorTitle('program-editor-title', 'program-name', 'Weekend discoveries', 'Edit Program')}<p class="small secondary">Arrange reusable programs in a custom repeating order.</p></div><button type="button" class="program-usage-toggle" data-program-usage aria-expanded="false" aria-controls="program-reference-usage">${actionIcon('git-branch')}Used by</button><button type="button" class="icon" aria-label="Close program editor" data-program-close>${actionIcon('x')}</button></header><div class="editor-body"><div class="program-reference-layout"><aside class="program-type-rail"><h3>Program type</h3><strong>Sequence</strong><p class="small secondary">Arrange programs in a custom order</p></aside><div class="stack"><section class="stack"><h3>1 · Sequence steps</h3><p class="secondary">Combine existing programs in a counted custom order.</p>${authoredSequence()}</section><section class="stack"><h3>2 · Ordering</h3><p class="secondary">Choose how the sequence takes selections from its steps.</p>${detailedChoices(true)}<p class="small secondary">Each child program’s Selection and Playback order determine which items it contributes. Sequence ordering arranges those selections; Shuffled allocations and Balanced rotation may change their placement within the cycle.</p><h4>Playback progress</h4><p class="small secondary">When assigned directly to a channel, this program continues from its saved position automatically. In a template, each slot can continue from its saved position or restart each day.</p><label data-sequence-seed hidden>Stable seed<input placeholder="Optional deterministic seed"></label></section><section class="stack"><div class="row between"><h3>Guide preview</h3><button type="button" class="icon" aria-label="Refresh guide preview">${actionIcon('refresh-cw')}</button></div><p class="small secondary">Sample day starting with fresh sequence and child progress. Four hours visible; scroll horizontally to explore the day.</p>${sequenceGuidePreview()}</section><details><summary>3 · Audio and subtitles — optional</summary><p class="secondary">Override inherited audio and subtitle settings for this program.</p>${audioPreferences(true)}${subtitlePreferences(false)}</details></div></div><aside id="program-reference-usage" class="program-reference-usage panel stack" aria-label="Resource usage" hidden><h3>Used by</h3><p>This program is currently used by 1 resource.</p><a href="?layout=schedules">Night flight · Channel · Base program</a><p class="small secondary">Changes affect these direct references. Other channels may be affected indirectly.</p></aside></div><footer class="editor-footer"><button type="button" class="danger" data-program-permanent-delete>${actionIcon('trash-2')}Delete Program</button><div class="row">${helpButton('Programs')}<button type="button" data-program-reset disabled>Reset</button><button type="button" data-program-save>Close</button></div></footer></form>`;
 }
 
 /** Cover Content, Similar Items and Theme with existing source/selection/refinement controls. */
@@ -81,6 +81,7 @@ export function bindSequences(notify) {
 		return;
 	}
 	bindPreferences(form);
+	const name = form.querySelector('[data-editor-name]');
 	form.querySelector('[data-program-usage]').onclick = event => {
 		const open = event.currentTarget.getAttribute('aria-expanded') !== 'true';
 		event.currentTarget.setAttribute('aria-expanded', String(open));
@@ -88,13 +89,15 @@ export function bindSequences(notify) {
 	};
 	const values = () => JSON.stringify({ fields: [...form.querySelectorAll('input,select,textarea')].map(input => [input.type === 'checkbox' || input.type === 'radio' ? input.checked : input.value]), ordering: form.querySelector('[data-detailed-choice][aria-pressed="true"]').dataset.detailedChoice });
 	let saved = form.querySelector('.editor-body').cloneNode(true);
+	let savedName = name.value;
 	let baseline = values();
 	const save = form.querySelector('[data-program-save]');
 	const reset = form.querySelector('[data-program-reset]');
 	const update = () => {
+		syncEditorTitle(form);
 		const dirty = values() !== baseline;
 		reset.disabled = !dirty;
-		save.disabled = dirty && !form.checkValidity();
+		save.disabled = dirty && (!name.value.trim() || !form.checkValidity());
 		save.innerHTML = dirty ? `${actionIcon('save')}Save` : 'Close';
 		save.classList.toggle('primary', dirty);
 	};
@@ -114,11 +117,13 @@ export function bindSequences(notify) {
 		else {
 			baseline = values();
 			saved = form.querySelector('.editor-body').cloneNode(true);
+			savedName = name.value;
 			update();
 			notify('Program saved · prototype only');
 		}
 	};
 	bindTwoStep(reset, () => {
+		name.value = savedName;
 		const body = saved.cloneNode(true);
 		form.querySelector('.editor-body').replaceWith(body);
 		body.querySelectorAll('[data-sequence]').forEach(bindSequenceSection);

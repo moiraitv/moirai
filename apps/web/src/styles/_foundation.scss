@@ -983,6 +983,10 @@ a.nav-link:hover {
 
 .resource-editor-heading-copy {
 	min-width: 0;
+
+	&:has(.resource-editor-title-field) {
+		flex: 1;
+	}
 }
 
 .resource-editor-heading-copy h2,
@@ -993,6 +997,44 @@ a.nav-link:hover {
 .resource-editor-heading-copy h2 {
 	margin-top: var(--title-subtitle-gap);
 	font-size: var(--font-title);
+	overflow-wrap: anywhere;
+}
+
+.resource-editor-title-field {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+	cursor: text;
+
+	> svg {
+		position: absolute;
+		inset-inline-start: 8px;
+		inset-block-start: 50%;
+		transform: translateY(-50%);
+		color: var(--color-secondary);
+		pointer-events: none;
+	}
+}
+
+.resource-editor-title-field .resource-editor-title-input {
+	width: 100%;
+	min-width: 0;
+	padding-inline: 32px 8px;
+	border-color: transparent;
+	background: transparent;
+	font-size: var(--font-title);
+	font-weight: var(--weight-semibold);
+	text-overflow: ellipsis;
+
+	&:hover:enabled,
+	&:focus {
+		border-color: var(--color-control);
+		background: var(--color-canvas);
+	}
+
+	&:focus {
+		text-overflow: clip;
+	}
 }
 
 .resource-editor-heading-copy > p:last-child:not(.eyebrow) {
@@ -1206,14 +1248,6 @@ a.nav-link:hover {
 
 .introduction-panel > .form-disclosure.is-open > .form-disclosure-trigger > svg {
 	transform: rotate(0);
-}
-
-.resource-primary-field > span {
-	font-size: 0.95rem;
-}
-
-.resource-primary-field > small {
-	font-size: 0.82rem;
 }
 
 input[type='time'],

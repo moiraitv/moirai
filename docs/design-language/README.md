@@ -43,7 +43,7 @@ Each family includes anatomy, exact dimensions, token roles, variants, applicabl
 | Metadata & inspectors | [Badges, status, properties, selected context](components/metadata.md) | [Board](images/specimens/metadata.png) |
 | Feedback & async states | [Loading, empty, failed, populated, progress, banners, toasts](components/feedback.md) | [Board](images/specimens/feedback.png) |
 | Overlays & contextual help | [Menus, tooltips, popovers, dialogs, drawers, confirmation](components/overlays.md) | [Board](images/specimens/overlays.png) |
-| Resource editors | [Protected drafts, grouped fields, persistent actions](components/editor.md) | [Board](images/specimens/editor.png) |
+| Resource editors | [Title-bar naming, protected drafts, persistent actions](components/editor.md) | [Board](images/specimens/editor.png) |
 | Guide & scheduling | [Timeline, program blocks, layers, precedence](components/scheduling.md) | [Board](images/specimens/scheduling.png) |
 | Program composition | [Sources, sequences, media review, playback preferences](components/programs.md) | [Board](images/specimens/programs.png) |
 | Playback & operations | [Now playing, readiness, capacity, logs](components/operations.md) | [Board](images/specimens/operations.png) |

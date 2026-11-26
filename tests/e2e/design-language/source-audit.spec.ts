@@ -1,3 +1,4 @@
+import { resourceEditor } from '../resource-editor';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -45,7 +46,7 @@ test('capture current source in an isolated seeded application, without publishi
 	await expect(page.getByRole('button', { name: 'Close program inspector' })).toBeVisible();
 	await evidence(page, 'inspector');
 	await page.goto(`/schedules/programs/${program.id}`);
-	await expect(page.getByRole('heading', { name: 'Edit Program', exact: true })).toBeVisible();
+	await expect(resourceEditor(page, 'program').locator('header').getByRole('textbox', { name: 'Name', exact: true })).toBeVisible();
 	await evidence(page, 'program-editor');
 	const sequenceResponse = await page.request.post('/api/v1/programs', { headers: requestHeaders, data: {
 		name: 'Audit Sequence', config: { type: 'sequence', repeat: true, ordering: { type: 'ordered' }, entries: sequenceProgramIds.map(programId => ({ id: randomUUID(), programId, count: 1 })) },
@@ -65,7 +66,7 @@ test('capture current source in an isolated seeded application, without publishi
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();
 	await evidence(page, 'channel-editor');
-	const channelDialog = page.getByRole('dialog', { name: 'Edit Channel', exact: true });
+	const channelDialog = resourceEditor(page, 'channel');
 	await channelDialog.locator('input[type="file"]').first().setInputFiles(path.resolve('tests/e2e/fixtures/user-documentation/afterlight-station-poster.png'));
 	await expect(page.getByRole('img', { name: 'Channel logo crop preview', exact: true })).toBeVisible();
 	await evidence(page, 'channel-logo-crop');

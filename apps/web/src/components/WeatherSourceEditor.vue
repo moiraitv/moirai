@@ -11,6 +11,7 @@ import { closeUnsavedEditor } from '../unsaved-editor';
 import { customWeatherStarterScript, deleteWeatherSource, saveWeatherSource, testWeatherSource, weatherSourceTypes } from '../weather-sources';
 import ResourceEditorActionBar from './ResourceEditorActionBar.vue';
 import ResourceEditorHeader from './ResourceEditorHeader.vue';
+import ResourceEditorTitle from './ResourceEditorTitle.vue';
 
 const { source } = defineProps<{ source: WeatherSourceDetail | undefined }>();
 const emit = defineEmits<{ close: []; changed: [message: string]; busy: [boolean]; dirty: [boolean] }>();
@@ -267,7 +268,10 @@ async function remove(): Promise<void> {
 	<div class="moirai-dialog-backdrop" @click.self="close">
 		<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal external-resolver-editor weather-source-editor" role="dialog" aria-modal="true" aria-labelledby="weather-editor-title" novalidate @submit.prevent="save">
 			<ResourceEditorHeader close-label="Close weather source" :disabled="busy" @close="close">
-				<h2 id="weather-editor-title">{{ saved ? 'Edit Weather Source' : 'New Weather Source' }}</h2>
+				<ResourceEditorTitle
+					v-model="draft.name" heading-id="weather-editor-title" :fallback="saved ? 'Edit Weather Source' : 'New Weather Source'"
+					editable :focus-on-create="!saved" :disabled="busy" maxlength="120" name="name" required @focusout="visitField"
+				/>
 			</ResourceEditorHeader>
 			<div class="resource-editor-scroll">
 				<fieldset v-if="!saved" class="program-type-options weather-type-options" :disabled="busy">
@@ -281,7 +285,6 @@ async function remove(): Promise<void> {
 				<p v-else class="program-type-fixed">{{ weatherSourceTypes[draft.type].title }}</p>
 
 				<fieldset class="form-grid weather-source-form" :disabled="busy" @focusout="visitField">
-					<label><span>Name</span><input v-model="draft.name" name="name" maxlength="120" required /></label>
 					<label><span>Refresh interval (minutes)</span><input v-model.number="draft.refreshMinutes" name="refreshMinutes" type="number" min="2" max="60" required /></label>
 					<template v-if="draft.type === 'weatherkit'">
 						<label><span>Team ID</span><input v-model.trim="draft.teamId" name="teamId" maxlength="10" autocomplete="off" spellcheck="false" /></label>

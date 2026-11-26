@@ -13,6 +13,7 @@ import { cloneContractValue } from '../../reactive-clone';
 import { closeUnsavedEditor, confirmDraftNavigation } from '../../unsaved-editor';
 import ResourceEditorActionBar from '../ResourceEditorActionBar.vue';
 import ResourceEditorHeader from '../ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../ResourceEditorTitle.vue';
 
 const props = defineProps<{ library?: Library | undefined; existingLibraries?: Library[] | undefined }>();
 const emit = defineEmits<{
@@ -21,7 +22,6 @@ const emit = defineEmits<{
 	saved: [library: Library];
 }>();
 const library = ref(props.library);
-const dialog = ref<HTMLElement>();
 const saving = ref(false);
 const testing = ref(false);
 const deleting = ref(false);
@@ -179,7 +179,6 @@ async function remove(): Promise<void> {
 onMounted(async () => {
 	await retained.open(originalSnapshot.value);
 	resetKey.value += 1;
-	dialog.value?.querySelector('input')?.focus();
 });
 /** Protect a library draft when its route or resource identity changes. */
 async function confirmNavigation(): Promise<boolean> {
@@ -203,7 +202,6 @@ useDraftProtection(() => visible.value && isDirty.value && (draftDirty.value || 
 		<Transition name="moirai-overlay" appear @after-leave="finishClose">
 			<div v-show="visible" class="moirai-dialog-backdrop" :inert="!visible" :aria-hidden="!visible" @click.self="closeEditor" @keydown.esc.stop.prevent="closeEditor">
 				<form
-					ref="dialog"
 					v-modal-focus="{ escape: closeEditor }"
 					class="moirai-dialog resource-editor-modal library-settings-modal source-editor-modal" role="dialog"
 					aria-modal="true"
@@ -212,7 +210,11 @@ useDraftProtection(() => visible.value && isDirty.value && (draftDirty.value || 
 				>
 					<ResourceEditorHeader close-label="Close library editor" :disabled="saving || deleting" @close="closeEditor">
 						<p v-if="library" class="eyebrow">Library settings</p>
-						<div class="resource-editor-title-with-help"><h2 id="library-settings-title">{{ library ? `Library settings for ${library.name}` : 'Add Library' }}</h2><PageHelpButton label="Libraries" topic-id="libraries.manage" /><p v-if="!library" class="source-editor-subtitle">Add a new media library to Moirai.</p></div>
+						<ResourceEditorTitle
+							:model-value="form.name ?? ''" heading-id="library-settings-title" :fallback="library ? 'Library Settings' : 'Add Library'"
+							editable :focus-on-create="!library" :disabled="saving || deleting" maxlength="120" autocapitalize="words" required @update:model-value="form.name = $event"
+						/>
+						<p v-if="!library" class="source-editor-subtitle">Add a new media library to Moirai.</p>
 
 						<template #notice>
 							<div v-if="error || connectionError" class="source-editor-errors">
@@ -241,7 +243,9 @@ useDraftProtection(() => visible.value && isDirty.value && (draftDirty.value || 
 						@close="closeEditor"
 						@delete="remove"
 						@reset="reset"
-					/>
+					>
+						<template #help><PageHelpButton label="Libraries" topic-id="libraries.manage" /></template>
+					</ResourceEditorActionBar>
 				</form>
 			</div>
 		</Transition>

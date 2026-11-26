@@ -1,3 +1,4 @@
+import { resourceEditor } from './resource-editor';
 import { mkdir } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
@@ -15,7 +16,7 @@ test('preserves Library Query ordering and limit controls while semantic program
 	try {
 		await page.goto('/schedules/programs/new');
 		await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(library.id);
-		await page.getByPlaceholder('e.g. Primetime Movies').fill('Ordered library query');
+		await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Ordered library query');
 		await expect(page.getByRole('combobox', { name: 'Order by', exact: true })).toHaveValue('name');
 		await expect(page.getByRole('combobox', { name: 'Direction', exact: true })).toHaveValue('asc');
 		await expect(page.getByRole('spinbutton', { name: 'Limit', exact: true })).toHaveValue('');

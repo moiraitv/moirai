@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { duplicateResourceName } from '../duplicate-resource-name';
 import { useResourceDraft } from '../composables/useResourceDraft';
 import { useRouteTab } from '../composables/useRouteTab';
 import { useRoute } from 'vue-router';
@@ -33,6 +34,7 @@ import { cloneContractValue } from '../reactive-clone';
 import ManagementPageHeader from '../components/ManagementPageHeader.vue';
 import LoadingState from '../components/LoadingState.vue';
 import ResourceEditorHeader from '../components/ResourceEditorHeader.vue';
+import ResourceEditorTitle from '../components/ResourceEditorTitle.vue';
 import ResourceEditorActionBar from '../components/ResourceEditorActionBar.vue';
 import GuideTimeline from '../components/GuideTimeline.vue';
 import GuideTemplateValuesPopover from '../components/GuideTemplateValuesPopover.vue';
@@ -62,7 +64,6 @@ const id = ref<string>();
 const readonlyTemplate = ref(false);
 const busy = ref(false);
 const previewChannelId = ref('');
-const nameInput = ref<HTMLInputElement>();
 const form = reactive({
 	name: '',
 	description: '',
@@ -185,7 +186,7 @@ async function openDraft(template?: GuideTemplate, duplicate = false): Promise<v
 	id.value = duplicate ? undefined : template?.id;
 	readonlyTemplate.value = Boolean(template?.isBuiltin && !duplicate);
 	form.description = template?.description ?? '';
-	form.name = template ? template.name + (duplicate ? ' copy' : '') : 'New guide template';
+	form.name = template ? (duplicate ? duplicateResourceName(template.name, templates.value, guideTemplateCreateSchema.shape.name.maxLength!) : template.name) : 'New guide template';
 	form.sources = cloneContractValue(template?.sources ?? BUILTIN_GUIDE_TEMPLATE.sources);
 	baseline.value = JSON.stringify(form);
 	if (!readonlyTemplate.value) {
@@ -201,12 +202,9 @@ async function openDraft(template?: GuideTemplate, duplicate = false): Promise<v
 	previewStartDate.value = '';
 	open.value = true;
 	await loadChannels();
-	await nextTick();
 	if (readonlyTemplate.value) {
+		await nextTick();
 		document.querySelector<HTMLButtonElement>('.guide-template-editor .resource-editor-close')?.focus();
-	}
-	else {
-		nameInput.value?.focus();
 	}
 	schedulePreview();
 }
@@ -518,20 +516,16 @@ useDraftProtection(() => open.value && !readonlyTemplate.value && dirty.value &&
 			>
 				<ResourceEditorHeader close-label="Close guide template" :disabled="busy" @close="close">
 					<div class="credit-template-title">
-						<div class="resource-editor-title-with-help">
-							<h2 id="guide-template-editor-title">{{ readonlyTemplate ? 'View' : id ? 'Edit' : 'New' }} Guide Template</h2>
-							<PageHelpButton label="Guide templates" topic-id="playback.guide-templates" />
-						</div>
+						<ResourceEditorTitle
+							v-model="form.name" heading-id="guide-template-editor-title" :fallback="id ? 'Edit Guide Template' : 'New Guide Template'"
+							:editable="!readonlyTemplate" :focus-on-create="!id" :disabled="busy" maxlength="120" required
+						/>
 						<span v-if="readonlyTemplate" class="credit-template-badge">Built-in</span>
 					</div>
 				</ResourceEditorHeader>
 				<div :inert="busy" class="resource-editor-scroll">
 					<ResourceUsage kind="guide-template" :resource-id="id ?? undefined">
 						<div class="credit-template-metadata">
-							<label class="resource-primary-field">
-								<span>Name</span>
-								<input ref="nameInput" v-model="form.name" :disabled="busy || readonlyTemplate" required maxlength="120" />
-							</label>
 							<label>
 								<span>Description</span>
 								<input v-model="form.description" type="text" :disabled="busy || readonlyTemplate" maxlength="500" placeholder="Describe when to use this template" />
@@ -638,10 +632,15 @@ useDraftProtection(() => open.value && !readonlyTemplate.value && dirty.value &&
 					@close="close"
 					@reset="resetDraft"
 					@delete="remove"
-				/>
+				>
+					<template #help><PageHelpButton label="Guide templates" topic-id="playback.guide-templates" /></template>
+				</ResourceEditorActionBar>
 				<footer v-if="readonlyTemplate" class="resource-editor-action-bar credit-template-view-actions">
 					<button class="button secondary" type="button" @click="close">Close</button>
-					<button class="button secondary" type="button" @click="duplicateViewedTemplate"><Copy :size="20" aria-hidden="true" />Duplicate</button>
+					<div class="resource-editor-save-actions">
+						<PageHelpButton label="Guide templates" topic-id="playback.guide-templates" />
+						<button class="button secondary" type="button" @click="duplicateViewedTemplate"><Copy :size="20" aria-hidden="true" />Duplicate</button>
+					</div>
 				</footer>
 			</form>
 		</div>
