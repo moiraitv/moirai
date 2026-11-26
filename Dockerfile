@@ -39,9 +39,9 @@ RUN npm ci --omit=dev --workspace=@moirai/server \
 
 FROM node:24.22.1-bookworm-slim AS node-runtime
 
-# ErsatzTV Next v0.2.6 revision f18ced056d96a1240924a3523885e4b707b40d3e. The
+# ErsatzTV Next v0.2.8 revision 9d4635cfe95118f2476b47f39c9ca782a3216353. The
 # upstream image index is pinned to prevent an unnoticed engine change.
-FROM ghcr.io/ersatztv/next@sha256:ff8654befa5812eb59ecf16cbd34e3a7171ebe3ff11859261f2223e93aa46f87 AS runtime
+FROM ghcr.io/ersatztv/next@sha256:46b22ec07b117edc3294bbf1f22106666e41530bf60876e07132e99e2c951513 AS runtime
 USER root
 ENV NODE_ENV=production \
     HOME=/home/ersatztv \
