@@ -11,6 +11,8 @@ Docker is the simplest supported way to run Moirai because the image includes th
 
 ## Before you start
 
+> **GPU passthrough.** For hardware-accelerated playback, set up device access on the Docker host before starting Moirai. On Linux, Intel and AMD use a render node and its numeric owning group. NVIDIA uses NVIDIA Container Toolkit. See [Hardware acceleration](#hardware-acceleration) for your GPU and host.
+
 Choose a permanent location for application data and identify the folders containing your media. The supplied Compose file stores application data in a named volume. Add each media folder as a read-only mount so a mistake in Moirai cannot change the source files.
 
 ```yaml
@@ -82,7 +84,7 @@ Before starting with GPU acceleration, apply the device and permission settings 
 
 The example below uses `moirai:latest`. Replace `latest` with a specific release tag when you want to pin the container to that version.
 
-The following Linux example passes `/dev/dri` through for VAAPI-capable hardware. Before running it, replace `VIDEO_GID` and `RENDER_GID` with the numeric groups owning your host's GPU device nodes; `ls -ln /dev/dri` shows them. Use only the groups needed by your devices. Replace the example server address and host folders, and prepare the writable transcode folder as described above.
+This example includes GPU options for Intel or AMD on Linux. To use them, [select your GPU's render node and group](#intel-and-amd-on-linux) and run the command in the same shell where you exported those values. For software playback, omit the `--device` and `--group-add` lines. For NVIDIA, replace those lines with the [NVIDIA GPU options](#nvidia-on-linux). Replace the example server address and host folders, and prepare the writable transcode folder as described above.
 
 ```sh
 docker run -d \
@@ -94,15 +96,12 @@ docker run -d \
   --mount type=bind,source=/srv/moirai/transcode,target=/data/streams \
   --mount type=bind,source=/srv/media/movies,target=/media/movies,readonly \
   --mount type=bind,source=/srv/media/shows,target=/media/shows,readonly \
-  --device /dev/dri:/dev/dri \
-  --group-add VIDEO_GID \
-  --group-add RENDER_GID \
+  --device "$MOIRAI_RENDER_DEVICE:$MOIRAI_RENDER_DEVICE" \
+  --group-add "$MOIRAI_RENDER_GID" \
   moirai:latest
 ```
 
 Omit the transcode mount if you want generated output to stay in the data volume. The standalone volume name `moirai-data` is literal; Compose normally prefixes its volume name with the project name. Switching between these examples does not automatically reuse an existing Compose installation's data.
-
-**Hardware access is platform-specific.** `/dev/dri` is not a universal GPU mapping: other hardware may require different device nodes, host drivers, or a vendor-specific container runtime. If using software playback, remove the device and GPU group options. Passing a device through only grants access; select and verify a compatible option in [Playback settings](/settings/playback). Avoid granting unrestricted container privileges just to bypass device permissions.
 
 See Docker's [container run reference](https://docs.docker.com/engine/containers/run/) for mount, device, and supplementary-group options.
 
@@ -112,49 +111,56 @@ Configure GPU access on the Docker host before choosing acceleration in Moirai. 
 
 ### Intel and AMD on Linux
 
-List the host render devices and their numeric owning groups:
+On the Docker host, run `ls -l /dev/dri/renderD*` to list the available render nodes. If the host has multiple GPUs, use `lspci` (from `pciutils`) to find the PCI address of the GPU you want and match it to a render symlink.
 
 ```sh
-ls -l /dev/dri/renderD*
-stat -c '%g %n' /dev/dri/renderD*
+lspci -D | grep -Ei 'VGA|3D|Display'
+ls -l /dev/dri/by-path/*-render
 ```
 
-Choose the render node for your GPU; often there is only one, but it isn't necessarily the first node on a multi-GPU host. The following example uses `/dev/dri/renderD128`. Export its actual group ID in the shell where you run Compose, or put that numeric value in the project's `.env` file as `MOIRAI_RENDER_GID`:
+For example, if `lspci` lists the GPU at `0000:03:00.0`, run `readlink -f /dev/dri/by-path/pci-0000:03:00.0-render`. If it prints `/dev/dri/renderD129`, use that node. If the `by-path` symlinks are unavailable, run `ls -l /sys/class/drm/renderD*/device` and match the PCI address in the symlink target to the `renderD*` name in its path. If the GPU has no render node, check its host driver before proceeding.
+
+In the shell where you run Docker, set `MOIRAI_RENDER_DEVICE` to the node you found and look up that node's numeric owning group.
 
 ```sh
-export MOIRAI_RENDER_GID=$(stat -c '%g' /dev/dri/renderD128)
+export MOIRAI_RENDER_DEVICE=/dev/dri/renderD129
+MOIRAI_RENDER_GID=$(stat -c '%g' "$MOIRAI_RENDER_DEVICE") && export MOIRAI_RENDER_GID
 ```
 
-#### Composer
+#### Compose
+
+Add these settings to the `moirai` service. To save the values for future Compose runs, put the selected device path and numeric group ID in the project's `.env` file as `MOIRAI_RENDER_DEVICE` and `MOIRAI_RENDER_GID`.
 
 ```yaml
 services:
   moirai:
     devices:
-      - /dev/dri/renderD128:/dev/dri/renderD128
+      - '${MOIRAI_RENDER_DEVICE:?Set the host render device}:${MOIRAI_RENDER_DEVICE:?Set the host render device}'
     group_add:
       - '${MOIRAI_RENDER_GID:?Set the host render device group ID}'
 ```
 
 #### Standalone
 
-For a standalone `docker run`, the corresponding options are `--device /dev/dri/renderD128:/dev/dri/renderD128 --group-add "$MOIRAI_RENDER_GID"`. Use the same device path in Moirai's VAAPI settings when selecting a device explicitly. Intel commonly uses QSV or VAAPI; AMD on Linux commonly uses VAAPI with the `radeonsi` driver. The host still needs a working GPU driver.
+Run the [standalone container example](#as-a-standalone-container) with the two GPU options in place.
 
 ---
 
-Recreate the service after changing devices or supplementary groups. A simple restart does not apply a changed container configuration:
+Recreate the container after changing devices or supplementary groups. With Compose, run the following command. For a standalone container, stop and remove it, then run the updated `docker run` command with the same data volume.
 
 ```sh
 docker compose up -d --force-recreate moirai
 ```
 
-Verify access as the normal container user, not root:
+Verify access as the normal container user. If you set the device path only in Compose's `.env` file, export `MOIRAI_RENDER_DEVICE` in your shell before running this check. For a standalone container, use `docker exec` in place of `docker compose exec`.
 
 ```sh
-docker compose exec moirai sh -c 'id; ls -ln /dev/dri; test -r /dev/dri/renderD128 && test -w /dev/dri/renderD128'
+docker compose exec moirai sh -c 'id; ls -ln "$1"; test -r "$1" && test -w "$1"' sh "$MOIRAI_RENDER_DEVICE"
 ```
 
 An absent node means the host driver or device mapping needs attention. A visible node without read/write access means the numeric group mapping or a host access policy needs attention. If Unix permissions are correct, check SELinux or other container security policies on the host. Avoid using privileged mode or making device nodes world-writable as a shortcut.
+
+If you explicitly select a VAAPI device in Moirai, enter the mapped path, such as `/dev/dri/renderD129`. Intel commonly uses QSV or VAAPI. AMD on Linux commonly uses VAAPI with the `radeonsi` driver. [Verify hardware acceleration in Moirai](#verify-in-moirai) after checking container access.
 
 ### NVIDIA on Linux
 

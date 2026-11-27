@@ -24,6 +24,8 @@ Docker is the simplest way to run Moirai. The image includes the playback engine
 
 Choose either Docker Compose or a standalone container. Both examples use the same container name and port, so run only one at a time.
 
+> **GPU passthrough.** Moirai recommends hardware acceleration to reduce CPU use during playback and achieve realtime playback. To use it on Linux, configure GPU access before starting Moirai. For Intel or AMD, pass through the render node for your GPU and add its numeric owning group. For NVIDIA, configure Docker with NVIDIA Container Toolkit. Software-only playback uses the examples below as written. Follow the [hardware acceleration guide](apps/docs/src/getting-started/docker.md#hardware-acceleration) to set up GPU access and verify playback in Moirai.
+
 #### With Docker Compose
 
 Create a `compose.yaml` file with the following content. Replace `192.168.1.100` with your server's address and `/srv/media` with the folder containing your movies and shows.
@@ -76,7 +78,7 @@ Docker creates the data volume if it does not exist; the host media folder must 
 
 With either method, open `http://<server-address>:3000` and create your administrator account before exposing the installation to an untrusted network. Add a library using its container path, such as `/media/movies`. The volume mounted at `/data` keeps your settings and library data between container updates; the media mount is read-only.
 
-`latest` follows stable releases. To stay on one version, replace it with a published version tag from [Releases](https://github.com/moiraitv/moirai/releases). For GPU playback, follow the [hardware acceleration instructions](apps/docs/src/getting-started/docker.md#hardware-acceleration).
+`latest` follows stable releases. To stay on one version, replace it with a published version tag from [Releases](https://github.com/moiraitv/moirai/releases).
 
 To build the image yourself, clone this repository, configure its supplied `compose.yaml`, and run `docker compose up --build -d` from the checkout.
 
@@ -95,8 +97,6 @@ Most installations need only a few settings:
 Add environment settings under `environment` in your Compose file. Putting a value in a host `.env` file alone does not pass it into the container; the Compose file must reference or load it. Run `docker compose up -d` after changing the configuration.
 
 For a standalone container, add settings with `--env NAME=value` or load a file with `--env-file .env`. To apply changes, stop and remove the container, then rerun `docker run` with the updated options and the same data volume. Keep the data volume when replacing the container.
-
-**We recommend enabling hardware acceleration that matches your GPU and host** to reduce CPU use during playback. For Docker, give the container access to the GPU, then select a compatible acceleration option in your encoding profile and verify playback. Follow the [hardware acceleration guide](apps/docs/src/getting-started/docker.md#hardware-acceleration) for device access, permissions, and verification.
 
 See the [complete configuration reference](apps/docs/src/operations/configuration.md), [optional transcode storage](apps/docs/src/getting-started/docker.md#optional-transcode-storage), and [first-channel walkthrough](apps/docs/src/getting-started/first-channel.md). The same user guide is available inside Moirai from **User Guide**, or at `http://<server-address>:3000/help/`.
 

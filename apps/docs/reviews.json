@@ -56,20 +56,20 @@
       }
     },
     "installation.docker": {
-      "digest": "d4e5345a11d6d4d7f25103e6150fc5db0e00e22b73359fcb0766819dcbc8e251",
-      "reviewedAt": "2026-10-19T00:14:21.031Z",
+      "digest": "4ca68bebd215693a444203bd74c7241b4d07083e242827ce89352e370e7d299b",
+      "reviewedAt": "2026-11-27T16:36:42.733Z",
       "components": {
         "text": {
-          "digest": "d4e5345a11d6d4d7f25103e6150fc5db0e00e22b73359fcb0766819dcbc8e251",
-          "reviewedAt": "2026-10-19T00:14:21.031Z"
+          "digest": "4ca68bebd215693a444203bd74c7241b4d07083e242827ce89352e370e7d299b",
+          "reviewedAt": "2026-11-27T16:36:42.733Z"
         },
         "screenshots": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-10-19T00:14:21.031Z"
+          "reviewedAt": "2026-11-27T16:36:42.733Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-10-19T00:14:21.031Z"
+          "reviewedAt": "2026-11-27T16:36:42.733Z"
         }
       }
     },
