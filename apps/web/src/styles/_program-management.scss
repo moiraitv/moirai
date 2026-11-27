@@ -2,8 +2,6 @@
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	gap: 18px;
-	height: var(--program-workspace-height, calc(100dvh - 235px));
-	min-height: 320px;
 }
 // Keep the inline column occupied until Vue removes the fading inspector.
 .program-management:has(> .program-inspector-inline) {
@@ -14,6 +12,7 @@
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
+	container: catalog-pagination / inline-size;
 }
 .program-management-toolbar {
 	display: flex;
@@ -32,15 +31,14 @@
 .program-management-toolbar select {
 	height: 43px;
 }
-.program-management-list {
-	overflow: auto;
-	flex: 1;
-	min-height: 0;
+.program-management-panel {
 	border: 1px solid var(--line);
 	border-radius: var(--radius-control);
 	background: var(--surface-gradient), var(--panel);
+}
+.program-management-list {
+	border-radius: var(--radius-control) var(--radius-control) 0 0;
 	container-type: inline-size;
-	overscroll-behavior: contain;
 }
 .program-management-columns,
 .program-management-row {

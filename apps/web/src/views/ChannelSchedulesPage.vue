@@ -2,6 +2,7 @@
 import GraphicsAssignmentEditor from '../components/graphics/GraphicsAssignmentEditor.vue';
 import { z } from 'zod';
 import { useResourceDraft } from '../composables/useResourceDraft';
+import { useCatalogWorkspaceStyle } from '../composables/useCatalogWorkspaceStyle';
 import TailFillerEditor from '../components/schedules/TailFillerEditor.vue';
 import FillerAssignmentsEditor from '../components/schedules/FillerAssignmentsEditor.vue';
 import FillerAssignmentEditor from '../components/schedules/FillerAssignmentEditor.vue';
@@ -83,6 +84,8 @@ const route = useRoute();
 const router = useRouter();
 const channelsStore = useChannelsStore();
 const scheduling = useSchedulingStore();
+const workspace = ref<HTMLElement>();
+const workspaceStyle = useCatalogWorkspaceStyle(workspace);
 
 const { capabilitiesLoaded, channels, guide, timeZone }
 	= storeToRefs(channelsStore);
@@ -763,28 +766,24 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 		<LoadingState v-if="initialLoading" label="Loading channel schedules…" />
 		<p v-else-if="error && !editing" class="notice error">{{ error }}</p>
 
-		<div v-else class="async-state-surface">
+		<div v-else ref="workspace" class="channel-schedules-content catalog-workspace async-state-surface" :style="workspaceStyle">
+			<p v-if="!editing && timelineStatusWarning" class="notice warning" role="status">{{ timelineStatusWarning }}</p>
+			<p v-if="listGuideError" class="notice" :class="listGuideRecovering ? 'warning' : 'error'" role="status">
+				{{ listGuideRecovering ? 'Reconnecting to schedule previews.' : 'Schedule previews could not be refreshed.' }}
+				{{ summaryCovered ? 'Showing the last loaded previews.' : 'Previews are unavailable.' }}
+				<template v-if="!listGuideRecovering">{{ listGuideError }} <button class="button secondary" type="button" @click="loadListGuide(true)">Retry</button></template>
+			</p>
 
-
-			<div class="channel-schedules-content">
-				<p v-if="!editing && timelineStatusWarning" class="notice warning" role="status">{{ timelineStatusWarning }}</p>
-				<p v-if="listGuideError" class="notice" :class="listGuideRecovering ? 'warning' : 'error'" role="status">
-					{{ listGuideRecovering ? 'Reconnecting to schedule previews.' : 'Schedule previews could not be refreshed.' }}
-					{{ summaryCovered ? 'Showing the last loaded previews.' : 'Previews are unavailable.' }}
-					<template v-if="!listGuideRecovering">{{ listGuideError }} <button class="button secondary" type="button" @click="loadListGuide(true)">Retry</button></template>
-				</p>
-
-				<ChannelScheduleCatalog
-					:channels="channels"
-					:schedules="schedules"
-					:templates="templates"
-					:programs="programs"
-					:guide="guide"
-					:summary-window="summaryWindow"
-					:summary-status="summaryStatus"
-				/>
-				<LayeredSchedulingGuide :expanded="guideExpanded" @show="showLayeredGuide" />
-			</div>
+			<ChannelScheduleCatalog
+				:channels="channels"
+				:schedules="schedules"
+				:templates="templates"
+				:programs="programs"
+				:guide="guide"
+				:summary-window="summaryWindow"
+				:summary-status="summaryStatus"
+			/>
+			<LayeredSchedulingGuide :expanded="guideExpanded" @show="showLayeredGuide" />
 		</div>
 
 		<Teleport to="body">

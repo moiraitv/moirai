@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { authenticateAdministrator } from './authentication';
 import type { SchedulingProgram } from '@moirai/shared';
+import { catalogPageSizes, defaultCatalogPageSize } from '../../apps/web/src/catalog-pagination';
 
 const libraryId = randomUUID();
 const itemId = randomUUID();
@@ -29,15 +30,17 @@ test('virtualizes a large collection and preserves URL filtering and selection',
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto('/schedules/programs');
 	await expect(page.getByRole('button', { name: 'Program 000', exact: true })).toBeVisible();
-	expect(await page.locator('.program-management-row').count()).toBeLessThan(30);
+	expect(await page.locator('.program-management-row').count()).toBeLessThan(defaultCatalogPageSize);
 	await expect(page.locator('.program-inspector')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Program 000', exact: true }).focus();
 	await page.keyboard.press('End');
-	await expect(page.getByRole('button', { name: 'Program 299', exact: true })).toBeFocused();
-	await page.getByRole('button', { name: 'Actions for Program 299' }).click();
+	const lastOnPage = programs[defaultCatalogPageSize - 1]!.name;
+	const lastRow = page.getByRole('button', { name: lastOnPage, exact: true });
+	await expect(lastRow).toBeFocused();
+	await page.getByRole('button', { name: `Actions for ${lastOnPage}` }).click();
 	await expect(page.getByRole('link', { name: 'Edit Program', exact: true })).toBeInViewport();
 	await page.keyboard.press('Escape');
-	await page.getByRole('button', { name: 'Program 299', exact: true }).focus();
+	await lastRow.focus();
 	await page.keyboard.press('Home');
 	await page.getByRole('button', { name: /^Program 000/ }).click();
 	await expect(page.getByRole('region', { name: 'Program 000', exact: true })).toBeVisible();
@@ -56,6 +59,146 @@ test('virtualizes a large collection and preserves URL filtering and selection',
 	await expect(page.locator('.program-inspector')).toContainText('Space discovery');
 	await page.reload();
 	await expect(page.locator('.program-inspector')).toContainText('Space discovery');
+});
+
+test('paginates the sorted and filtered catalog and restores URL-backed controls', async ({ page }) => {
+	const [smallSize, , largeSize] = catalogPageSizes;
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto('/schedules/programs');
+
+	const previous = page.getByRole('button', { name: 'Previous program page' });
+	const next = page.getByRole('button', { name: 'Next program page' });
+	const size = page.getByRole('combobox', { name: 'Programs per page' });
+	const pagination = page.getByRole('navigation', { name: 'Programs pagination' });
+	const currentPage = pagination.locator('[aria-current="page"]');
+	const range = page.locator('.catalog-pagination [aria-live]');
+	await expect(previous).toBeDisabled();
+	await expect(next).toBeEnabled();
+	await expect(size).toHaveValue(String(defaultCatalogPageSize));
+	await expect(range).toHaveText(`Showing 1–${defaultCatalogPageSize} of ${programs.length} programs`);
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(programs[0]!.name);
+
+	await next.click();
+	await expect(currentPage).toHaveText('2');
+	await expect(range).toHaveText(`Showing ${defaultCatalogPageSize + 1}–${defaultCatalogPageSize * 2} of ${programs.length} programs`);
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(programs[defaultCatalogPageSize]!.name);
+	await page.getByRole('button', { name: programs[defaultCatalogPageSize]!.name, exact: true }).click();
+	await page.reload();
+	await expect(currentPage).toHaveText('2');
+	await expect(page.getByRole('region', { name: programs[defaultCatalogPageSize]!.name, exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'Close program inspector' }).click();
+	await expect(page.getByRole('button', { name: programs[defaultCatalogPageSize]!.name, exact: true })).toBeFocused();
+	await previous.click();
+	await expect(currentPage).toHaveText('1');
+	await page.goBack();
+	await expect(currentPage).toHaveText('2');
+
+	await size.selectOption(String(smallSize));
+	await expect(range).toHaveText(`Showing 1–${smallSize} of ${programs.length} programs`);
+	await expect(page).toHaveURL(new RegExp(`[?&]pageSize=${smallSize}(?:&|$)`, 'u'));
+	await next.click();
+	await page.getByLabel('Sort programs').selectOption('name-desc');
+	await expect(currentPage).toHaveText('1');
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(programs.at(-1)!.name);
+	await next.click();
+	await page.getByLabel('Filter programs by type').selectOption('content');
+	await expect(currentPage).toHaveText('1');
+	const contentCount = programs.filter(program => program.config.type === 'content').length;
+	await expect(range).toHaveText(`Showing 1–${smallSize} of ${contentCount} programs`);
+	await next.click();
+	await page.getByRole('searchbox', { name: 'Search programs' }).fill(programs.at(-1)!.name);
+	await expect(range).toHaveText('Showing 1–1 of 1 program');
+	await expect(currentPage).toHaveText('1');
+	await expect(next).toBeDisabled();
+	expect(new URL(page.url()).searchParams.has('page')).toBe(false);
+
+	await page.goto(`/schedules/programs?page=999&pageSize=${largeSize}`);
+	const lastPage = Math.ceil(programs.length / largeSize);
+	await expect(currentPage).toHaveText(String(lastPage));
+	await expect(range).toHaveText(`Showing ${(lastPage - 1) * largeSize + 1}–${programs.length} of ${programs.length} programs`);
+	await expect(next).toBeDisabled();
+	await page.goto('/schedules/programs?page=2.5&pageSize=0');
+	await expect(currentPage).toHaveText('1');
+	await expect(size).toHaveValue(String(defaultCatalogPageSize));
+
+	const defaultLastPage = Math.ceil(programs.length / defaultCatalogPageSize);
+	const lastPageButton = pagination.getByRole('button', { name: `Page ${defaultLastPage}`, exact: true });
+	await lastPageButton.press('Enter');
+	await expect(lastPageButton).toBeFocused();
+	await expect(currentPage).toHaveText(String(defaultLastPage));
+	await expect(next).toBeDisabled();
+});
+
+test('shows all four Program page numbers at a narrow viewport', async ({ page }) => {
+	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
+		programs: programs.slice(0, 4 * defaultCatalogPageSize), templates: [], channelSchedules: [], programStatuses: [],
+	} }));
+	await page.setViewportSize({ width: 320, height: 568 });
+	await page.goto('/schedules/programs');
+	const footer = page.locator('.catalog-pagination');
+	const next = page.getByRole('button', { name: 'Next program page' });
+	const size = page.getByRole('combobox', { name: 'Programs per page' });
+	const numberedButtons = footer.getByRole('button', { name: /^Page \d+$/u });
+	await footer.scrollIntoViewIfNeeded();
+	await expect(next).toBeInViewport();
+	await expect(size).toBeInViewport();
+	await expect(numberedButtons).toHaveText(['1', '2', '3', '4']);
+	await footer.getByRole('button', { name: 'Page 4', exact: true }).click();
+	await expect(footer.locator('[aria-current="page"]')).toHaveText('4');
+	await expect(next).toBeDisabled();
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(programs[3 * defaultCatalogPageSize]!.name);
+	await expect(page.locator('.program-management-identity').first()).toBeInViewport();
+	expect(await footer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
+test('keeps Program pagination in view when the public URL warning arrives after the catalog', async ({ page }) => {
+	let release!: () => void;
+	const capabilitiesPending = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	await page.route('**/api/v1/capabilities', async route => {
+		await capabilitiesPending;
+		const response = await route.fetch();
+		await route.fulfill({ response, json: { ...await response.json(), publicUrlStatus: 'unreachable-default' } });
+	});
+
+	try {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto('/schedules/programs');
+		const footer = page.locator('.catalog-pagination');
+		await expect(footer).toBeInViewport({ ratio: 1 });
+		await expect(page.locator('.public-url-warning')).toBeHidden();
+
+		release();
+		await expect(page.locator('.public-url-warning')).toBeVisible();
+		await expect(footer).toBeInViewport({ ratio: 1 });
+	}
+	finally {
+		release();
+	}
+});
+
+test('shows the preceding page after the final page loses its only Program', async ({ page }) => {
+	const [pageSize] = catalogPageSizes;
+	const last = programs[pageSize]!;
+	let remaining = programs.slice(0, pageSize + 1);
+	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
+		programs: remaining, templates: [], channelSchedules: [], programStatuses: [],
+	} }));
+	await page.route(`**/api/v1/programs/${last.id}`, route => {
+		remaining = remaining.filter(program => program.id !== last.id);
+		return route.fulfill({ status: 204 });
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto(`/schedules/programs?page=2&pageSize=${pageSize}`);
+	await expect(page.getByText(`Showing ${pageSize + 1}–${pageSize + 1} of ${pageSize + 1} programs`)).toBeVisible();
+	await page.getByRole('button', { name: last.name, exact: true }).click();
+	await page.getByRole('region', { name: last.name, exact: true }).getByRole('button', { name: 'Delete Program' }).click();
+	await page.getByRole('alertdialog').getByRole('button', { name: 'Delete Program' }).click();
+	await expect(page.getByText(`Showing 1–${pageSize} of ${pageSize} programs`)).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Previous program page' })).toBeDisabled();
+	await expect(page.getByRole('button', { name: 'Next program page' })).toBeDisabled();
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(programs[0]!.name);
 });
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }, { width: 768, height: 1024 }, { width: 390, height: 844 }]) {

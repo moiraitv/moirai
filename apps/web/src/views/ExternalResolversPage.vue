@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { Link, Plus } from '@lucide/vue';
+import { Copy, Eye, Link, Pencil, Plus } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { onBeforeRouteLeave } from 'vue-router';
 import { externalResolverCreateSchema, type ExternalResolver, type ExternalResolverSummary, type ExternalResolverTestResult } from '@moirai/shared';
 import { api } from '../api';
 import { requestConfirmation } from '../confirmation';
 import { useDraftProtection } from '../draft-protection';
+import { duplicateResourceName } from '../duplicate-resource-name';
 import { errorMessage } from '../error-message';
 import { closeUnsavedEditor, confirmDraftNavigation } from '../unsaved-editor';
 import LoadingState from '../components/LoadingState.vue';
@@ -53,27 +54,37 @@ async function load(): Promise<void> {
 	}
 }
 
-/** Set the form and its reset baseline from a saved record or a blank draft. */
-function setForm(record?: ExternalResolver): void {
-	id.value = record?.id;
-	builtin.value = record?.isBuiltin ?? false;
-	Object.assign(draft, { name: record?.name ?? '', enabled: record?.enabled ?? true, script: record?.script ?? starter,
+/** Set the reset baseline for a saved resolver, a copy, or a blank draft. */
+function setForm(record?: ExternalResolver, duplicate = false): void {
+	id.value = duplicate ? undefined : record?.id;
+	builtin.value = Boolean(record?.isBuiltin && !duplicate);
+	const name = record && duplicate
+		? duplicateResourceName(record.name, list.value ?? [], externalResolverCreateSchema.shape.name.maxLength!)
+		: record?.name ?? '';
+	Object.assign(draft, { name, enabled: record?.enabled ?? true, script: record?.script ?? starter,
 		publicOrigins: record?.publicOrigins.join('\n') ?? '', lanOrigins: record?.lanOrigins.join('\n') ?? '' });
 	baseline.value = { ...draft };
 }
 
-/** Open a saved resolver or initialize a new draft. */
-async function edit(row?: ExternalResolverSummary): Promise<void> {
-	opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+/** Load full resolver settings for editing or copying, preserving the collection opener. */
+async function edit(resolverId?: string, duplicate = false): Promise<void> {
+	if (!open.value) {
+		opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	}
 	operation.value = 'opening';
+	editorError.value = '';
 	try {
-		setForm(row ? await api.externalResolver(row.id) : undefined);
-		editorError.value = '';
+		setForm(resolverId ? await api.externalResolver(resolverId) : undefined, duplicate);
 		sample.value = '';
 		open.value = true;
 	}
 	catch (cause) {
-		listError.value = errorMessage(cause);
+		if (open.value) {
+			editorError.value = errorMessage(cause);
+		}
+		else {
+			listError.value = errorMessage(cause);
+		}
 	}
 	finally {
 		operation.value = undefined;
@@ -121,7 +132,7 @@ async function test(): Promise<void> {
 
 /** Persist valid pending changes and refresh the reusable resolver list. */
 async function save(): Promise<void> {
-	if (busy.value || !dirty.value || !parsed.value.success) {
+	if (busy.value || builtin.value || (id.value && !dirty.value) || !parsed.value.success) {
 		return;
 	}
 	operation.value = 'saving';
@@ -143,10 +154,9 @@ async function save(): Promise<void> {
 function dismiss(): void {
 	clearTest();
 	open.value = false;
-	opener?.focus();
 }
 
-/** Restore the current saved form after the shared two-step reset. */
+/** Restore the editor baseline after the shared two-step reset. */
 function reset(): void {
 	Object.assign(draft, baseline.value);
 	editorError.value = '';
@@ -210,12 +220,15 @@ useDraftProtection(() => dirty.value);
 					</div>
 					<span v-if="entry.isBuiltin" class="encoding-profile-badge builtin-badge">Built-in</span>
 				</header>
-				<div class="form-actions"><button type="button" class="button" :disabled="busy" @click="edit(entry)">{{ entry.isBuiltin ? 'View' : 'Edit' }}</button></div>
+				<div class="form-actions">
+					<button type="button" class="button" :disabled="busy" @click="edit(entry.id)"><component :is="entry.isBuiltin ? Eye : Pencil" :size="19" aria-hidden="true" />{{ entry.isBuiltin ? 'View' : 'Edit' }}</button>
+					<button type="button" class="button secondary" :disabled="busy" @click="edit(entry.id, true)"><Copy :size="19" aria-hidden="true" />Duplicate</button>
+				</div>
 			</article>
 		</div>
 		<TransientToast v-if="notice" :message="notice" @close="notice = ''" />
 		<div v-if="open" class="moirai-dialog-backdrop" @click.self="close">
-			<form v-modal-focus="{ escape: close }" class="moirai-dialog resource-editor-modal external-resolver-editor" role="dialog" aria-modal="true" aria-labelledby="resolver-editor-title" @submit.prevent="save">
+			<form v-modal-focus="{ escape: close, opener }" class="moirai-dialog resource-editor-modal external-resolver-editor" role="dialog" aria-modal="true" aria-labelledby="resolver-editor-title" @submit.prevent="save">
 				<ResourceEditorHeader close-label="Close external resolver" :disabled="busy" @close="close">
 					<ResourceEditorTitle
 						v-model="draft.name" heading-id="resolver-editor-title" :fallback="id ? 'Edit External Resolver' : 'New External Resolver'"
@@ -243,8 +256,14 @@ useDraftProtection(() => dirty.value);
 					v-if="!builtin" resource-type="External Resolver" :pending="!id || dirty" :save-label="id ? 'Save' : 'Add'"
 					:validation-message="dirty && !parsed.success ? parsed.error.issues[0]?.message ?? '' : ''" :show-delete="Boolean(id)"
 					:busy="busy" :saving="operation === 'saving'" :deleting="operation === 'deleting'"
-					:reset-disabled="!dirty" :save-disabled="!dirty || !parsed.success"
+					:reset-disabled="!dirty" :save-disabled="!parsed.success"
 					save-submits @close="close" @reset="reset" @delete="remove" />
+				<footer v-else class="resource-editor-action-bar">
+					<button type="button" class="button secondary" :disabled="busy" @click="close">Close</button>
+					<div class="resource-editor-save-actions">
+						<button type="button" class="button secondary" :disabled="busy" @click="edit(id, true)"><Copy :size="19" aria-hidden="true" />Duplicate</button>
+					</div>
+				</footer>
 			</form>
 		</div>
 	</div>

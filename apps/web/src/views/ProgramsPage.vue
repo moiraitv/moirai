@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Plus, ListOrdered } from '@lucide/vue';
 import type { SchedulingProgram } from '@moirai/shared';
 import { useRoute, useRouter } from 'vue-router';
+import { catalogPage, defaultCatalogPageSize } from '../catalog-pagination';
+import CatalogPagination from '../components/CatalogPagination.vue';
 import PageHeader from '../components/PageHeader.vue';
 import LoadingState from '../components/LoadingState.vue';
 import ResourceEmptyState from '../components/ResourceEmptyState.vue';
@@ -12,6 +14,7 @@ import ProgramCatalogList from '../components/programs/ProgramCatalogList.vue';
 import ProgramInspector from '../components/programs/ProgramInspector.vue';
 import { filterPrograms } from '../components/programs/program-catalog';
 import { confirmProgramDeletion } from '../components/programs/program-resource-actions';
+import { useCatalogWorkspaceStyle } from '../composables/useCatalogWorkspaceStyle';
 import { liveEvents } from '../live-events';
 import { countProgramUsages } from '../program-usage';
 import { useLibrariesStore } from '../stores/libraries';
@@ -28,8 +31,7 @@ const initialLoading = ref(!(scheduling.loaded && librariesStore.loaded));
 const error = ref('');
 const deleting = ref(false);
 const workspace = ref<HTMLElement>();
-const workspaceHeight = ref('');
-let resizeObserver: ResizeObserver | undefined;
+const workspaceStyle = useCatalogWorkspaceStyle(workspace);
 const list = ref<InstanceType<typeof ProgramCatalogList>>();
 const editorOpen = computed(() => props.embedded ? Boolean(props.programId) : route.params.id !== undefined);
 const modal = ref(window.matchMedia('(max-width: 1220px)').matches);
@@ -77,6 +79,8 @@ const usages = computed(() => countProgramUsages(scheduling.overview));
 const programById = computed(() => new Map(programs.value.map(program => [program.id, program])));
 const filters = computed(() => ({ q: queryText('q'), type: queryText('type'), subtype: queryText('subtype'), usage: queryText('usage'), sort: queryText('sort') }));
 const filtered = computed(() => filterPrograms(programs.value, statuses.value, usages.value, filters.value));
+const pagination = computed(() => catalogPage(filtered.value.length, queryText('page'), queryText('pageSize')));
+const visiblePrograms = computed(() => filtered.value.slice(pagination.value.start, pagination.value.end));
 const selectedId = computed(() => queryText('selected'));
 const selected = computed(() => programById.value.get(selectedId.value));
 
@@ -85,17 +89,19 @@ function queryText(key: string): string {
 	const value = route.query[key];
 	return typeof value === 'string' ? value : '';
 }
-/** Persist controls while retiring the previous client-side pagination state. */
+/** Merge catalog controls and inspector selection into the current route. */
 function updateQuery(update: Record<string, string | null>, replace = false): void {
 	const query = { ...route.query, ...update };
-	delete query.page;
-	delete query.pageSize;
 	for (const key of Object.keys(update)) {
 		if (!query[key] || (['type', 'subtype', 'usage'].includes(key) && query[key] === 'all')) {
 			delete query[key];
 		}
 	}
 	void router[replace ? 'replace' : 'push']({ query });
+}
+/** Apply search, filters, or sorting from the first page of the matching catalog. */
+function updateFilters(update: Record<string, string | null>, replace = false): void {
+	updateQuery({ ...update, page: null }, replace);
 }
 /** Select a Program without changing the full-editor route contract. */
 function selectProgram(id: string): void {
@@ -113,23 +119,6 @@ async function closeInspector(): Promise<void> {
 		document.querySelector<HTMLInputElement>('.program-management-toolbar input')?.focus();
 	}
 }
-/** Fit the two scroll surfaces below the actual header, including application notices. */
-function measureWorkspace(): void {
-	if (workspace.value) {
-		workspaceHeight.value = `${Math.max(320, window.innerHeight - workspace.value.getBoundingClientRect().top - 20)}px`;
-	}
-}
-watch(workspace, element => {
-	resizeObserver?.disconnect();
-	if (element) {
-		measureWorkspace();
-		resizeObserver = new ResizeObserver(measureWorkspace);
-		const header = element.previousElementSibling;
-		if (header) {
-			resizeObserver.observe(header);
-		}
-	}
-});
 /** Keep modal semantics aligned with the CSS presentation breakpoint. */
 function updateViewport(): void {
 	modal.value = media.matches;
@@ -176,15 +165,12 @@ watch([selectedId, programs], () => {
 });
 onMounted(() => {
 	media.addEventListener('change', updateViewport);
-	window.addEventListener('resize', measureWorkspace);
 	if (!props.embedded) {
 		void load();
 	}
 });
 onUnmounted(() => {
 	media.removeEventListener('change', updateViewport);
-	window.removeEventListener('resize', measureWorkspace);
-	resizeObserver?.disconnect();
 });
 </script>
 
@@ -195,11 +181,20 @@ onUnmounted(() => {
 		</PageHeader>
 		<p v-if="!embedded && (error || scheduling.error)" class="notice error" role="alert">{{ error || scheduling.error }} <button type="button" class="button secondary" @click="load">Retry</button></p>
 		<LoadingState v-if="!embedded && initialLoading" label="Loading programs…" />
-		<div v-else-if="!embedded && scheduling.loaded" ref="workspace" class="program-management" :style="{ '--program-workspace-height': workspaceHeight }">
+		<div v-else-if="!embedded && scheduling.loaded" ref="workspace" class="program-management catalog-workspace" :style="workspaceStyle">
 			<section class="program-management-catalog" aria-label="Programs catalog">
-				<ProgramCatalogToolbar :filters="filters" @change="updateQuery" />
-				<ProgramCatalogList v-if="filtered.length" ref="list" :programs="filtered" :all-programs="programById" :statuses="statuses" :usages="usages" :selected="selectedId" @select="selectProgram" @delete="deleteProgram" />
-				<ResourceEmptyState v-else :title="programs.length ? 'No matching programs' : 'No programs yet'" :description="programs.length ? 'Adjust the search or filters to see more programs.' : 'Create a Program to define how media should be selected and arranged.'" :heading-level="3" :compact="programs.length > 0"><template #icon><ListOrdered :size="37" /></template><button v-if="programs.length" type="button" class="button" @click="updateQuery({ q: null, type: null, subtype: null, usage: null })">Clear Filters</button><RouterLink v-else class="button" :to="{ path: '/schedules/programs/new', query: route.query }"><Plus :size="18" aria-hidden="true" />Create Your First Program</RouterLink></ResourceEmptyState>
+				<ProgramCatalogToolbar :filters="filters" @change="updateFilters" />
+				<div v-if="visiblePrograms.length" class="program-management-panel catalog-list-panel">
+					<ProgramCatalogList ref="list" :programs="visiblePrograms" :all-programs="programById" :statuses="statuses" :usages="usages" :selected="selectedId" @select="selectProgram" @delete="deleteProgram" />
+					<CatalogPagination
+						:pagination="pagination"
+						singular="program"
+						label="Programs"
+						@page="page => updateQuery({ page: String(page) })"
+						@size="size => updateQuery({ pageSize: size === defaultCatalogPageSize ? null : String(size), page: null })"
+					/>
+				</div>
+				<ResourceEmptyState v-else :title="programs.length ? 'No matching programs' : 'No programs yet'" :description="programs.length ? 'Adjust the search or filters to see more programs.' : 'Create a Program to define how media should be selected and arranged.'" :heading-level="3" :compact="programs.length > 0"><template #icon><ListOrdered :size="37" /></template><button v-if="programs.length" type="button" class="button" @click="updateFilters({ q: null, type: null, subtype: null, usage: null })">Clear Filters</button><RouterLink v-else class="button" :to="{ path: '/schedules/programs/new', query: route.query }"><Plus :size="18" aria-hidden="true" />Create Your First Program</RouterLink></ResourceEmptyState>
 			</section>
 			<Teleport to="body" :disabled="!modal">
 				<Transition name="program-inspection">

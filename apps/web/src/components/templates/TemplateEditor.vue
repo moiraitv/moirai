@@ -684,7 +684,7 @@ async function save(stayOnPage = false): Promise<boolean> {
 		if (!props.embedded && !stayOnPage) {
 			allowRouteLeave = true;
 			try {
-				await router.replace(`/schedules/templates/${saved.id}`);
+				await router.replace({ path: `/schedules/templates/${saved.id}`, query: route.query });
 			}
 			finally {
 				allowRouteLeave = false;
@@ -752,7 +752,7 @@ async function leaveEditor(): Promise<void> {
 
 	allowRouteLeave = true;
 	try {
-		await router.push('/schedules/templates');
+		await router.push({ path: '/schedules/templates', query: route.query });
 	}
 	finally {
 		allowRouteLeave = false;

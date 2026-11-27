@@ -809,9 +809,12 @@ Channel
             └─ nominal slots when a template is selected
 ```
 
-The Programs management view virtualizes the loaded scheduling overview with TanStack Virtual.
-Search, type, Content subtype, direct-reference usage, sorting, and inspector selection are URL-backed;
-existing Program editor routes remain unchanged. The shared inspector uses type-specific detail
+The Programs management view filters and sorts the loaded scheduling overview before paginating it
+and virtualizes the current page with TanStack Virtual. Programs and Templates share numbered
+pagination with 10, 20, and 50 entries per page, defaulting to 20. Both keep the first, current,
+and last pages available in longer lists. Program search, type, Content subtype, direct-reference
+usage, sorting, pagination, and inspector selection are URL-backed. Program editor links preserve
+the catalog state. The shared inspector uses type-specific detail
 components, an inline desktop layout, and a focus-trapped drawer on smaller viewports. Only the
 selected Program loads paginated usage details; rows derive reference counts from the overview.
 Semantic previews remain samples rather than committed sets, and inspection does not alter generation.
@@ -1284,6 +1287,8 @@ match the pending change before consuming it.
 Migration 0050 adds reusable JavaScript resolvers for existing HTTP live HLS Programs. Omission
 of a resolver ID selects the built-in Direct URL path. Custom resolver storage and references are
 validated on restore, and backups preserve enabled state while excluding runtime resolutions.
+The management page can copy built-in or custom resolvers into new drafts with their script,
+egress rules, and enabled state. Saving a copy creates a separate custom resolver.
 Each demand-driven script run uses a short-lived QuickJS WebAssembly helper with bounded
 execution, memory, and request volume. The parent brokers GET requests and validates returned
 and child addresses against public rules or explicitly allowed LAN origins using pinned DNS.
@@ -1389,7 +1394,11 @@ metadata. Missing references remain authored so they can recover later.
 ### Templates and channel layers
 
 The Templates catalog sorts names alphabetically using the same media title normalization as
-Programs, ignoring punctuation and leading A, An, or The.
+Programs, ignoring punctuation and leading A, An, or The. Both catalogs pin the toolbar and
+pagination around a viewport-sized list. Templates keeps the list mounted while its editor is open
+and preserves the URL-backed filters, pagination, and scroll position on return.
+Channel Schedules uses the same viewport sizing to keep its header and search above the scrolling
+list of all matching channels.
 
 A template describes one nominal local day. Slots allocate time to programs, while explicit
 boundaries describe how adjacent slots resolve against real media durations.

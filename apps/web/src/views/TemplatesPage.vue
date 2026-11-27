@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { orderCatalogNames } from '../catalog-name-order';
-import { computed, onMounted, ref } from 'vue';
-import { CalendarDays, ChevronLeft, ChevronRight, Plus, Search } from '@lucide/vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import { CalendarDays, ChevronRight, Plus, Search } from '@lucide/vue';
 import { SECONDS_PER_SCHEDULING_DAY, type ScheduleSlot, type ScheduleTemplate } from '@moirai/shared';
 import { storeToRefs } from 'pinia';
 import { useRoute, useRouter } from 'vue-router';
+import { catalogPage, defaultCatalogPageSize } from '../catalog-pagination';
 import { templateSlotStyle } from '../channel-schedule-display';
 import { errorMessage } from '../error-message';
+import CatalogPagination from '../components/CatalogPagination.vue';
 import LoadingState from '../components/LoadingState.vue';
 import PageHeader from '../components/PageHeader.vue';
 import ResourceEmptyState from '../components/ResourceEmptyState.vue';
 import TemplateEditor from '../components/templates/TemplateEditor.vue';
+import { useCatalogWorkspaceStyle } from '../composables/useCatalogWorkspaceStyle';
 import { programColorStyle } from '../program-colors';
 import { useChannelsStore } from '../stores/channels';
 import { useSchedulingStore } from '../stores/scheduling';
@@ -26,17 +29,15 @@ const channelsStore = useChannelsStore();
 const { channels } = storeToRefs(channelsStore);
 const initialLoading = ref(!(scheduling.loaded && channelsStore.loaded && channelsStore.capabilitiesLoaded));
 const error = ref('');
+const workspace = ref<HTMLElement>();
+const workspaceStyle = useCatalogWorkspaceStyle(workspace);
+const list = ref<HTMLElement>();
 const editing = computed(() => props.embedded ? Boolean(props.templateId) : route.params.id !== undefined);
 const templates = computed(() => scheduling.overview?.templates ?? []);
 const programs = computed(() => scheduling.overview?.programs ?? []);
 const channelSchedules = computed(() => scheduling.overview?.channelSchedules ?? []);
 const templateSearch = computed(() => queryText('q'));
 const templateChannelFilter = computed(() => queryText('channel') || 'all');
-const templatePageSize = computed(() => {
-	const value = Number(queryText('pageSize') || 20);
-	return [10, 20, 50].includes(value) ? value : 20;
-});
-const requestedTemplatePage = computed(() => Math.max(1, Number(queryText('page') || 1) || 1));
 const filteredTemplates = computed(() => {
 	const search = templateSearch.value.trim().toLocaleLowerCase();
 	return orderCatalogNames(templates.value.filter((template) => {
@@ -60,14 +61,11 @@ const filteredTemplates = computed(() => {
 		return true;
 	}));
 });
-const templateTotalPages = computed(() => Math.max(1, Math.ceil(filteredTemplates.value.length / templatePageSize.value)));
-const templatePage = computed(() => Math.min(requestedTemplatePage.value, templateTotalPages.value));
-const visibleTemplates = computed(() => {
-	const start = (templatePage.value - 1) * templatePageSize.value;
-	return filteredTemplates.value.slice(start, start + templatePageSize.value);
+const pagination = computed(() => catalogPage(filteredTemplates.value.length, queryText('page'), queryText('pageSize')));
+const visibleTemplates = computed(() => filteredTemplates.value.slice(pagination.value.start, pagination.value.end));
+watch(() => visibleTemplates.value.map(template => template.id).join(','), () => {
+	list.value?.scrollTo({ top: 0 });
 });
-const templateRangeStart = computed(() => filteredTemplates.value.length === 0 ? 0 : (templatePage.value - 1) * templatePageSize.value + 1);
-const templateRangeEnd = computed(() => Math.min(templatePage.value * templatePageSize.value, filteredTemplates.value.length));
 
 /** Read normalized template search text from route state. */
 function queryText(key: string): string {
@@ -88,14 +86,19 @@ function updateListQuery(update: Record<string, string | number | null>, replace
 	void router[replace ? 'replace' : 'push']({ path: '/schedules/templates', query });
 }
 
-/** Open a template when its row surface, rather than a nested control, is clicked. */
+/** Carry the current catalog controls through a template editor route. */
+function templateEditorRoute(id: string): { path: string; query: typeof route.query } {
+	return { path: `/schedules/templates/${id}`, query: route.query };
+}
+
+/** Open the template editor from the row surface without handling nested controls twice. */
 function openTemplateRow(event: MouseEvent, templateId: string): void {
 	const target = event.target;
 	if (!(target instanceof Element) || target.closest('a, button, input, select, textarea')) {
 		return;
 	}
 
-	void router.push(`/schedules/templates/${templateId}`);
+	void router.push(templateEditorRoute(templateId));
 }
 /** Return whether a channel uses a template as either its base or a conditional layer. */
 function scheduleUsesTemplate(schedule: (typeof channelSchedules.value)[number], templateId: string): boolean {
@@ -180,25 +183,23 @@ onMounted(async () => {
 <template>
 	<section class="templates-page">
 		<PageHeader
-			v-if="!embedded && !editing"
+			v-if="!embedded"
 			eyebrow="Daily schedule structures"
 			title="Templates"
 			description="Allocate programs across a nominal day, then preview duration-aware resolution."
 		>
-			<RouterLink class="button" to="/schedules/templates/new"
+			<RouterLink class="button" :to="templateEditorRoute('new')"
 			><Plus :size="18" />New Template</RouterLink
 			>
 		</PageHeader>
-		<p v-if="!embedded && !editing && (error || scheduling.error)" class="notice error">
+		<p v-if="!embedded && (error || scheduling.error)" class="notice error">
 			{{ error || scheduling.error }}
 		</p>
 
+		<LoadingState v-if="!embedded && initialLoading" label="Loading templates…" />
 
-
-		<LoadingState v-if="!embedded && !editing && initialLoading" label="Loading templates…" />
-
-		<template v-else-if="!embedded && !editing && scheduling.loaded">
-			<section class="templates-catalog async-state-surface" aria-label="Templates catalog">
+		<template v-else-if="!embedded && scheduling.loaded">
+			<section ref="workspace" class="templates-catalog catalog-workspace async-state-surface" aria-label="Templates catalog" :style="workspaceStyle">
 				<div class="templates-catalog-toolbar">
 					<label class="template-search-control">
 						<Search :size="20" />
@@ -236,91 +237,58 @@ onMounted(async () => {
 					</select>
 				</div>
 
-				<div v-if="visibleTemplates.length" class="templates-list-panel">
-					<article v-for="template in visibleTemplates" :key="template.id" class="template-row" @click="openTemplateRow($event, template.id)">
-						<span class="template-row-grip" aria-hidden="true">⠿</span>
-						<div
-							class="template-row-icon"
-							:data-program-id="template.slots[0]?.programId"
-							:style="programColorStyle(template.slots[0]?.programId ?? null)"
-						>
-							<CalendarDays :size="23" />
-						</div>
-						<div class="template-row-identity">
-							<RouterLink :to="`/schedules/templates/${template.id}`">{{
-								template.name
-							}}</RouterLink>
-							<small
-							>{{ templateChannelSummary(template.id) }} ·
-								{{ countLabel(template.slots.length, 'slot') }}</small
+				<div v-if="visibleTemplates.length" class="templates-list-panel catalog-list-panel">
+					<div ref="list" class="templates-list-scroll catalog-list-scroll" role="region" aria-label="Templates list" tabindex="0">
+						<article v-for="template in visibleTemplates" :key="template.id" class="template-row" @click="openTemplateRow($event, template.id)">
+							<span class="template-row-grip" aria-hidden="true">⠿</span>
+							<div
+								class="template-row-icon"
+								:data-program-id="template.slots[0]?.programId"
+								:style="programColorStyle(template.slots[0]?.programId ?? null)"
 							>
-						</div>
-						<div class="template-row-duration">
-							<span>{{ nominalDurationLabel(template) }}</span>
-							<small>{{ countLabel(template.slots.length, 'slot') }}</small>
-						</div>
-						<div
-							class="template-mini-track"
-							role="img"
-							:aria-label="`${template.name} nominal slot structure`"
-						>
-							<span
-								v-for="slot in templateSlots(template)"
-								:key="slot.id"
-								:class="{ 'fall-through-slot': slot.programId === null }"
-								:style="templateSlotStyle(template, slot)"
-								:data-program-id="slot.programId"
-								:title="`${programName(slot.programId)} · ${timeLabel(slot.startSeconds)}–${timeLabel(templateSlotEnd(template, slot))}`"
-							></span>
-						</div>
-						<div class="template-row-updated">
-							<span>Last updated</span>
-							<small>{{ updatedLabel(template.updatedAt) }}</small>
-						</div>
-						<RouterLink class="icon-button template-row-menu" :to="`/schedules/templates/${template.id}`" :aria-label="`Edit ${template.name}`"><ChevronRight :size="18" /></RouterLink>
-					</article>
-					<footer class="templates-pagination">
-						<span>
-							Showing {{ templateRangeStart }}–{{ templateRangeEnd }} of
-							{{ countLabel(filteredTemplates.length, 'template') }}
-						</span>
-						<div class="template-page-buttons">
-							<button
-								type="button"
-								aria-label="Previous template page"
-								:disabled="templatePage <= 1"
-								@click="updateListQuery({ page: templatePage - 1 || null })"
+								<CalendarDays :size="23" />
+							</div>
+							<div class="template-row-identity">
+								<RouterLink :to="templateEditorRoute(template.id)">{{
+									template.name
+								}}</RouterLink>
+								<small
+								>{{ templateChannelSummary(template.id) }} ·
+									{{ countLabel(template.slots.length, 'slot') }}</small
+								>
+							</div>
+							<div class="template-row-duration">
+								<span>{{ nominalDurationLabel(template) }}</span>
+								<small>{{ countLabel(template.slots.length, 'slot') }}</small>
+							</div>
+							<div
+								class="template-mini-track"
+								role="img"
+								:aria-label="`${template.name} nominal slot structure`"
 							>
-								<ChevronLeft :size="18" />
-							</button>
-							<button type="button" class="active" aria-current="page">{{ templatePage }}</button>
-							<button
-								type="button"
-								aria-label="Next template page"
-								:disabled="templatePage >= templateTotalPages"
-								@click="updateListQuery({ page: templatePage + 1 })"
-							>
-								<ChevronRight :size="18" />
-							</button>
-						</div>
-						<select
-							aria-label="Templates per page"
-							:value="templatePageSize"
-							@change="
-								updateListQuery({
-									pageSize:
-										Number(($event.target as HTMLSelectElement).value) === 20
-											? null
-											: Number(($event.target as HTMLSelectElement).value),
-									page: null,
-								})
-							"
-						>
-							<option :value="10">10 per page</option>
-							<option :value="20">20 per page</option>
-							<option :value="50">50 per page</option>
-						</select>
-					</footer>
+								<span
+									v-for="slot in templateSlots(template)"
+									:key="slot.id"
+									:class="{ 'fall-through-slot': slot.programId === null }"
+									:style="templateSlotStyle(template, slot)"
+									:data-program-id="slot.programId"
+									:title="`${programName(slot.programId)} · ${timeLabel(slot.startSeconds)}–${timeLabel(templateSlotEnd(template, slot))}`"
+								></span>
+							</div>
+							<div class="template-row-updated">
+								<span>Last updated</span>
+								<small>{{ updatedLabel(template.updatedAt) }}</small>
+							</div>
+							<RouterLink class="icon-button template-row-menu" :to="templateEditorRoute(template.id)" :aria-label="`Edit ${template.name}`"><ChevronRight :size="18" /></RouterLink>
+						</article>
+					</div>
+					<CatalogPagination
+						:pagination="pagination"
+						singular="template"
+						label="Templates"
+						@page="page => updateListQuery({ page })"
+						@size="size => updateListQuery({ pageSize: size === defaultCatalogPageSize ? null : size, page: null })"
+					/>
 				</div>
 				<ResourceEmptyState
 					v-else
@@ -340,11 +308,11 @@ onMounted(async () => {
 					>
 						Clear Filters
 					</button>
-					<RouterLink v-else class="button" to="/schedules/templates/new">
+					<RouterLink v-else class="button" :to="templateEditorRoute('new')">
 						<Plus :size="19" />Create Your First Template
 					</RouterLink>
 					<template v-if="templates.length" #secondary>
-						<RouterLink to="/schedules/templates/new"><Plus :size="17" />New Template</RouterLink>
+						<RouterLink :to="templateEditorRoute('new')"><Plus :size="17" />New Template</RouterLink>
 					</template>
 				</ResourceEmptyState>
 			</section>

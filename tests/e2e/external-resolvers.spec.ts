@@ -2,6 +2,70 @@ import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { authenticateAdministrator } from './authentication';
+import { DIRECT_EXTERNAL_RESOLVER, type ExternalResolver } from '@moirai/shared';
+
+test('duplicates a custom resolver as a separate record with its saved settings', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const settings = {
+		name: 'Camera resolver ' + randomUUID(), enabled: false,
+		script: 'function resolve(inputUrl) {\n\treturn { url: inputUrl };\n}',
+		publicOrigins: ['https://camera.example.com'], lanOrigins: ['http://camera.example:8080'],
+	};
+	const response = await page.request.post('/api/v1/external-resolvers', { headers, data: settings });
+	expect(response.ok()).toBe(true);
+	const source = await response.json() as ExternalResolver;
+	let copy: ExternalResolver | undefined;
+	try {
+		await page.goto('/playback/external-resolvers');
+		const card = page.locator('article').filter({ has: page.getByRole('heading', { name: source.name, exact: true }) });
+		await card.getByRole('button', { name: 'Duplicate', exact: true }).click();
+		const editor = resourceEditor(page, 'external resolver');
+		const copyName = `${source.name} copy`;
+		await expect(editor.getByLabel('Name', { exact: true })).toHaveValue(copyName);
+		await expect(editor.getByLabel('JavaScript')).toHaveValue(settings.script);
+		await expect(editor.getByLabel('Allowed public origins')).toHaveValue(settings.publicOrigins[0]!);
+		await expect(editor.getByLabel('Allowed LAN origins')).toHaveValue(settings.lanOrigins[0]!);
+		await expect(editor.getByRole('checkbox', { name: 'Enabled' })).not.toBeChecked();
+		await expect(editor.getByRole('button', { name: 'Reset' })).toBeDisabled();
+
+		const saved = page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/external-resolvers' && res.request().method() === 'POST');
+		await editor.getByRole('button', { name: 'Add', exact: true }).click();
+		const savedResponse = await saved;
+		expect(savedResponse.ok()).toBe(true);
+		copy = await savedResponse.json() as ExternalResolver;
+		expect(copy).toMatchObject({ ...settings, name: copyName, isBuiltin: false });
+		expect(copy.id).not.toBe(source.id);
+		await editor.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(card).toBeVisible();
+		await expect(page.getByRole('heading', { name: copyName, exact: true })).toBeVisible();
+	}
+	finally {
+		if (copy && copy.id !== source.id) {
+			await page.request.delete(`/api/v1/external-resolvers/${copy.id}`, { headers });
+		}
+		await page.request.delete(`/api/v1/external-resolvers/${source.id}`, { headers });
+	}
+});
+
+test('opens an editable copy from the built-in resolver view and restores collection focus', async ({ page }) => {
+	await authenticateAdministrator(page);
+	await page.goto('/playback/external-resolvers');
+	const builtin = page.locator('article').filter({ has: page.getByRole('heading', { name: DIRECT_EXTERNAL_RESOLVER.name, exact: true }) });
+	const view = builtin.getByRole('button', { name: 'View', exact: true });
+	await view.click();
+	const editor = resourceEditor(page, 'external resolver');
+	await expect(editor.getByLabel('JavaScript')).not.toBeEditable();
+	await editor.getByRole('button', { name: 'Duplicate', exact: true }).click();
+	const name = editor.getByLabel('Name', { exact: true });
+	await expect(name).toHaveValue(`${DIRECT_EXTERNAL_RESOLVER.name} copy`);
+	await expect(name).toBeFocused();
+	await expect(editor.getByLabel('JavaScript')).toBeEditable();
+	await expect(editor.getByLabel('JavaScript')).toHaveValue(DIRECT_EXTERNAL_RESOLVER.script);
+	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
+	await editor.getByRole('button', { name: 'Close external resolver' }).click();
+	await expect(editor).toHaveCount(0);
+	await expect(view).toBeFocused();
+});
 
 test('names the saved resolver in the delete confirmation after a draft rename', async ({ page }) => {
 	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };

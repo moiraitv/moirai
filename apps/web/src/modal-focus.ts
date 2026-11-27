@@ -5,6 +5,8 @@ import { nextTick, type ObjectDirective } from 'vue';
 interface ModalFocusOptions {
 	active?: boolean;
 	navigation?: boolean;
+	/** Restore this element when an asynchronous opening action has moved focus. */
+	opener?: HTMLElement | null;
 	escape?: () => unknown;
 }
 
@@ -68,7 +70,7 @@ export const modalFocus: ObjectDirective<HTMLElement, ModalFocusOptions | undefi
 			isolateSubtrees: true,
 			returnFocusOnDeactivate: false,
 			onActivate: () => {
-				opener = document.activeElement; 
+				opener = states.get(element)?.options.opener ?? document.activeElement;
 			},
 			onDeactivate: () => {
 				void restoreFocus(opener); 

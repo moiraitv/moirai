@@ -323,7 +323,8 @@ test('sorts Templates by name ignoring leading articles and punctuation', async 
 
 test('saves new template defaults with unlimited finish-left boundaries', async ({ page, documentationServer }) => {
 	await seedSchedule(page, documentationServer.directory);
-	await page.goto('/schedules/templates/new');
+	await page.goto('/schedules/templates?q=Evening');
+	await page.getByRole('link', { name: 'New Template', exact: true }).click();
 	const editor = resourceEditor(page, 'template');
 	await editor.getByRole('textbox', { name: 'Template name' }).fill('Continuous default');
 	await editor.getByRole('button', { name: 'Advanced scheduling behavior' }).click();
@@ -335,7 +336,7 @@ test('saves new template defaults with unlimited finish-left boundaries', async 
 
 	const saved = page.waitForResponse(response => response.request().method() === 'POST'
 		&& response.url().endsWith('/api/v1/schedule-templates'));
-	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
 	const response = await saved;
 	expect(response.ok()).toBe(true);
 	const template = await response.json() as ScheduleTemplate;
@@ -343,6 +344,7 @@ test('saves new template defaults with unlimited finish-left boundaries', async 
 	expect(template.slots.every(slot => slot.startEligibility.type === 'allow-overrun')).toBe(true);
 	expect(template.boundaries).toHaveLength(2);
 	expect(template.boundaries.every(boundary => boundary.policy === 'finish-left' && boundary.maxDriftSeconds === null)).toBe(true);
+	await expect(page).toHaveURL(new RegExp(`/schedules/templates/${template.id}\\?q=Evening$`, 'u'));
 	await page.goto(`/schedules/templates/${template.id}`);
 	await expect(editor.getByRole('combobox', { name: 'Item start rule', exact: true })).toHaveValue('allow-overrun');
 	await expect(editor.getByRole('button', { name: 'No Limit', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -431,6 +433,7 @@ test('captures Templates', { tag: '@docs-screenshot' }, async ({ page, documenta
 	const { sequenceProgramIds } = await seedSchedule(page, documentationServer.directory);
 	await page.goto('/schedules/templates');
 	await expect(page.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible();
+	await expect(page.getByRole('navigation', { name: 'Templates pagination' })).toBeVisible();
 	await capture(page, 'templates.png');
 	// Capture the creation editors with representative values, leaving their drafts unsaved.
 	await page.goto('/schedules/templates/new');

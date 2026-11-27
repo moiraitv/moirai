@@ -65,7 +65,7 @@ watch(() => props.programs.map(program => program.id).join(','), () => {
 defineExpose({ focusProgram });
 </script>
 <template>
-	<div ref="scroll" class="program-management-list" tabindex="-1" aria-label="Programs list">
+	<div ref="scroll" class="program-management-list catalog-list-scroll" tabindex="-1" aria-label="Programs list">
 		<div ref="heading" class="program-management-columns" aria-hidden="true"><span>Program / Definition</span><span>Preview</span><span>Items</span><span>Used by</span><span></span></div>
 		<div role="list" :style="{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }">
 			<article v-for="row in rows" :key="String(row.key)" :ref="measureRow" :data-index="row.index" :aria-posinset="row.index + 1" :aria-setsize="programs.length" role="listitem" class="program-management-row" :class="{ selected: selected === programs[row.index]!.id }" :style="{ transform: `translateY(${row.start - headingHeight}px)` }" @click="($event.target as Element).closest('button, a') ? undefined : emit('select', programs[row.index]!.id)">

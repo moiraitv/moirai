@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
 	Plus,
@@ -39,6 +39,7 @@ const props = defineProps<{
 
 const route = useRoute();
 const router = useRouter();
+const list = ref<HTMLElement>();
 const failedChannelLogos = ref<Set<string>>(new Set());
 const { summaries: upcomingSummaries, loading: summariesLoading, error: summariesError } = useGuideSummaries(
 	() => props.guide,
@@ -60,6 +61,9 @@ const filteredChannels = computed(() => {
 			value.toLocaleLowerCase().includes(search)));
 });
 const channelRows = computed(() => channelGuideRows(filteredChannels.value));
+watch(channelSearch, () => {
+	list.value?.scrollTo({ top: 0 });
+});
 
 /** Return the saved schedule associated with a channel. */
 function channelSchedule(id: string): ChannelSchedule | undefined {
@@ -194,7 +198,7 @@ onMounted(() => {
 		</div>
 
 		<p v-if="summariesError" class="notice error" role="status">Schedule previews are unavailable. {{ summariesError }}</p>
-		<div class="schedule-channel-list">
+		<div ref="list" class="schedule-channel-list catalog-list-scroll" role="region" aria-label="Channel schedule list" tabindex="0">
 			<template v-for="row in channelRows" :key="row.key">
 				<h3 v-if="row.type === 'family'" class="schedule-channel-family">{{ row.label }}</h3>
 				<article
