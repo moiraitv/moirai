@@ -66,7 +66,7 @@ export function useProgramResourceActions(
 }
 
 /** Confirm permanent deletion consistently from inspection and full editing. */
-export async function confirmProgramDeletion(program: SchedulingProgram, discardDraft = false): Promise<boolean> {
+export async function confirmProgramDeletion(program: Pick<SchedulingProgram, 'id' | 'name'>, discardDraft = false): Promise<boolean> {
 	if (!(await requestConfirmation({
 		key: `delete-program:${program.id}`,
 		title: 'Delete Program?',

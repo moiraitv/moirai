@@ -1,27 +1,19 @@
-/** Page sizes offered by the Programs and Templates catalogs. */
-export const catalogPageSizes = [10, 20, 50] as const;
+import { catalogPageSizes, catalogPageSlice, defaultCatalogPageSize, type CatalogPage } from '@moirai/shared';
 
-/** Page size used when the catalog URL omits a supported size. */
-export const defaultCatalogPageSize = 20;
+export { catalogPageSizes, defaultCatalogPageSize, type CatalogPage } from '@moirai/shared';
 
-/** A bounded page and its zero-based slice within the filtered catalog. */
-export interface CatalogPage {
-	page: number;
-	pageSize: number;
-	pageCount: number;
-	start: number;
-	end: number;
-	total: number;
+/** Read the requested page and a supported page size from scalar URL controls. */
+export function catalogPageRequest(pageQuery: string, sizeQuery: string) {
+	const requestedPage = /^\d+$/u.test(pageQuery) ? Number(pageQuery) : 1;
+	const pageSize = catalogPageSizes.find(size => String(size) === sizeQuery) ?? defaultCatalogPageSize;
+	const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+	return { page, pageSize };
 }
 
 /** Resolve URL pagination against the number of filtered catalog entries. */
 export function catalogPage(total: number, pageQuery: string, sizeQuery: string): CatalogPage {
-	const requestedPage = /^\d+$/u.test(pageQuery) ? Number(pageQuery) : 1;
-	const pageSize = catalogPageSizes.find(size => String(size) === sizeQuery) ?? defaultCatalogPageSize;
-	const pageCount = Math.max(1, Math.ceil(total / pageSize));
-	const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? Math.min(requestedPage, pageCount) : 1;
-	const start = (page - 1) * pageSize;
-	return { page, pageSize, pageCount, start, end: Math.min(start + pageSize, total), total };
+	const { page, pageSize } = catalogPageRequest(pageQuery, sizeQuery);
+	return catalogPageSlice(total, page, pageSize);
 }
 
 /** Keep both ends of the catalog and the current page available in a compact row. */

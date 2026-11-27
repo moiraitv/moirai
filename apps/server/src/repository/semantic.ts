@@ -15,6 +15,31 @@ export interface EmbeddingInput {
 	hash: string;
 }
 
+/** Decoded library embeddings and the media whose preparation is incomplete. */
+export type SemanticCorpus = Pick<SemanticCatalog, 'vectors' | 'pendingItemIds' | 'failedItemIds' | 'preparationError'>;
+
+/** Committed semantic decisions and their current progress for a set of Programs. */
+export type SemanticProgramDecisions = Pick<SemanticCatalog, 'seeds' | 'currentSets'>;
+
+/** Combine library corpora without copying decoded vectors. */
+export function combineSemanticCorpora(corpora: SemanticCorpus[]): SemanticCorpus {
+	if (corpora.length === 1) {
+		return corpora[0]!;
+	}
+
+	const vectors: SemanticCorpus['vectors'] = {};
+	for (const corpus of corpora) {
+		Object.assign(vectors, corpus.vectors);
+	}
+	const preparationError = corpora.findLast(corpus => corpus.preparationError)?.preparationError;
+	return {
+		vectors,
+		pendingItemIds: corpora.flatMap(corpus => corpus.pendingItemIds),
+		failedItemIds: corpora.flatMap(corpus => corpus.failedItemIds),
+		...(preparationError ? { preparationError } : {}),
+	};
+}
+
 /** Persisted model result, including durable failures for a particular input identity. */
 interface EmbeddingRow {
 	media_id: string;
@@ -52,15 +77,20 @@ export class SemanticRepository {
 
 	/** Read semantic metadata in two bounded-query passes, including ancestor context. */
 	inputs(itemIds?: string[], libraryIds?: string[]): EmbeddingInput[] {
-		const selectedIds = itemIds ? JSON.stringify(itemIds) : libraryIds
-			? JSON.stringify((this.db.$client.prepare('SELECT id FROM media_items WHERE library_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(libraryIds)) as Array<{ id: string }>).map((item) => item.id)) : null;
-		const ancestorScope = selectedIds ? sql`${mediaGroups.id} IN (
+		return this.inputsWithLibrary(itemIds, libraryIds).map(({ id, text, hash }) => ({ id, text, hash }));
+	}
+
+	/** Retain the owning library while deriving the current embedding input for each item. */
+	private inputsWithLibrary(itemIds?: string[], libraryIds?: string[]): Array<EmbeddingInput & { libraryId: string }> {
+		const itemScope = itemIds ? sql`${mediaItems.id} IN (SELECT value FROM json_each(${JSON.stringify(itemIds)}))`
+			: libraryIds ? sql`${mediaItems.libraryId} IN (SELECT value FROM json_each(${JSON.stringify(libraryIds)}))` : undefined;
+		const ancestorScope = itemScope ? sql`${mediaGroups.id} IN (
 			WITH RECURSIVE ancestors(id) AS (
-				SELECT group_id FROM media_items WHERE id IN (SELECT value FROM json_each(${selectedIds}))
+				SELECT group_id FROM media_items WHERE ${itemScope}
 				UNION SELECT g.parent_id FROM media_groups g JOIN ancestors a ON g.id=a.id WHERE g.parent_id IS NOT NULL
 			) SELECT id FROM ancestors)` : undefined;
 		const groups = new Map(this.db.select({ id: mediaGroups.id, parentId: mediaGroups.parentId, title: mediaGroups.title, kind: mediaGroups.kind, plot: mediaGroups.plot, metadata: mediaGroups.metadata }).from(mediaGroups).where(ancestorScope).all().map((group) => [group.id, group]));
-		return this.db.select({ id: mediaItems.id, groupId: mediaItems.groupId, title: mediaItems.title, kind: mediaItems.kind, plot: mediaItems.plot, metadata: mediaItems.metadata, artists: mediaItems.artists }).from(mediaItems).where(selectedIds ? sql`${mediaItems.id} IN (SELECT value FROM json_each(${selectedIds}))` : undefined).all().map((item) => {
+		return this.db.select({ id: mediaItems.id, libraryId: mediaItems.libraryId, groupId: mediaItems.groupId, title: mediaItems.title, kind: mediaItems.kind, plot: mediaItems.plot, metadata: mediaItems.metadata, artists: mediaItems.artists }).from(mediaItems).where(itemScope).all().map((item) => {
 			const ancestors: Array<NonNullable<ReturnType<typeof groups.get>>> = [];
 			const seen = new Set<string>();
 			let id = item.groupId;
@@ -74,7 +104,7 @@ export class SemanticRepository {
 				id = group.parentId;
 			}
 			const text = semanticInput(item, ancestors.reverse());
-			return { id: item.id, text, hash: semanticInputHash(text) };
+			return { id: item.id, libraryId: item.libraryId, text, hash: semanticInputHash(text) };
 		});
 	}
 
@@ -209,34 +239,48 @@ export class SemanticRepository {
 
 	/** Attach current vectors only; a stale cached vector must never enter a new recommendation. */
 	catalog(scope?: { libraryIds: string[]; programIds: string[] }): SemanticCatalog {
-		const inputs = new Map(this.inputs(undefined, scope?.libraryIds).map((input) => [input.id, input]));
-		const vectors: Record<string, number[]> = {};
-		const failedItemIds: string[] = [];
-		let preparationError: string | undefined;
-		const rows = scope
-			? this.db.$client.prepare('SELECT e.* FROM media_embeddings e JOIN media_items m ON m.id=e.media_id WHERE m.library_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(scope.libraryIds))
+		return { ...combineSemanticCorpora([...this.mediaCorpora(scope?.libraryIds).values()]), ...this.programDecisions(scope?.programIds) };
+	}
+
+	/** Load the requested library corpora in one batch with an independent result for each library. */
+	mediaCorpora(libraryIds?: string[]): Map<string, SemanticCorpus> {
+		const inputs = new Map(this.inputsWithLibrary(undefined, libraryIds).map(input => [input.id, input]));
+		const corpora = new Map<string, SemanticCorpus>();
+		for (const libraryId of libraryIds ?? new Set([...inputs.values()].map(input => input.libraryId))) {
+			corpora.set(libraryId, { vectors: {}, pendingItemIds: [], failedItemIds: [] });
+		}
+
+		const rows = libraryIds
+			? this.db.$client.prepare('SELECT e.* FROM media_embeddings e JOIN media_items m ON m.id=e.media_id WHERE m.library_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(libraryIds))
 			: this.db.$client.prepare('SELECT * FROM media_embeddings').all();
 		for (const row of rows as EmbeddingRow[]) {
 			const input = inputs.get(row.media_id);
 			if (!input || !this.current(row, input)) {
 				continue;
 			}
+			const corpus = corpora.get(input.libraryId)!;
 			if (row.status === 'pending' && row.error_code) {
-				preparationError = row.error_code === 'model-missing' ? 'The matching model is missing. Reinstall the complete Moirai application.' : 'Local matching preparation is unavailable; Moirai will retry.';
+				corpus.preparationError = row.error_code === 'model-missing' ? 'The matching model is missing. Reinstall the complete Moirai application.' : 'Local matching preparation is unavailable; Moirai will retry.';
 			}
 			const vector = decode(row);
 			if (vector) {
-				vectors[row.media_id] = vector;
+				corpus.vectors[row.media_id] = vector;
 				inputs.delete(row.media_id);
 			}
 			else if (row.status === 'failed') {
-				failedItemIds.push(row.media_id);
+				corpus.failedItemIds.push(row.media_id);
 				inputs.delete(row.media_id);
 			}
 		}
-		const currentSets = currentSemanticSets(this.db, scope?.programIds);
-		return { vectors, pendingItemIds: [...inputs.keys()], failedItemIds, seeds: this.seeds(scope?.programIds), currentSets,
-			...(preparationError ? { preparationError } : {}) };
+		for (const input of inputs.values()) {
+			corpora.get(input.libraryId)!.pendingItemIds.push(input.id);
+		}
+		return corpora;
+	}
+
+	/** Load committed semantic state independently of media embeddings. */
+	programDecisions(programIds?: string[]): SemanticProgramDecisions {
+		return { seeds: this.seeds(programIds), currentSets: currentSemanticSets(this.db, programIds) };
 	}
 
 	/** Prune decisions older than every retained checkpoint, keeping future committed generations. */

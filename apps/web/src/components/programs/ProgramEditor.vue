@@ -72,6 +72,7 @@ const props = withDefaults(
 const emit = defineEmits<{
 	close: [];
 	saved: [programId: string];
+	deleted: [];
 }>();
 const route = useRoute();
 const router = useRouter();
@@ -111,7 +112,7 @@ let unsubscribeLiveEvents: (() => void) | undefined;
 const genres = ref<MediaGenreFacet[]>([]);
 const queryPreviewRevision = ref(0);
 const { editingId, savedIdentity, editorReady, editorOpen, initialLoading, initialError, missingProgram,
-	programs, editorBaseline, loadEditor, savedSourceUrl, rememberSavedProgram }
+	programs, editorBaseline, loadEditor, savedSourceUrl, savedStatus, rememberSavedProgram }
 	= useProgramEditorBootstrap({
 		identity: () => props.embedded ? props.programId ?? undefined
 			: route.params.id === 'new' ? null : typeof route.params.id === 'string' ? route.params.id : undefined,
@@ -123,23 +124,12 @@ const { editingId, savedIdentity, editorReady, editorOpen, initialLoading, initi
 			error.value = '';
 		},
 		restoreDraft: openDraft,
-		onDraftReady: baseline => {
+		onDraftReady: () => {
 			void Promise.all([loadSourceOptions(), loadSelectedItems(), loadSelectedGroups()]);
-			if (props.embedded && baseline && !statuses.value.has(baseline.id)
-				&& (baseline.config.type === 'similarity' || baseline.config.type === 'theme'
-					|| (baseline.config.type === 'content' && ['item', 'group'].includes(baseline.config.source.type)))) {
-				void scheduling.load();
-			}
 		},
 	});
-const statuses = computed(
-	() =>
-		new Map(
-			(scheduling.overview?.programStatuses ?? []).map((status) => [status.programId, status]),
-		),
-);
 const sourceDisplayLabel = computed(() => selectedSourceLabel.value
-	|| (editingId.value ? statuses.value.get(editingId.value)?.sourceLabel : undefined)
+	|| savedStatus.value?.sourceLabel
 	|| (editingId.value && form.sourceType === 'item' ? 'Selected item' : editingId.value && form.sourceType === 'group' ? 'Selected group' : ''));
 const selectedIdSet = computed(() => new Set(form.selectedItemIds));
 const selectedGroupIdSet = computed(() => new Set(form.selectedGroupIds));
@@ -974,7 +964,7 @@ const { deleting, resetProgram, deleteProgram } = useProgramResourceActions({
 	]).then(() => undefined),
 	onDeleted: async () => {
 		aiDraft.clear();
-		await scheduling.load();
+		emit('deleted');
 		await leaveEditor();
 	},
 	onError: (cause) => error.value = errorMessage(cause),
@@ -1020,7 +1010,9 @@ async function save(stayOnPage = false): Promise<boolean> {
 			}
 		}
 		await aiDraft.open(draftVersion(saved), () => {}, false);
-		await scheduling.load();
+		if (props.embedded) {
+			await scheduling.load();
+		}
 		if (!stayOnPage) {
 			await Promise.all([loadSelectedItems(), loadSelectedGroups()]);
 		}
@@ -1290,7 +1282,7 @@ watch(() => [form.type, form.sourceType], () => {
 								</SelectionStrategyEditor>
 							</template>
 
-							<SimilarityProgramEditor v-else-if="form.type === 'similarity' || form.type === 'theme'" v-model:excluded-item-ids="form.excludedItemIds" v-model:filter="form.filter" v-model:theme="form.theme" v-model:library-id="form.libraryId" v-model:source-program-id="form.sourceProgramId" v-model:variety="form.variety" v-model:quantity="form.quantity" v-model:soft-preferences="form.softPreferences" v-model:exclusion-text="form.exclusionText" v-model:exclusion-strictness="form.exclusionStrictness" :genres="genres" :filters-loading="sourceLoading" :filters-loaded="sourceLoaded" :type="form.type" :libraries="librariesStore.libraries" :read-only-source="Boolean(editingId)" :programs="programs" :status="statuses.get(editingId ?? '')" />
+							<SimilarityProgramEditor v-else-if="form.type === 'similarity' || form.type === 'theme'" v-model:excluded-item-ids="form.excludedItemIds" v-model:filter="form.filter" v-model:theme="form.theme" v-model:library-id="form.libraryId" v-model:source-program-id="form.sourceProgramId" v-model:variety="form.variety" v-model:quantity="form.quantity" v-model:soft-preferences="form.softPreferences" v-model:exclusion-text="form.exclusionText" v-model:exclusion-strictness="form.exclusionStrictness" :genres="genres" :filters-loading="sourceLoading" :filters-loaded="sourceLoaded" :type="form.type" :libraries="librariesStore.libraries" :read-only-source="Boolean(editingId)" :programs="programs" :status="savedStatus" />
 							<ExternalMediaProgramEditor
 								v-else-if="form.type === 'external-media'" v-model:source-type="form.externalSourceType" v-model:resolver-id="form.externalResolverId" v-model:source-url="form.externalUrl" v-model:duration-seconds="form.externalDuration" v-model:probing="externalProbePending" :program-id="editingId" :saved-source-url="savedSourceUrl" :saved-source-type="editorBaseline?.config.type === 'external-media' ? editorBaseline.config.sourceType : undefined" :disabled="saving || deleting" />
 							<SequenceProgramEditor

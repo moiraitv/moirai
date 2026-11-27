@@ -10,9 +10,10 @@ import LibraryQueryFilter from '../library/LibraryQueryFilter.vue';
 import { emptyCatalogProgramItemFilter } from '../library/library-filter';
 import ProgramMatchesDrawer from './ProgramMatchesDrawer.vue';
 import SimilarItemsPreview from './SimilarItemsPreview.vue';
-import type { CatalogProgramItemFilter, MediaGenreFacet, SchedulingProgram, SchedulingProgramStatus } from '@moirai/shared';
+import type { CatalogProgramItemFilter, MediaGenreFacet, SchedulingProgram } from '@moirai/shared';
+import type { ProgramInspection } from '@moirai/shared/api-contracts';
 
-const props = defineProps<{ programs: SchedulingProgram[]; status?: SchedulingProgramStatus | undefined; readOnlySource?: boolean; type: 'similarity' | 'theme'; libraries: { id: string; name: string; typeKey: string }[]; genres: MediaGenreFacet[]; filtersLoading: boolean; filtersLoaded: boolean }>();
+const props = defineProps<{ programs: SchedulingProgram[]; status?: ProgramInspection['status'] | undefined; readOnlySource?: boolean; type: 'similarity' | 'theme'; libraries: { id: string; name: string; typeKey: string }[]; genres: MediaGenreFacet[]; filtersLoading: boolean; filtersLoaded: boolean }>();
 const excludedItemIds = defineModel<string[]>('excludedItemIds', { required: true });
 const reviewOpen = ref(false);
 const reviewButton = ref<HTMLButtonElement>();

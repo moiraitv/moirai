@@ -8,6 +8,7 @@ import {
 	sourceAvailabilitySchema,
 } from './availability.js';
 import { MAX_LIBRARY_CONTENT_PREVIEW_ITEMS } from './catalog.js';
+import { catalogPageSizes, defaultCatalogPageSize } from './program-catalog.js';
 import { MAX_SEQUENCE_STEPS, MAX_SEQUENCE_STEP_COUNT } from './sequence-config.js';
 import {
 	channelCreateSchema,
@@ -828,6 +829,61 @@ export const schedulingProgramStatusSchema = z.object({
 		id: true, libraryId: true, title: true, year: true, artworkUrl: true, availability: true,
 	})).max(PROGRAM_PREVIEW_ITEM_LIMIT).optional(),
 });
+
+/** Supported Program types returned by the catalog. */
+const programCatalogTypeSchema = z.enum(['content', 'similarity', 'theme', 'sequence', 'external-media']);
+
+/** Global catalog controls and the requested result window. */
+export const programCatalogQuerySchema = z.object({
+	q: z.string().optional(),
+	type: programCatalogTypeSchema.optional(),
+	subtype: z.enum(['query', 'ai', 'items', 'groups']).optional(),
+	usage: z.enum(['used', 'unused']).optional(),
+	sort: z.enum(['name', 'name-desc', 'updated', 'usage']).optional(),
+	page: z.coerce.number().int().min(1).default(1),
+	pageSize: z.coerce.number().int().meta({ enum: [...catalogPageSizes] }).pipe(z.literal(catalogPageSizes)).default(defaultCatalogPageSize),
+});
+
+/** Validated input for a paged Program catalog read. */
+export type ProgramCatalogQuery = z.infer<typeof programCatalogQuerySchema>;
+
+/** One compact management row with counts and its bounded media sample. */
+export const programCatalogRowSchema = z.object({
+	id: idSchema,
+	name: z.string(),
+	type: programCatalogTypeSchema,
+	definition: z.string(),
+	referenceCount: z.number().int().nonnegative(),
+	status: schedulingProgramStatusSchema.pick({ health: true, indexedItemCount: true, availableItemCount: true, previewItems: true, previewPending: true }),
+});
+
+/** Display data for one result in the Program catalog. */
+export type ProgramCatalogRow = z.infer<typeof programCatalogRowSchema>;
+
+/** Current Program rows, filtered paging totals, and the size of the unfiltered catalog. */
+export const programCatalogResultSchema = z.object({
+	entries: z.array(programCatalogRowSchema).max(Math.max(...catalogPageSizes)),
+	totalPrograms: z.number().int().nonnegative(),
+	pagination: z.object({
+		page: z.number().int().positive(), pageSize: z.literal(catalogPageSizes),
+		totalEntries: z.number().int().nonnegative(), totalPages: z.number().int().positive(),
+	}),
+});
+
+/** Wire response for a Program catalog page. */
+export type ProgramCatalogResult = z.infer<typeof programCatalogResultSchema>;
+
+/** One inspected Program and the direct relationships needed to display its definition. */
+export const programInspectionSchema = z.object({
+	program: schedulingProgramSchema,
+	definition: z.string(),
+	status: schedulingProgramStatusSchema,
+	relatedPrograms: z.array(schedulingProgramSchema.pick({ id: true, name: true })),
+	relatedStatuses: z.array(schedulingProgramStatusSchema),
+});
+
+/** Wire response for an individually inspected Program. */
+export type ProgramInspection = z.infer<typeof programInspectionSchema>;
 
 /** One cursor page of currently indexed matches for a Quick Setup library query. */
 export const quickChannelQueryPreviewResultSchema = z.object({

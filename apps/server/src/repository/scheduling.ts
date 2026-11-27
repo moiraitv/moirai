@@ -3,8 +3,7 @@ import { FillerPresetRepository } from './filler-presets.js';
 import { chapterInputExceedsLimit, normalizeMediaChapters } from '../media/chapters.js';
 import { createHash } from 'node:crypto';
 import { alias } from 'drizzle-orm/sqlite-core';
-import { refinementTexts } from '../semantic/refinement.js';
-import { SemanticPreferenceRepository } from './semantic-preferences.js';
+import { SchedulingSemanticCatalog } from './scheduling-semantic-catalog.js';
 import { SemanticRepository, StaleSemanticDecisionError } from './semantic.js';
 import { and, asc, eq, gt, inArray, isNotNull, lt, lte, ne, or, sql, type SQL } from 'drizzle-orm';
 import type {
@@ -205,11 +204,11 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 		{ revision: number; value: Promise<SchedulingCatalog> }
 	>();
 
-	private readonly semanticCatalogs = new Map<string, NonNullable<SchedulingCatalog['semantic']>>();
-	private readonly semanticPreferences = new Map<string, NonNullable<NonNullable<SchedulingCatalog['semantic']>['preferences']>>();
+	private readonly semanticCatalog: SchedulingSemanticCatalog;
 
-	constructor(db: MoiraiDatabase, private readonly readOnlyPreferences = false) {
+	constructor(db: MoiraiDatabase, readOnlyPreferences = false) {
 		super(db);
+		this.semanticCatalog = new SchedulingSemanticCatalog(db, readOnlyPreferences);
 	}
 
 	/** Revision shared with worker-owned preview catalogs after invalidation. */
@@ -221,8 +220,7 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 	invalidateSchedulingCatalog(): void {
 		this.schedulingCatalogRevision += 1;
 		this.schedulingCatalogCache.clear();
-		this.semanticCatalogs.clear();
-		this.semanticPreferences.clear();
+		this.semanticCatalog.clear();
 	}
 
 	/** Discard cached semantic decisions after resetting one channel's generated history. */
@@ -318,42 +316,15 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 	): Promise<SchedulingCatalog> {
 		const scopedPrograms = reachableSchedulingPrograms(programs ?? (await this.listPrograms()), rootProgramIds);
 		const scope = schedulingCatalogScope(scopedPrograms);
-		const similarities = scopedPrograms.filter((program) => program.config.type === 'similarity' || program.config.type === 'theme');
-		let semantic: SchedulingCatalog['semantic'];
-		let semanticKey = '';
-		if (similarities.length) {
-			const programIds = similarities.map((program) => program.id).sort();
-			const sources = new Set(similarities.flatMap((program) => program.config.type === 'similarity' ? [program.config.sourceProgramId] : []));
-			const libraryIds = [...new Set(scopedPrograms.flatMap((program) => sources.has(program.id)
-				&& program.config.type === 'content' && (program.config.source.type === 'collection' || program.config.source.type === 'ai') ? [program.config.source.libraryId] : program.config.type === 'theme' ? [program.config.libraryId] : []))].sort();
-			const texts = [...new Set(similarities.flatMap((program) => (program.config.type === 'similarity' || program.config.type === 'theme') ? refinementTexts(program.config) : []))].sort();
-			semanticKey = JSON.stringify([programIds, libraryIds]);
-			semantic = this.semanticCatalogs.get(semanticKey);
-			if (!semantic) {
-				semantic = new SemanticRepository(this.db).catalog({ programIds, libraryIds });
-				this.semanticCatalogs.set(semanticKey, semantic);
-				if (this.semanticCatalogs.size > 32) {
-					this.semanticCatalogs.delete(this.semanticCatalogs.keys().next().value!);
-				}
-			}
-			// Draft wording changes share decoded corpus vectors instead of retaining another copy.
-			const preferenceKey = JSON.stringify(texts);
-			let preferences = this.semanticPreferences.get(preferenceKey);
-			if (!preferences) {
-				preferences = new SemanticPreferenceRepository(this.db).catalog(texts, !this.readOnlyPreferences);
-				this.semanticPreferences.set(preferenceKey, preferences);
-				if (this.semanticPreferences.size > 32) {
-					this.semanticPreferences.delete(this.semanticPreferences.keys().next().value!);
-				}
-			}
-			semantic = { ...semantic, preferences };
-			scope.itemIds = [...new Set([...scope.itemIds, ...semantic.seeds.flatMap((seed) => seed.itemIds)])].sort();
+		const semanticScope = this.semanticCatalog.read(scopedPrograms);
+		if (semanticScope) {
+			scope.itemIds = [...new Set([...scope.itemIds, ...semanticScope.semantic.seeds.flatMap(seed => seed.itemIds)])].sort();
 		}
 		const key = JSON.stringify(scope);
 		const cached = this.schedulingCatalogCache.get(key);
 		if (cached?.revision === this.schedulingCatalogRevision) {
 			const catalog = await cached.value;
-			return semantic ? this.withSemanticCatalog(catalog, semantic, semanticKey) : catalog;
+			return semanticScope ? this.withSemanticCatalog(catalog, semanticScope.semantic, semanticScope.key) : catalog;
 		}
 
 		const revision = this.schedulingCatalogRevision;
@@ -371,7 +342,7 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 			this.schedulingCatalogCache.delete(this.schedulingCatalogCache.keys().next().value!);
 		}
 		const catalog = await value;
-		return semantic ? this.withSemanticCatalog(catalog, semantic, semanticKey) : catalog;
+		return semanticScope ? this.withSemanticCatalog(catalog, semanticScope.semantic, semanticScope.key) : catalog;
 	}
 
 	/** Preserve live eligibility and scope worker reuse to the same immutable seed catalog. */

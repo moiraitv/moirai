@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { authenticateAdministrator } from './authentication';
-import type { SchedulingProgram } from '@moirai/shared';
+import type { SchedulingProgram, SchedulingProgramStatus } from '@moirai/shared';
+import { mockProgramCatalog, programCatalogRoute } from './program-catalog-fixture';
 import { catalogPageSizes, defaultCatalogPageSize } from '../../apps/web/src/catalog-pagination';
 
 const libraryId = randomUUID();
@@ -20,9 +21,9 @@ programs[3]!.config = { type: 'sequence', entries: [{ id: randomUUID(), programI
 
 test.beforeEach(async ({ page }) => {
 	await authenticateAdministrator(page);
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
-		programs, templates: [], channelSchedules: [], programStatuses: programs.map(program => ({ programId: program.id, health: 'ready', sourceLabel: 'Selected media', indexedItemCount: 1, availableItemCount: 1, previewItems: [{ id: itemId, libraryId, title: 'Preview movie', year: 2026, artworkUrl: null, availability: 'available' }] })),
-	} }));
+	await mockProgramCatalog(page, () => ({
+		programs, programStatuses: programs.map(program => ({ programId: program.id, health: 'ready', sourceLabel: 'Selected media', indexedItemCount: 1, availableItemCount: 1, previewItems: [{ id: itemId, libraryId, title: 'Preview movie', year: 2026, artworkUrl: null, availability: 'available' }] })),
+	}));
 	await page.route('**/api/v1/resource-usage/program/**', route => route.fulfill({ json: { total: 0, items: [] } }));
 });
 
@@ -59,6 +60,131 @@ test('virtualizes a large collection and preserves URL filtering and selection',
 	await expect(page.locator('.program-inspector')).toContainText('Space discovery');
 	await page.reload();
 	await expect(page.locator('.program-inspector')).toContainText('Space discovery');
+});
+
+test('loads only the requested catalog page and opens an off-page Program independently', async ({ page }) => {
+	const requested: URL[] = [];
+	page.on('request', request => {
+		const url = new URL(request.url());
+		if (/\/api\/v1\/(?:programs(?:\/|$)|scheduling\/overview)/u.test(url.pathname)) {
+			requested.push(url);
+		}
+	});
+	const selected = programs[0]!;
+	await page.goto(`/schedules/programs?page=2&selected=${selected.id}`);
+	await expect(page.getByRole('region', { name: selected.name, exact: true })).toBeVisible();
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(programs[defaultCatalogPageSize]!.name);
+	expect(requested.map(url => url.pathname).sort()).toEqual(['/api/v1/programs/catalog', `/api/v1/programs/${selected.id}/inspection`].sort());
+	expect(requested.find(url => programCatalogRoute.test(url.href))?.searchParams.get('page')).toBe('2');
+});
+
+test('keeps the newest search results when an older request completes late', async ({ page }) => {
+	let release: () => void = () => {};
+	const gate = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	await page.route(programCatalogRoute, async route => {
+		if (new URL(route.request().url()).searchParams.get('q') === 'Program 199') {
+			await gate;
+		}
+		await route.fallback();
+	});
+	try {
+		await page.goto('/schedules/programs');
+		await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(programs[0]!.name);
+		const older = page.waitForRequest(request => new URL(request.url()).searchParams.get('q') === 'Program 199');
+		await page.getByRole('searchbox', { name: 'Search programs' }).fill('Program 199');
+		await older;
+		await expect(page.getByRole('status').filter({ hasText: 'Updating programs' })).toBeVisible();
+		await expect(page.locator('.program-management-list')).toHaveAttribute('aria-busy', 'true');
+		await page.getByRole('searchbox', { name: 'Search programs' }).fill('Program 299');
+		await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName('Program 299');
+		await expect(page.getByRole('status').filter({ hasText: 'Updating programs' })).toHaveCount(0);
+	}
+	finally {
+		release();
+	}
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName('Program 299');
+});
+
+test('shows the updating indicator while applying a filter and retains the list layout', async ({ page }) => {
+	let release: () => void = () => {};
+	const gate = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	await page.route(programCatalogRoute, async route => {
+		if (new URL(route.request().url()).searchParams.get('type') === 'theme') {
+			await gate;
+		}
+		await route.fallback();
+	});
+	try {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.goto('/schedules/programs');
+		const list = page.locator('.program-management-list');
+		const first = page.locator('.program-management-identity').first();
+		await expect(first).toHaveAccessibleName(programs[0]!.name);
+		const height = (await list.boundingBox())?.height;
+		await page.getByLabel('Filter programs by type').selectOption('theme');
+		await expect(page.getByRole('status').filter({ hasText: 'Updating programs' })).toBeInViewport();
+		await expect(list).toHaveAttribute('aria-busy', 'true');
+		await expect(first).toHaveAccessibleName(programs[0]!.name);
+		expect((await list.boundingBox())?.height).toBe(height);
+	}
+	finally {
+		release();
+	}
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName('Program 002');
+	await expect(page.locator('.program-management-list')).toHaveAttribute('aria-busy', 'false');
+});
+
+test('disables stale pagination until the current search succeeds', async ({ page }) => {
+	const target = programs.at(-1)!;
+	let release: () => void = () => {};
+	const gate = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	let attempts = 0;
+	await page.route(programCatalogRoute, async route => {
+		if (new URL(route.request().url()).searchParams.get('q') === target.name && ++attempts === 1) {
+			await gate;
+			await route.fulfill({ status: 503, json: { message: 'Catalog unavailable' } });
+			return;
+		}
+		await route.fallback();
+	});
+	try {
+		await page.goto('/schedules/programs?page=4');
+		const next = page.getByRole('button', { name: 'Next program page' });
+		const size = page.getByRole('combobox', { name: 'Programs per page' });
+		const navigation = page.getByRole('navigation', { name: 'Programs pagination' });
+		await expect(navigation.locator('[aria-current="page"]')).toHaveText('4');
+		await expect(next).toBeEnabled();
+		await page.getByRole('searchbox', { name: 'Search programs' }).fill(target.name);
+		await expect(page.getByText('Updating programs…')).toBeVisible();
+		await expect(next).toBeDisabled();
+		const first = navigation.getByRole('button', { name: 'Page 1', exact: true });
+		await expect(first).toBeDisabled();
+		await expect(size).toBeDisabled();
+		await first.press('Enter');
+		await size.press('ArrowDown');
+		await expect(size).toHaveValue(String(defaultCatalogPageSize));
+		expect(new URL(page.url()).searchParams.has('page')).toBe(false);
+		expect(new URL(page.url()).searchParams.has('pageSize')).toBe(false);
+
+		release();
+		const problem = page.getByRole('alert').filter({ hasText: 'Catalog unavailable' });
+		await expect(problem).toContainText('Showing previous results');
+		await expect(next).toBeDisabled();
+		await expect(size).toBeDisabled();
+		await problem.getByRole('button', { name: 'Retry' }).click();
+		await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(target.name);
+		await expect(size).toBeEnabled();
+		await expect(problem).toHaveCount(0);
+	}
+	finally {
+		release();
+	}
 });
 
 test('paginates the sorted and filtered catalog and restores URL-backed controls', async ({ page }) => {
@@ -130,9 +256,9 @@ test('paginates the sorted and filtered catalog and restores URL-backed controls
 });
 
 test('shows all four Program page numbers at a narrow viewport', async ({ page }) => {
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
-		programs: programs.slice(0, 4 * defaultCatalogPageSize), templates: [], channelSchedules: [], programStatuses: [],
-	} }));
+	await mockProgramCatalog(page, () => ({
+		programs: programs.slice(0, 4 * defaultCatalogPageSize), programStatuses: [],
+	}));
 	await page.setViewportSize({ width: 320, height: 568 });
 	await page.goto('/schedules/programs');
 	const footer = page.locator('.catalog-pagination');
@@ -182,9 +308,9 @@ test('shows the preceding page after the final page loses its only Program', asy
 	const [pageSize] = catalogPageSizes;
 	const last = programs[pageSize]!;
 	let remaining = programs.slice(0, pageSize + 1);
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
-		programs: remaining, templates: [], channelSchedules: [], programStatuses: [],
-	} }));
+	await mockProgramCatalog(page, () => ({
+		programs: remaining, programStatuses: [],
+	}));
 	await page.route(`**/api/v1/programs/${last.id}`, route => {
 		remaining = remaining.filter(program => program.id !== last.id);
 		return route.fulfill({ status: 204 });
@@ -246,7 +372,7 @@ test('distinguishes initial loading, failed loading, and loaded empty results', 
 	const gate = new Promise<void>(resolve => {
 		release = resolve;
 	});
-	await page.route('**/api/v1/scheduling/overview', async route => {
+	await page.route(programCatalogRoute, async route => {
 		await gate;
 		await route.fulfill({ status: 503, json: { message: 'Overview unavailable' } });
 	});
@@ -256,7 +382,7 @@ test('distinguishes initial loading, failed loading, and loaded empty results', 
 	release();
 	await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
 	await expect(page.getByText('No programs yet')).toHaveCount(0);
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: { programs: [], templates: [], channelSchedules: [], programStatuses: [] } }));
+	await mockProgramCatalog(page, () => ({ programs: [] }));
 	await page.getByRole('button', { name: 'Retry', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'No programs yet' })).toBeVisible();
 });
@@ -389,11 +515,11 @@ test('keeps the desktop inspector beside the list throughout dismissal', async (
 });
 
 test('shows indexed counts, unavailable tooltips, library labels and responsive previews', async ({ page }) => {
-	const program = { ...programs[4]!, config: { type: 'content', source: { type: 'library-query', libraryId, kinds: ['movie'] }, strategy: { type: 'weighted-random' } } };
+	const program: SchedulingProgram = { ...programs[4]!, config: { type: 'content', source: { type: 'library-query', libraryId, kinds: ['movie'], genres: [] }, strategy: { type: 'weighted-random', seed: '' } } };
 	await page.route('**/api/v1/libraries', route => route.fulfill({ json: [{ id: libraryId, name: 'Movie Library', typeKey: 'movies' }] }));
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
-		programs: [program], templates: [], channelSchedules: [], programStatuses: [{ programId: program.id, health: 'degraded', sourceLabel: 'Library query', indexedItemCount: 10, availableItemCount: 8, previewItems: Array.from({ length: 8 }, (_, index) => ({ id: `preview-${index}`, libraryId, title: `Preview ${index}`, artworkUrl: null, availability: 'available' })) }],
-	} }));
+	await mockProgramCatalog(page, () => ({
+		programs: [program], programStatuses: [{ programId: program.id, health: 'degraded', sourceLabel: 'Library query', indexedItemCount: 10, availableItemCount: 8, previewItems: Array.from({ length: 8 }, (_, index) => ({ id: randomUUID(), libraryId, title: `Preview ${index}`, year: null, artworkUrl: null, availability: 'available' })) }],
+	}));
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto('/schedules/programs');
 	const count = page.locator('.program-management-count');
@@ -446,19 +572,19 @@ test('cancels modal deletion and disables pending deletion', async ({ page }) =>
 });
 
 test('renders counted Sequence blocks with bounded source previews and missing-source fallback', async ({ page }) => {
-	const sequence = { ...programs[3]!, config: { type: 'sequence', repeat: true, entries: [
+	const sequence: SchedulingProgram = { ...programs[3]!, config: { type: 'sequence', repeat: true, entries: [
 		{ id: randomUUID(), programId: sourceId, count: 1 },
 		{ id: randomUUID(), programId: sourceId, count: 2 },
 		{ id: randomUUID(), programId: 'missing', count: 10 },
 		{ id: randomUUID(), programId: programs[5]!.id, count: 3 },
 		{ id: randomUUID(), programId: programs[2]!.id, count: 1 },
 	] } };
-	const nested = { ...programs[2]!, name: 'A very long nested source Program title that must stay on one line', config: { type: 'sequence', repeat: false, entries: [{ id: randomUUID(), programId: sourceId, count: 10 }] } };
-	const previews = Array.from({ length: 4 }, (_, index) => ({ id: `sample-${index}`, libraryId, title: `Sample ${index}`, artworkUrl: null, availability: 'available' }));
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
-		programs: [programs[0], sequence, programs[5], nested], templates: [], channelSchedules: [],
+	const nested = { ...programs[2]!, name: 'A very long nested source Program title that must stay on one line', config: { type: 'sequence', repeat: false, entries: [{ id: randomUUID(), programId: sourceId, count: 10 }] } } satisfies SchedulingProgram;
+	const previews: SchedulingProgramStatus['previewItems'] = Array.from({ length: 4 }, (_, index) => ({ id: randomUUID(), libraryId, title: `Sample ${index}`, year: null, artworkUrl: null, availability: 'available' }));
+	await mockProgramCatalog(page, () => ({
+		programs: [programs[0]!, sequence, programs[5]!, nested],
 		programStatuses: [sourceId, sequence.id, nested.id].map(programId => ({ programId, health: 'ready', sourceLabel: '', indexedItemCount: 4, availableItemCount: 4, previewItems: previews })),
-	} }));
+	}));
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await page.goto(`/schedules/programs?selected=${sequence.id}`);
 	const section = page.locator('.program-sequence-configuration');

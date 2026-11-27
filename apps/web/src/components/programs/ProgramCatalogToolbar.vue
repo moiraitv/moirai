@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Search } from '@lucide/vue';
-import { programTypes, contentSubtypeLabels, type ProgramCatalogFilters } from './program-catalog';
+import { programTypes, contentSubtypeLabels, type ProgramCatalogFilters } from '@moirai/shared';
 defineProps<{ filters: ProgramCatalogFilters }>();
 const emit = defineEmits<{ change: [update: Record<string, string | null>, replace?: boolean] }>();
 </script>

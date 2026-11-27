@@ -59,6 +59,7 @@ import {
 import type { ProgramItemAppendResult } from './contracts.js';
 import { currentTimestamp } from '../time.js';
 import { prepareExternalProgramUpdate, requestExternalSourceCutover, updateExternalProgramSource } from './external-program-source.js';
+import { programFromRow, type StoredProgramConfig } from './program-record.js';
 import { validateExternalResolver } from './external-resolvers.js';
 import { externalMediaUrl } from '../media/external-media-url.js';
 
@@ -71,22 +72,6 @@ function programItemAdditionConfirmationToken(itemIds: string[], orderSensitive:
 			`moirai-program-item-addition-v1\0${comparisonMode}\0${JSON.stringify(confirmationIds)}`,
 		)
 		.digest('hex');
-}
-
-/** Store custom text fields and cursor compatibility alongside the scheduling config. */
-type StoredProgramConfig = ProgramConfig & { legacyAiCursorFingerprint?: string; metadata?: ProgramMetadata };
-
-/** Decode scheduling config and metadata while retaining private cursor compatibility. */
-function programFromRow(row: typeof schedulingPrograms.$inferSelect, includeSourceUrl = false): CursorCompatibleProgram {
-	const { legacyAiCursorFingerprint, metadata } = row.config as StoredProgramConfig;
-	const config = programConfigSchema.parse(row.config);
-	return { id: row.id, name: row.name, config,
-		createdAt: row.createdAt, updatedAt: row.updatedAt,
-		...(config.type === 'external-media' ? {
-			hasSourceUrl: Boolean(row.externalMediaUrl), ...(includeSourceUrl ? { sourceUrl: row.externalMediaUrl } : {}),
-		} : {}),
-		...(metadata === undefined ? {} : { metadata: programMetadataSchema.parse(metadata) }),
-		...(typeof legacyAiCursorFingerprint === 'string' && /^[a-f0-9]{64}$/.test(legacyAiCursorFingerprint) ? { legacyAiCursorFingerprint } : {}) };
 }
 
 /**

@@ -9,40 +9,51 @@ const tables: Record<Exclude<ResourceUsageKind, 'media'>, string> = {
 	'guide-template': 'guide_templates', 'mid-roll-preset': 'filler_presets', 'filler-preset': 'filler_presets',
 };
 
+/** Use the indexed equality for an individual resource and include all targets for a catalog. */
+function matchesTarget(target: SQL, id?: string): SQL {
+	return id === undefined ? sql`${target} IS NOT NULL` : sql`${target} = ${id}`;
+}
+
 /** Find stage assignments in each owner without expanding scheduling catalogs. */
-function fillerReferences(id: string, key: 'programId' | 'presetId'): SQL {
-	return sql`SELECT 'template' AS kind, t.id, t.name, 'Default filler' AS role FROM schedule_templates t,
+function fillerReferences(key: 'programId' | 'presetId', id?: string): SQL {
+	const target = matchesTarget(sql`j.value`, id);
+	return sql`SELECT 'template' AS kind, t.id, t.name, 'Default filler' AS role, j.value AS target FROM schedule_templates t,
 		json_tree(json_array(json(t.default_filler), json(t.default_mid_roll), json(t.default_pre_roll), json(t.default_post_roll))) j
-		WHERE j.key = ${key} AND j.value = ${id}
-		UNION ALL SELECT 'template', t.id, t.name, 'Slot filler' FROM schedule_slots s JOIN schedule_templates t ON t.id = s.template_id,
-		json_tree(json_array(json(s.filler), json(s.mid_roll), json(s.pre_roll), json(s.post_roll))) j WHERE j.key = ${key} AND j.value = ${id}
-		UNION ALL SELECT 'channel-schedule', c.id, c.name, 'Schedule filler' FROM channel_schedules s JOIN channels c ON c.id = s.channel_id,
+		WHERE j.key = ${key} AND ${target}
+		UNION ALL SELECT 'template', t.id, t.name, 'Slot filler', j.value FROM schedule_slots s JOIN schedule_templates t ON t.id = s.template_id,
+		json_tree(json_array(json(s.filler), json(s.mid_roll), json(s.pre_roll), json(s.post_roll))) j WHERE j.key = ${key} AND ${target}
+		UNION ALL SELECT 'channel-schedule', c.id, c.name, 'Schedule filler', j.value FROM channel_schedules s JOIN channels c ON c.id = s.channel_id,
 		json_tree(json_array(json_extract(s.config, '$.defaultFiller'), json_extract(s.config, '$.defaultTailFiller'), json_extract(s.config, '$.defaultMidRoll'), json_extract(s.config, '$.defaultPreRoll'), json_extract(s.config, '$.defaultPostRoll'))) j
-		WHERE j.key = ${key} AND j.value = ${id}`;
+		WHERE j.key = ${key} AND ${target}`;
+}
+
+/** Select direct Program references and retain every authored occurrence. */
+export function programReferences(id?: string): SQL {
+	return sql`
+			SELECT 'program' AS kind, p.id, p.name, 'Sequence entry' AS role, json_extract(e.value, '$.programId') AS target
+			FROM scheduling_programs p, json_each(p.config, '$.entries') e
+			WHERE json_extract(p.config, '$.type') = 'sequence' AND ${matchesTarget(sql`json_extract(e.value, '$.programId')`, id)}
+			UNION ALL
+			SELECT 'program', p.id, p.name, 'Similarity source', json_extract(p.config, '$.sourceProgramId') FROM scheduling_programs p
+			WHERE json_extract(p.config, '$.type') = 'similarity' AND ${matchesTarget(sql`json_extract(p.config, '$.sourceProgramId')`, id)}
+			UNION ALL SELECT 'template', t.id, t.name, 'Slot program', s.program_id
+			FROM schedule_slots s JOIN schedule_templates t ON t.id = s.template_id WHERE ${matchesTarget(sql`s.program_id`, id)}
+			UNION ALL ${fillerReferences('programId', id)}
+			UNION ALL SELECT 'channel-schedule', c.id, c.name, 'Base program', s.default_program_id
+			FROM channel_schedules s JOIN channels c ON c.id = s.channel_id
+			WHERE ${matchesTarget(sql`s.default_program_id`, id)}
+			UNION ALL SELECT 'channel-schedule', c.id, c.name, 'Conditional program', l.program_id
+			FROM channel_schedule_layers l JOIN channels c ON c.id = l.channel_id
+			WHERE ${matchesTarget(sql`l.program_id`, id)}`;
 }
 
 /** Select only direct authored references, retaining repeated occurrences for their owner count. */
 function references(kind: Exclude<ResourceUsageKind, 'media'>, id: string): SQL {
 	if (kind === 'program') {
-		return sql`
-			SELECT 'program' AS kind, p.id, p.name, 'Sequence entry' AS role
-			FROM scheduling_programs p, json_each(p.config, '$.entries') e
-			WHERE json_extract(p.config, '$.type') = 'sequence' AND json_extract(e.value, '$.programId') = ${id}
-			UNION ALL
-			SELECT 'program', p.id, p.name, 'Similarity source' FROM scheduling_programs p
-			WHERE json_extract(p.config, '$.type') = 'similarity' AND json_extract(p.config, '$.sourceProgramId') = ${id}
-			UNION ALL SELECT 'template', t.id, t.name, 'Slot program'
-			FROM schedule_slots s JOIN schedule_templates t ON t.id = s.template_id WHERE s.program_id = ${id}
-			UNION ALL ${fillerReferences(id, 'programId')}
-			UNION ALL SELECT 'channel-schedule', c.id, c.name, 'Base program'
-			FROM channel_schedules s JOIN channels c ON c.id = s.channel_id
-			WHERE s.default_program_id = ${id}
-			UNION ALL SELECT 'channel-schedule', c.id, c.name, 'Conditional program'
-			FROM channel_schedule_layers l JOIN channels c ON c.id = l.channel_id
-			WHERE l.program_id = ${id}`;
+		return programReferences(id);
 	}
 	if (kind === 'mid-roll-preset' || kind === 'filler-preset') {
-		return fillerReferences(id, 'presetId');
+		return fillerReferences('presetId', id);
 	}
 	if (kind === 'template') {
 		return sql`

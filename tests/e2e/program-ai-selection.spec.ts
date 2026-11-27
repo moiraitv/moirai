@@ -1,6 +1,7 @@
+import { mockProgramCatalog } from './program-catalog-fixture';
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Route, type WebSocketRoute } from '@playwright/test';
-import { AI_GENERATION_TARGET_MS, type AiGeneration, type AiContentSelectionResponse, type ContentExclusions, type SelectedMediaSort } from '@moirai/shared';
+import { AI_GENERATION_TARGET_MS, type AiGeneration, type AiContentSelectionResponse, type ContentExclusions, type SelectedMediaSort, type SchedulingProgram } from '@moirai/shared';
 import { authenticateAdministrator } from './authentication';
 
 const libraryIds = [randomUUID(), randomUUID()];
@@ -8,10 +9,10 @@ const itemIds: string[] = Array.from({ length: 6 }, () => randomUUID());
 const programId = randomUUID();
 const program = {
 	id: programId, name: 'AI fixture', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-	config: { type: 'content', source: { type: 'ai', libraryId: libraryIds[0], prompt: 'Original prompt',
-		itemIds: [itemIds[0]], excludedItemIds: undefined as string[] | undefined, exclusions: undefined as ContentExclusions | undefined,
+	config: { type: 'content', source: { type: 'ai', libraryId: libraryIds[0]!, prompt: 'Original prompt',
+		itemIds: [itemIds[0]!], excludedItemIds: undefined as string[] | undefined, exclusions: undefined as ContentExclusions | undefined,
 		sort: { type: 'date-added', direction: 'asc' } as SelectedMediaSort }, strategy: { type: 'sequential' } },
-};
+} satisfies SchedulingProgram;
 let jobs: Map<string, AiGeneration>;
 let starts: number;
 let requestedMaxResults: number | undefined;
@@ -82,9 +83,7 @@ test.beforeEach(async ({ page }) => {
 		} });
 	});
 	await page.route('**/api/v1/programs', route => route.fulfill({ json: [saved ?? program] }));
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: {
-		programs: [saved ?? program], templates: [], channelSchedules: [], programStatuses: [],
-	} }));
+	await mockProgramCatalog(page, () => ({ programs: [saved ?? program] }));
 	await page.route('**/api/v1/libraries/*/media-selection', route => reviewFailed
 		? route.fulfill({ status: 503, json: { message: 'Unavailable' } })
 		: route.fulfill({ json: route.request().postDataJSON().itemIds

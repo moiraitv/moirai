@@ -8,6 +8,7 @@ import type { ExternalResolver, ExternalResolverCreate, ExternalResolverSummary,
 import { aiGenerationSchema, type AiGeneration, type AiGenerationRequest } from '@moirai/shared';
 import type { AiContentSelectionRequest, AiContentSelectionResponse, AiStatus, AiSettingsSave, AiSettingsStatus, AiProvider, SequencePreview } from '@moirai/shared';
 import type { ProgramConfig, SchedulingProgramStatus } from '@moirai/shared';
+import type { ProgramCatalogQuery, ProgramCatalogResult, ProgramInspection } from '@moirai/shared/api-contracts';
 import type { ProgramGroupAddition, ProgramGroupAdditionResult } from '@moirai/shared';
 import type { MediaAirings, ResourceUsage, ResourceUsageKind } from '@moirai/shared';
 import type { EncodingProfile, EncodingProfileCreate } from '@moirai/shared';
@@ -526,6 +527,16 @@ export const api = {
 	schedulingOverview: () => request<SchedulingOverview>('/api/v1/scheduling/overview'),
 	schedulingConfiguration: () => request<SchedulingOverview>('/api/v1/scheduling/overview?includeProgramStatuses=false'),
 	programs: () => request<SchedulingProgram[]>('/api/v1/programs'),
+	programCatalog: (query: ProgramCatalogQuery, signal?: AbortSignal) => {
+		const params = new URLSearchParams();
+		for (const [name, value] of Object.entries(query)) {
+			if (value !== undefined && value !== '') {
+				params.set(name, String(value));
+			}
+		}
+		return request<ProgramCatalogResult>(`/api/v1/programs/catalog?${params}`, signal ? { signal } : undefined);
+	},
+	programInspection: (id: string, signal?: AbortSignal) => request<ProgramInspection>(`/api/v1/programs/${encodeURIComponent(id)}/inspection`, signal ? { signal } : undefined),
 	program: (id: string, signal?: AbortSignal) => request<SchedulingProgram>(`/api/v1/programs/${id}`, signal ? { signal } : undefined),
 	aiStatus: () => request<AiStatus>('/api/v1/ai'),
 	aiSettings: () => request<AiSettingsStatus>('/api/v1/ai/settings'),

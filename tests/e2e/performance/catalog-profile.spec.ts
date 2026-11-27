@@ -1,3 +1,4 @@
+import { mockProgramCatalog } from '../program-catalog-fixture';
 import { resourceEditor } from '../resource-editor';
 import { expect, test } from '@playwright/test';
 import { schedulingProgramSchema, scheduleTemplateSchema } from '@moirai/shared/api-contracts';
@@ -25,6 +26,7 @@ test('profiles large scheduling catalogs and program editor navigation', async (
 	}));
 	await page.route('**/api/v1/programs', route => route.fulfill({ json: programs }));
 	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: { programs, templates, programStatuses: [], channelSchedules: [] } }));
+	await mockProgramCatalog(page, () => ({ programs }));
 	const errors: string[] = [];
 	page.on('pageerror', error => errors.push(error.message));
 	const samples = [];
@@ -38,7 +40,7 @@ test('profiles large scheduling catalogs and program editor navigation', async (
 	await expect(page.locator('.program-management-row').first()).toBeVisible();
 	const start = performance.now();
 	await page.getByRole('searchbox', { name: 'Search programs' }).fill('Program 49');
-	await expect(page).toHaveURL(/q=Program\+49/);
+	await expect(page.locator('.program-management-identity').first()).toHaveAccessibleName(/Program 49/u);
 	await page.locator('.program-management-identity').first().click();
 	await page.locator('.program-inspector').getByRole('link', { name: 'Edit Program', exact: true }).click();
 	await expect(resourceEditor(page, 'program')).toBeVisible();

@@ -144,6 +144,7 @@ function sequencePreview(children: SchedulingProgramStatus[]): SchedulingProgram
 export function schedulingProgramStatuses(
 	programs: SchedulingProgram[],
 	catalog: SchedulingCatalog,
+	rootIds?: readonly string[],
 ): SchedulingProgramStatus[] {
 	const byId = new Map(programs.map((program) => [program.id, program]));
 	const resolved = new Map<string, SchedulingProgramStatus>();
@@ -205,5 +206,6 @@ export function schedulingProgramStatuses(
 		resolved.set(program.id, status);
 		return status;
 	};
-	return programs.map((program) => resolve(program, new Set()));
+	const roots = rootIds ? rootIds.flatMap(id => byId.get(id) ?? []) : programs;
+	return roots.map((program) => resolve(program, new Set()));
 }

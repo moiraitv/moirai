@@ -4,6 +4,7 @@ import { sendWorkerJson, workerRequestSignal } from './worker-response.js';
 import { registerSemanticProgramRoutes } from './semantic-programs.js';
 import { registerProgramGroupRoutes } from './program-groups.js';
 import { registerProgramContentRoutes } from './program-content.js';
+import { registerProgramCatalogRoutes } from './program-catalog.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -73,6 +74,7 @@ export function registerSchedulingRoutes(
 ): void {
 	registerProgramGroupRoutes(app, repository, events);
 	registerProgramContentRoutes(app, schedulingWorkers);
+	registerProgramCatalogRoutes(app, schedulingWorkers);
 	registerSemanticProgramRoutes(app, repository, requestEmbeddingWork, schedulingWorkers);
 	app.post('/api/v1/programs/sequence-preview', {
 		schema: apiOperation({ operationId: 'previewSequenceProgram', tags: ['Schedule previews'],

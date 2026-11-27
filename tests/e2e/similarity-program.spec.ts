@@ -156,10 +156,10 @@ test('shows draft sample loading, populated and failed states, and saved list sa
 		const savedResponse = page.waitForResponse((response) => response.url().endsWith('/programs') && response.request().method() === 'POST');
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		savedId = (await (await savedResponse).json()).id;
-		await page.route('**/api/v1/scheduling/overview', async (route) => {
+		await page.route(`**/api/v1/programs/${savedId}/inspection`, async (route) => {
 			const response = await route.fetch();
 			const body = await response.json();
-			const status = body.programStatuses.find((entry: { programId: string }) => entry.programId === savedId);
+			const status = body.status;
 			if (status) {
 				status.previewItems = items;
 				status.previewPending = false;

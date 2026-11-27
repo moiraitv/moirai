@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import ProgramFilterSummary from './ProgramFilterSummary.vue';
 import { computed, ref, watch } from 'vue';
-import type { SchedulingProgram, SchedulingProgramStatus } from '@moirai/shared';
+import type { SchedulingProgram } from '@moirai/shared';
+import type { ProgramInspection } from '@moirai/shared/api-contracts';
 import { api } from '../../api';
 import { errorMessage } from '../../error-message';
 import TransientToast from '../TransientToast.vue';
-const props = defineProps<{ program: SchedulingProgram; programs: Map<string, SchedulingProgram>; status?: SchedulingProgramStatus | undefined; libraries: { id: string; name: string }[] }>();
+const props = defineProps<{ program: SchedulingProgram; programs: Map<string, Pick<SchedulingProgram, 'id' | 'name'>>; status?: ProgramInspection['status'] | undefined; libraries: { id: string; name: string }[] }>();
 const emit = defineEmits<{ select: [id: string]; refresh: [] }>();
 const config = computed(() => {
 	const value = props.program.config;

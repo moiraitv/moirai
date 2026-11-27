@@ -25,7 +25,7 @@ it('avoids semantic reads for content-only roots and scopes nested similarity co
 		f.database.sqlite.prepare('INSERT INTO media_item_aliases (alias_id, library_id, item_id) VALUES (?, ?, ?)').run(removedAlias, otherLibrary.id, unrelatedIds[0]!);
 		await f.repository.updateProgram(f.program.id, { config: { type: 'similarity', sourceProgramId: f.source.id, quantity: 3, variety: 35, excludedItemIds: [removedAlias] } });
 		const scopedPrograms = await f.repository.listPrograms();
-		const corpusReads = vi.spyOn(SemanticRepository.prototype, 'catalog');
+		const corpusReads = vi.spyOn(SemanticRepository.prototype, 'mediaCorpora');
 		const preferenceReads = vi.spyOn(SemanticPreferenceRepository.prototype, 'catalog');
 		try {
 			const content = await f.repository.getSchedulingCatalog(programs, [f.source.id]);
@@ -52,6 +52,20 @@ it('avoids semantic reads for content-only roots and scopes nested similarity co
 			expect(revised.semantic!.preferences?.['new draft concept']?.status).toBe('pending');
 			expect(corpusReads).toHaveBeenCalledTimes(1);
 			expect(preferenceReads).toHaveBeenCalledTimes(2);
+
+			const combined = await f.repository.getSchedulingCatalog(scopedPrograms, [sequence.id, other.id]);
+			expect(corpusReads.mock.calls).toEqual([[[f.library.id]], [[otherLibrary.id]]]);
+			expect(combined.semantic!.vectors[f.ids[0]!]).toBe(catalog.semantic!.vectors[f.ids[0]!]);
+			expect(combined.semantic!.seeds.map((seed) => seed.programId).sort()).toEqual([f.program.id, other.id].sort());
+
+			const otherCatalog = await f.repository.getSchedulingCatalog(scopedPrograms, [other.id]);
+			expect(corpusReads).toHaveBeenCalledTimes(2);
+			expect(otherCatalog.semantic!.vectors[unrelatedIds[0]!]).toBe(combined.semantic!.vectors[unrelatedIds[0]!]);
+			expect(otherCatalog.semantic!.seeds.map((seed) => seed.programId)).toEqual([other.id]);
+
+			f.repository.invalidateSchedulingCatalog();
+			await f.repository.getSchedulingCatalog(scopedPrograms, [sequence.id, other.id]);
+			expect(corpusReads.mock.calls[2]).toEqual([[f.library.id, otherLibrary.id].sort()]);
 		}
 		finally {
 			corpusReads.mockRestore();

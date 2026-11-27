@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { FileText } from '@lucide/vue';
-import type { SchedulingProgram, SchedulingProgramStatus } from '@moirai/shared';
+import type { SchedulingProgram } from '@moirai/shared';
+import type { ProgramInspection } from '@moirai/shared/api-contracts';
 import SequenceGuidePreview from './SequenceGuidePreview.vue';
 import SequenceSourcePreview from './SequenceSourcePreview.vue';
-const props = defineProps<{ program: SchedulingProgram; programs: Map<string, SchedulingProgram>; statuses: Map<string, SchedulingProgramStatus> }>();
+const props = defineProps<{ program: SchedulingProgram; programs: Map<string, Pick<SchedulingProgram, 'id' | 'name'>>; statuses: Map<string, ProgramInspection['status']> }>();
 const emit = defineEmits<{ select: [id: string] }>();
 const programNames = computed(() => new Map([...props.programs].map(([id, program]) => [id, program.name])));
 const entries = computed(() => props.program.config.type === 'sequence' ? props.program.config.entries : []);

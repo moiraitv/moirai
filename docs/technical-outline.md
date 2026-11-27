@@ -809,21 +809,29 @@ Channel
             └─ nominal slots when a template is selected
 ```
 
-The Programs management view filters and sorts the loaded scheduling overview before paginating it
-and virtualizes the current page with TanStack Virtual. Programs and Templates share numbered
-pagination with 10, 20, and 50 entries per page, defaulting to 20. Both keep the first, current,
+The Programs management view reads one catalog page through a scheduling read worker and virtualizes
+it with TanStack Virtual. The worker filters and sorts a lightweight index of stored Program
+definitions and authored reference counts across the full catalog. Search uses Program names, type
+and definition labels, including the source of Similar Items. Health, item counts, and media samples
+are computed only for the returned rows and their eligible dependencies. Programs and Templates
+share numbered pagination with 10, 20, and 50 entries per page, defaulting to 20. Both keep the first, current,
 and last pages available in longer lists. Program search, type, Content subtype, direct-reference
 usage, sorting, pagination, and inspector selection are URL-backed. Program editor links preserve
 the catalog state. The shared inspector uses type-specific detail
-components, an inline desktop layout, and a focus-trapped drawer on smaller viewports. Only the
-selected Program loads paginated usage details; rows derive reference counts from the overview.
+components, an inline desktop layout, and a focus-trapped drawer on smaller viewports. A separate
+worker read loads the selected Program and its direct relationships even when it is outside the
+current page. Workers read from a SQLite snapshot. The main-thread fallback retries once if a
+separate connection commits during the read. Only the selected Program loads paginated usage
+details. The editor continues to load all Program definitions for its source pickers.
+Page and inspection reads reuse decoded embeddings by library within each worker's catalog
+revision. Committed sets and authored concepts are loaded separately for the relevant Programs.
 Semantic previews remain samples rather than committed sets, and inspection does not alter generation.
 Sequence previews sample distinct media across child previews in source order, bounded by the shared
 preview limit, without running selection or changing sequence counts. Chance steps at 0% are excluded
 from aggregate Sequence health, item counts, source previews, catalog loads, and schedule input
 fingerprints. Authored references still participate in validation. Sequence inspection also shows
-ordered, numbered source blocks with responsive thumbnails from the loaded status map and a sum of
-configured selections per cycle; source navigation does not fetch additional preview data.
+ordered, numbered source blocks with responsive thumbnails from eligible source statuses and a sum
+of configured selections per cycle. Selecting a source loads its own inspection.
 Inspector, list, and editor deletion use the shared permanent-deletion modal confirmation.
 
 A program separates content eligibility from selection behavior. Content sources include:

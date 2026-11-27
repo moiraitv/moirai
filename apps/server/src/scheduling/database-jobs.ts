@@ -27,6 +27,12 @@ export type DatabaseReadRequest = SchedulingReadRequest | GuideReadRequest | Cat
 /** Serialized public payload and optional follow-up metadata retained outside the payload. */
 export type DatabaseReadResult = SchedulingReadResult & GuideReadResult;
 
+/** Program reads that require a consistent catalog index and scoped details. */
+type ProgramReadRequest = Extract<SchedulingReadRequest, { kind: 'program-catalog' | 'program-inspection' }>;
+
+/** Allow one retry when a background writer commits during a local Program read. */
+const localProgramReadAttempts = 2;
+
 /** Worker-owned repository caches shared across reads and invalidated with authoritative revisions. */
 export class DatabaseJobReader {
 	readonly repository: Repository;
@@ -34,6 +40,7 @@ export class DatabaseJobReader {
 	readonly playout: PlayoutPreparationReader;
 	private revision = '';
 	private catalogRevision = '';
+	private localProgramDataVersion: number | undefined;
 
 	constructor(private readonly db: MoiraiDatabase) {
 		this.repository = new Repository(db, true);
@@ -69,6 +76,11 @@ export class DatabaseJobReader {
 	/** Keep worker reads coherent; the local fallback does not hold the shared writer transaction. */
 	async read(request: DatabaseReadRequest, revision: string): Promise<DatabaseReadResult> {
 		this.invalidate(revision);
+		if (!this.db.$client.readonly && !this.db.$client.memory
+			&& (request.kind === 'program-catalog' || request.kind === 'program-inspection')) {
+			return this.readLocalPrograms(request);
+		}
+
 		let snapshot = this.db.$client.readonly;
 		const release = (): void => {
 			if (snapshot) {
@@ -110,5 +122,34 @@ export class DatabaseJobReader {
 		finally {
 			release();
 		}
+	}
+
+	/** Retry reads that straddled a writer commit without holding a transaction on the main connection. */
+	private async readLocalPrograms(request: ProgramReadRequest): Promise<SchedulingReadResult> {
+		/** Compare commits made by other connections to this same file. */
+		const dataVersion = () => Number(this.db.$client.pragma('data_version', { simple: true }));
+		for (let attempt = 0; attempt < localProgramReadAttempts; attempt += 1) {
+			const version = dataVersion();
+			if (this.localProgramDataVersion !== undefined && version !== this.localProgramDataVersion) {
+				this.repository.invalidateSchedulingCatalog();
+			}
+			this.localProgramDataVersion = version;
+
+			let confirmedVersion: number | undefined;
+			try {
+				const result = await schedulingRead(this.repository, request, () => {
+					confirmedVersion = dataVersion();
+				});
+				if (confirmedVersion === version) {
+					return result;
+				}
+			}
+			catch (cause) {
+				if ((confirmedVersion ?? dataVersion()) === version) {
+					throw cause;
+				}
+			}
+		}
+		throw Object.assign(new Error('Programs changed while loading. Try again.'), { statusCode: 503, expose: true });
 	}
 }

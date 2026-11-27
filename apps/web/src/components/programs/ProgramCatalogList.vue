@@ -2,13 +2,14 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue';
 import { useVirtualizer } from '@tanstack/vue-virtual';
 import { Ellipsis } from '@lucide/vue';
-import type { SchedulingProgram, SchedulingProgramStatus } from '@moirai/shared';
+import { programTypes } from '@moirai/shared';
+import type { ProgramCatalogRow } from '@moirai/shared/api-contracts';
 import { useRoute } from 'vue-router';
 import ActionMenu from '../ActionMenu.vue';
 import ProgramThumbnails from './ProgramThumbnails.vue';
-import { programDefinition, programTypeLabel, programUnavailableTooltip } from './program-catalog';
-const props = defineProps<{ programs: SchedulingProgram[]; allPrograms: Map<string, SchedulingProgram>; statuses: Map<string, SchedulingProgramStatus>; usages: Map<string, number>; selected: string }>();
-const emit = defineEmits<{ select: [id: string]; delete: [program: SchedulingProgram] }>();
+import { programUnavailableTooltip } from './program-catalog';
+const props = defineProps<{ programs: ProgramCatalogRow[]; selected: string }>();
+const emit = defineEmits<{ select: [id: string]; delete: [program: ProgramCatalogRow] }>();
 const route = useRoute();
 const scroll = ref<HTMLElement>();
 const heading = ref<HTMLElement>();
@@ -69,13 +70,13 @@ defineExpose({ focusProgram });
 		<div ref="heading" class="program-management-columns" aria-hidden="true"><span>Program / Definition</span><span>Preview</span><span>Items</span><span>Used by</span><span></span></div>
 		<div role="list" :style="{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }">
 			<article v-for="row in rows" :key="String(row.key)" :ref="measureRow" :data-index="row.index" :aria-posinset="row.index + 1" :aria-setsize="programs.length" role="listitem" class="program-management-row" :class="{ selected: selected === programs[row.index]!.id }" :style="{ transform: `translateY(${row.start - headingHeight}px)` }" @click="($event.target as Element).closest('button, a') ? undefined : emit('select', programs[row.index]!.id)">
-				<button class="program-management-identity" :aria-label="programs[row.index]!.name" :aria-description="statuses.get(programs[row.index]!.id)?.health" :data-program-id="programs[row.index]!.id" :aria-pressed="selected === programs[row.index]!.id" @keydown="navigateRows($event, row.index)" @click="emit('select', programs[row.index]!.id)">
-					<strong><span class="status-dot" :class="`health-${statuses.get(programs[row.index]!.id)?.health ?? 'unknown'}`" :title="statuses.get(programs[row.index]!.id)?.health"></span>{{ programs[row.index]!.name }}</strong>
-					<span class="program-definition-badges"><b class="program-type-badge" :class="`type-${programs[row.index]!.config.type}`">{{ programTypeLabel(programs[row.index]!.config.type) }}</b><span class="program-subtype-badge" :title="programDefinition(programs[row.index]!, allPrograms)">{{ programDefinition(programs[row.index]!, allPrograms) }}</span></span>
+				<button class="program-management-identity" :aria-label="programs[row.index]!.name" :aria-description="programs[row.index]!.status.health" :data-program-id="programs[row.index]!.id" :aria-pressed="selected === programs[row.index]!.id" @keydown="navigateRows($event, row.index)" @click="emit('select', programs[row.index]!.id)">
+					<strong><span class="status-dot" :class="`health-${programs[row.index]!.status.health}`" :title="programs[row.index]!.status.health"></span>{{ programs[row.index]!.name }}</strong>
+					<span class="program-definition-badges"><b class="program-type-badge" :class="`type-${programs[row.index]!.type}`">{{ programTypes[programs[row.index]!.type] }}</b><span class="program-subtype-badge" :title="programs[row.index]!.definition">{{ programs[row.index]!.definition }}</span></span>
 				</button>
-				<ProgramThumbnails :items="statuses.get(programs[row.index]!.id)?.previewItems ?? []" />
-				<span class="program-management-count" :title="programUnavailableTooltip(statuses.get(programs[row.index]!.id))">{{ programs[row.index]!.config.type === 'external-media' ? '—' : statuses.get(programs[row.index]!.id)?.previewPending ? 'Preparing…' : statuses.get(programs[row.index]!.id)?.indexedItemCount ?? '—' }}</span>
-				<span class="program-management-usage">{{ usages.get(programs[row.index]!.id) ?? 0 }}<small> references</small></span>
+				<ProgramThumbnails :items="programs[row.index]!.status.previewItems" />
+				<span class="program-management-count" :title="programUnavailableTooltip(programs[row.index]!.status)">{{ programs[row.index]!.type === 'external-media' ? '—' : programs[row.index]!.status.previewPending ? 'Preparing…' : programs[row.index]!.status.indexedItemCount }}</span>
+				<span class="program-management-usage">{{ programs[row.index]!.referenceCount }}<small> references</small></span>
 				<ActionMenu :menu-class="row.start - (virtualizer.scrollOffset ?? 0) > (virtualizer.scrollRect?.height ?? 0) - programActionsSpace ? 'program-actions-above' : ''" :label="`Actions for ${programs[row.index]!.name}`"><template #trigger><Ellipsis :size="18" /></template><RouterLink :to="{ path: `/schedules/programs/${programs[row.index]!.id}`, query: route.query }">Edit Program</RouterLink><button type="button" @click="emit('delete', programs[row.index]!)">Delete Program</button></ActionMenu>
 			</article>
 		</div>

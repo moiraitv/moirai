@@ -1,9 +1,14 @@
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import type { SchedulingProgram } from '@moirai/shared';
+import type { ProgramInspection } from '@moirai/shared/api-contracts';
 import { api } from '../../api';
 import { errorMessage } from '../../error-message';
+import { liveEvents } from '../../live-events';
 import { useChannelsStore } from '../../stores/channels';
 import { useLibrariesStore } from '../../stores/libraries';
+
+/** Batch committed timeline updates before reloading a semantic Program's current sets. */
+const statusRefreshDelay = 1_000;
 
 /** Draft lifecycle owned by the editor while the saved definitions load. */
 interface ProgramEditorBootstrapOptions {
@@ -27,12 +32,35 @@ export function useProgramEditorBootstrap(options: ProgramEditorBootstrapOptions
 	const programs = shallowRef<SchedulingProgram[]>([]);
 	const editorBaseline = computed(() => programs.value.find(program => program.id === editingId.value));
 	const savedSourceUrl = computed(() => editorBaseline.value?.sourceUrl ?? '');
+	const savedStatus = shallowRef<ProgramInspection['status']>();
+	let statusLookup: AbortController | undefined;
+	let statusRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 	let sequence = 0;
+
+	/** Read persisted display details without delaying restoration of the saved draft. */
+	async function loadSavedStatus(id: string): Promise<void> {
+		const controller = new AbortController();
+		statusLookup?.abort();
+		statusLookup = controller;
+		try {
+			const { status } = await api.programInspection(id, controller.signal);
+			if (!controller.signal.aborted && editingId.value === id) {
+				savedStatus.value = status;
+			}
+		}
+		catch {
+			// Draft editing remains available while the saved status is unavailable.
+		}
+	}
 
 	/** Restore the latest requested draft only after its saved definitions and libraries arrive. */
 	async function loadEditor(): Promise<void> {
 		const owner = ++sequence;
 		const id = editingId.value;
+		clearTimeout(statusRefreshTimer);
+		statusRefreshTimer = undefined;
+		statusLookup?.abort();
+		savedStatus.value = undefined;
 		initialLoading.value = true;
 		initialError.value = '';
 		missingProgram.value = false;
@@ -65,6 +93,11 @@ export function useProgramEditorBootstrap(options: ProgramEditorBootstrapOptions
 			await options.restoreDraft(program);
 			if (owner === sequence) {
 				options.onDraftReady(program);
+				const config = program?.config;
+				if (program && (config?.type === 'similarity' || config?.type === 'theme'
+					|| (config?.type === 'content' && ['item', 'group'].includes(config.source.type)))) {
+					void loadSavedStatus(program.id);
+				}
 			}
 		}
 		catch (cause) {
@@ -91,9 +124,22 @@ export function useProgramEditorBootstrap(options: ProgramEditorBootstrapOptions
 		}
 	});
 	onMounted(() => void loadEditor());
+	const unsubscribe = liveEvents.subscribe(event => {
+		const program = editorBaseline.value;
+		if (event.type === 'timeline.changed' && event.data.status === 'ready' && !statusRefreshTimer && editorReady.value && program
+			&& (program.config.type === 'similarity' || program.config.type === 'theme')) {
+			statusRefreshTimer = setTimeout(() => {
+				statusRefreshTimer = undefined;
+				void loadSavedStatus(program.id);
+			}, statusRefreshDelay);
+		}
+	});
 	onScopeDispose(() => {
 		sequence += 1;
+		clearTimeout(statusRefreshTimer);
+		statusLookup?.abort();
+		unsubscribe();
 	});
 	return { editingId, savedIdentity, editorReady, editorOpen, initialLoading, initialError, missingProgram,
-		programs, editorBaseline, loadEditor, savedSourceUrl, rememberSavedProgram };
+		programs, editorBaseline, loadEditor, savedSourceUrl, savedStatus, rememberSavedProgram };
 }

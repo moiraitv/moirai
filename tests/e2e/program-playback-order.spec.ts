@@ -1,3 +1,4 @@
+import { mockProgramCatalog } from './program-catalog-fixture';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { MediaItem, SchedulingProgram } from '@moirai/shared';
@@ -28,7 +29,7 @@ test.beforeEach(async ({ page }) => {
 	} }));
 	await page.route('**/api/v1/quick-channel-setups/query-preview', route => route.fulfill({ json: { items: [], indexedItemCount: 0, nextCursor: null } }));
 	await page.route('**/api/v1/programs', route => route.fulfill({ json: [program] }));
-	await page.route('**/api/v1/scheduling/overview', route => route.fulfill({ json: { programs: [program], templates: [], channelSchedules: [], programStatuses: [] } }));
+	await mockProgramCatalog(page, () => ({ programs: [program] }));
 	await page.route('**/api/v1/resource-usage/program/**', route => route.fulfill({ json: { total: 0, items: [] } }));
 	await page.route('**/api/v1/libraries/*/media-selection', route => failSelection
 		? route.fulfill({ status: 503, json: { message: 'Unavailable' } })

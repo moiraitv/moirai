@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { Plus, ListOrdered } from '@lucide/vue';
-import type { SchedulingProgram } from '@moirai/shared';
+import { catalogPageSlice, type SchedulingProgram } from '@moirai/shared';
+import { programCatalogQuerySchema } from '@moirai/shared/api-contracts';
 import { useRoute, useRouter } from 'vue-router';
-import { catalogPage, defaultCatalogPageSize } from '../catalog-pagination';
+import { catalogPageRequest, defaultCatalogPageSize } from '../catalog-pagination';
 import CatalogPagination from '../components/CatalogPagination.vue';
 import PageHeader from '../components/PageHeader.vue';
 import LoadingState from '../components/LoadingState.vue';
@@ -12,22 +13,17 @@ import ProgramEditor from '../components/programs/ProgramEditor.vue';
 import ProgramCatalogToolbar from '../components/programs/ProgramCatalogToolbar.vue';
 import ProgramCatalogList from '../components/programs/ProgramCatalogList.vue';
 import ProgramInspector from '../components/programs/ProgramInspector.vue';
-import { filterPrograms } from '../components/programs/program-catalog';
 import { confirmProgramDeletion } from '../components/programs/program-resource-actions';
+import { useProgramCatalog } from '../components/programs/use-program-catalog';
 import { useCatalogWorkspaceStyle } from '../composables/useCatalogWorkspaceStyle';
-import { liveEvents } from '../live-events';
-import { countProgramUsages } from '../program-usage';
 import { useLibrariesStore } from '../stores/libraries';
-import { useSchedulingStore } from '../stores/scheduling';
 import { errorMessage } from '../error-message';
 
 const props = withDefaults(defineProps<{ embedded?: boolean; programId?: string | null }>(), { embedded: false, programId: null });
 const emit = defineEmits<{ close: []; saved: [programId: string] }>();
 const route = useRoute();
 const router = useRouter();
-const scheduling = useSchedulingStore();
 const librariesStore = useLibrariesStore();
-const initialLoading = ref(!(scheduling.loaded && librariesStore.loaded));
 const error = ref('');
 const deleting = ref(false);
 const workspace = ref<HTMLElement>();
@@ -36,53 +32,33 @@ const list = ref<InstanceType<typeof ProgramCatalogList>>();
 const editorOpen = computed(() => props.embedded ? Boolean(props.programId) : route.params.id !== undefined);
 const modal = ref(window.matchMedia('(max-width: 1220px)').matches);
 const media = window.matchMedia('(max-width: 1220px)');
-let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-let refreshPending = false;
-let refreshing = false;
-let disposed = false;
-/** Coalesce live progress so a batch of embeddings cannot trigger overlapping overview reads. */
-function refreshOverview(): void {
-	refreshPending = true;
-	if (disposed || refreshTimer || refreshing) {
-		return;
-	}
-	refreshTimer = setTimeout(async () => {
-		refreshTimer = undefined;
-		refreshPending = false;
-		refreshing = true;
-		try {
-			await scheduling.load();
-		}
-		finally {
-			refreshing = false;
-			if (refreshPending && !disposed) {
-				refreshOverview();
-			}
-		}
-	}, 1_000);
-}
-const unsubscribeEmbeddingProgress = liveEvents.subscribe((event) => {
-	if (event.type === 'embeddings.changed' || event.type === 'timeline.changed'
-		|| (event.type === 'scheduling.changed' && event.data.entity === 'program' && event.data.affectsProgramming === false)) {
-		refreshOverview();
-	}
-});
-onUnmounted(() => {
-	disposed = true;
-	clearTimeout(refreshTimer);
-	unsubscribeEmbeddingProgress();
-});
-
-const programs = computed(() => scheduling.overview?.programs ?? []);
-const statuses = computed(() => new Map((scheduling.overview?.programStatuses ?? []).map(status => [status.programId, status])));
-const usages = computed(() => countProgramUsages(scheduling.overview));
-const programById = computed(() => new Map(programs.value.map(program => [program.id, program])));
-const filters = computed(() => ({ q: queryText('q'), type: queryText('type'), subtype: queryText('subtype'), usage: queryText('usage'), sort: queryText('sort') }));
-const filtered = computed(() => filterPrograms(programs.value, statuses.value, usages.value, filters.value));
-const pagination = computed(() => catalogPage(filtered.value.length, queryText('page'), queryText('pageSize')));
-const visiblePrograms = computed(() => filtered.value.slice(pagination.value.start, pagination.value.end));
+const filters = computed(() => ({
+	q: queryText('q'), type: programCatalogQuerySchema.shape.type.safeParse(queryText('type')).data,
+	subtype: programCatalogQuerySchema.shape.subtype.safeParse(queryText('subtype')).data,
+	usage: programCatalogQuerySchema.shape.usage.safeParse(queryText('usage')).data,
+	sort: programCatalogQuerySchema.shape.sort.safeParse(queryText('sort')).data,
+}));
 const selectedId = computed(() => queryText('selected'));
-const selected = computed(() => programById.value.get(selectedId.value));
+const inspectionId = computed(() => !props.embedded && !editorOpen.value ? selectedId.value : '');
+const { page, pageLoading, pageMatchesQuery, queryLoading, pageError, inspection, inspectionLoading, inspectionError, loadPage, loadInspection, refresh } = useProgramCatalog({
+	enabled: () => !props.embedded,
+	query: () => ({ ...filters.value, ...catalogPageRequest(queryText('page'), queryText('pageSize')) }),
+	inspectionId: () => inspectionId.value,
+	onMissingInspection: id => {
+		if (selectedId.value === id) {
+			updateQuery({ selected: null }, true);
+		}
+	},
+});
+const pagination = computed(() => {
+	const info = page.value?.pagination;
+	return info && catalogPageSlice(info.totalEntries, info.page, info.pageSize);
+});
+watch(inspectionId, id => {
+	if (id) {
+		void librariesStore.ensureLoaded();
+	}
+}, { immediate: true });
 
 /** Read only scalar query values from shared router state. */
 function queryText(key: string): string {
@@ -124,7 +100,7 @@ function updateViewport(): void {
 	modal.value = media.matches;
 }
 /** Confirm permanent program deletion from either catalog or inspection. */
-async function deleteProgram(program: SchedulingProgram): Promise<void> {
+async function deleteProgram(program: Pick<SchedulingProgram, 'id' | 'name'>): Promise<void> {
 	if (deleting.value) {
 		return;
 	}
@@ -132,7 +108,7 @@ async function deleteProgram(program: SchedulingProgram): Promise<void> {
 	error.value = '';
 	try {
 		if (await confirmProgramDeletion(program)) {
-			await scheduling.load();
+			await loadPage();
 			if (selectedId.value === program.id) {
 				await closeInspector();
 			}
@@ -145,29 +121,8 @@ async function deleteProgram(program: SchedulingProgram): Promise<void> {
 		deleting.value = false;
 	}
 }
-/** Load the shared overview and library names before making absence claims. */
-async function load(): Promise<void> {
-	error.value = '';
-	try {
-		await Promise.all([scheduling.load(), librariesStore.ensureLoaded()]);
-	}
-	catch (cause) {
-		error.value = errorMessage(cause);
-	}
-	finally {
-		initialLoading.value = false;
-	}
-}
-watch([selectedId, programs], () => {
-	if (scheduling.loaded && !scheduling.error && selectedId.value && !selected.value) {
-		updateQuery({ selected: null }, true);
-	}
-});
 onMounted(() => {
 	media.addEventListener('change', updateViewport);
-	if (!props.embedded) {
-		void load();
-	}
 });
 onUnmounted(() => {
 	media.removeEventListener('change', updateViewport);
@@ -179,31 +134,34 @@ onUnmounted(() => {
 		<PageHeader v-if="!embedded" eyebrow="Reusable content rules" title="Programs" description="Programs define how eligible media is selected and arranged. Reuse them across multiple schedules and channels.">
 			<RouterLink class="button programs-primary-button" :to="{ path: '/schedules/programs/new', query: route.query }"><Plus :size="18" />New Program</RouterLink>
 		</PageHeader>
-		<p v-if="!embedded && (error || scheduling.error)" class="notice error" role="alert">{{ error || scheduling.error }} <button type="button" class="button secondary" @click="load">Retry</button></p>
-		<LoadingState v-if="!embedded && initialLoading" label="Loading programs…" />
-		<div v-else-if="!embedded && scheduling.loaded" ref="workspace" class="program-management catalog-workspace" :style="workspaceStyle">
+		<p v-if="!embedded && error" class="notice error" role="alert">{{ error }}</p>
+		<div v-if="!embedded" ref="workspace" class="program-management catalog-workspace" :style="workspaceStyle">
 			<section class="program-management-catalog" aria-label="Programs catalog">
 				<ProgramCatalogToolbar :filters="filters" @change="updateFilters" />
-				<div v-if="visiblePrograms.length" class="program-management-panel catalog-list-panel">
-					<ProgramCatalogList ref="list" :programs="visiblePrograms" :all-programs="programById" :statuses="statuses" :usages="usages" :selected="selectedId" @select="selectProgram" @delete="deleteProgram" />
+				<p v-if="pageError" class="notice error" role="alert">{{ pageError }} <span v-if="page?.entries.length && !pageMatchesQuery">Showing previous results.</span> <button type="button" class="button secondary" @click="loadPage">Retry</button></p>
+				<div v-if="page?.entries.length && pagination" class="program-management-panel catalog-list-panel" :class="{ 'program-management-updating': queryLoading }">
+					<ProgramCatalogList ref="list" :programs="page.entries" :selected="selectedId" :aria-busy="queryLoading" @select="selectProgram" @delete="deleteProgram" />
+					<LoadingState v-if="queryLoading" class="program-management-progress" label="Updating programs…" />
 					<CatalogPagination
 						:pagination="pagination"
+						:disabled="!pageMatchesQuery"
 						singular="program"
 						label="Programs"
 						@page="page => updateQuery({ page: String(page) })"
 						@size="size => updateQuery({ pageSize: size === defaultCatalogPageSize ? null : String(size), page: null })"
 					/>
 				</div>
-				<ResourceEmptyState v-else :title="programs.length ? 'No matching programs' : 'No programs yet'" :description="programs.length ? 'Adjust the search or filters to see more programs.' : 'Create a Program to define how media should be selected and arranged.'" :heading-level="3" :compact="programs.length > 0"><template #icon><ListOrdered :size="37" /></template><button v-if="programs.length" type="button" class="button" @click="updateFilters({ q: null, type: null, subtype: null, usage: null })">Clear Filters</button><RouterLink v-else class="button" :to="{ path: '/schedules/programs/new', query: route.query }"><Plus :size="18" aria-hidden="true" />Create Your First Program</RouterLink></ResourceEmptyState>
+				<LoadingState v-else-if="pageLoading" :label="page ? 'Updating programs…' : 'Loading programs…'" />
+				<ResourceEmptyState v-else-if="page && !pageError" :title="page.totalPrograms ? 'No matching programs' : 'No programs yet'" :description="page.totalPrograms ? 'Adjust the search or filters to see more programs.' : 'Create a Program to define how media should be selected and arranged.'" :heading-level="3" :compact="page.totalPrograms > 0"><template #icon><ListOrdered :size="37" /></template><button v-if="page.totalPrograms" type="button" class="button" @click="updateFilters({ q: null, type: null, subtype: null, usage: null })">Clear Filters</button><RouterLink v-else class="button" :to="{ path: '/schedules/programs/new', query: route.query }"><Plus :size="18" aria-hidden="true" />Create Your First Program</RouterLink></ResourceEmptyState>
 			</section>
 			<Teleport to="body" :disabled="!modal">
 				<Transition name="program-inspection">
-					<div v-if="selected && !editorOpen" :class="modal ? 'program-inspector-backdrop moirai-dialog-backdrop' : 'program-inspector-inline'" @click.self="modal && closeInspector()">
-						<ProgramInspector :program="selected" :programs="programById" :status="statuses.get(selected.id)" :statuses="statuses" :libraries="librariesStore.libraries" :modal="modal" :action-error="error" :deleting="deleting" @close="closeInspector" @select="selectProgram" @delete="deleteProgram" @refresh="refreshOverview" />
+					<div v-if="inspectionId" :class="modal ? 'program-inspector-backdrop moirai-dialog-backdrop' : 'program-inspector-inline'" @click.self="modal && closeInspector()">
+						<ProgramInspector :inspection="inspection?.program.id === inspectionId ? inspection : undefined" :loading="inspectionLoading" :load-error="inspectionError" :libraries="librariesStore.libraries" :modal="modal" :action-error="error" :deleting="deleting" @close="closeInspector" @select="selectProgram" @delete="deleteProgram" @refresh="refresh" @retry="loadInspection" />
 					</div>
 				</Transition>
 			</Teleport>
 		</div>
-		<ProgramEditor v-if="editorOpen" :embedded="embedded" :program-id="programId" @close="emit('close')" @saved="id => emit('saved', id)" />
+		<ProgramEditor v-if="editorOpen" :embedded="embedded" :program-id="programId" @close="emit('close')" @saved="id => { refresh(); emit('saved', id); }" @deleted="refresh" />
 	</section>
 </template>

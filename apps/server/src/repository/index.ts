@@ -10,6 +10,7 @@ import { appendProgramGroups } from './program-groups.js';
 import { mediaAirings } from './media-airings.js';
 import { mediaResourceUsage } from './media-resource-usage.js';
 import { resourceUsage } from './resource-usage.js';
+import { listProgramDependencies, readProgramCatalogIndex } from './program-catalog.js';
 import type { ResourceUsageKind } from '@moirai/shared';
 import { audioMetadata } from './audio-metadata.js';
 import { WeatherSourceRepository } from './weather-sources.js';
@@ -371,6 +372,16 @@ export class Repository extends LibraryRepository {
 	/** List reusable scheduling programs. */
 	async listPrograms(): Promise<CursorCompatibleProgram[]> {
 		return this.scheduling.listPrograms();
+	}
+
+	/** Read the global index without loading full Program definitions. */
+	programCatalogIndex() {
+		return readProgramCatalogIndex(this.database);
+	}
+
+	/** Fetch only the Program definitions reachable from the supplied status roots. */
+	listProgramDependencies(ids: readonly string[]) {
+		return listProgramDependencies(this.database, ids);
 	}
 
 	/** Read the Program identities needed by Guide projection. */

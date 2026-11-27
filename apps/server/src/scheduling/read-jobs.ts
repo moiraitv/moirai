@@ -11,7 +11,7 @@ import {
 	type SchedulingProgram, type ProgramConfig,
 } from '@moirai/shared';
 import { schedulingOverviewSchema, quickChannelQueryPreviewResultSchema, timelinePreviewSchema,
-	schedulingProgramStatusSchema } from '@moirai/shared/api-contracts';
+	schedulingProgramStatusSchema, programCatalogResultSchema, programInspectionSchema, type ProgramCatalogQuery } from '@moirai/shared/api-contracts';
 import type { Repository } from '../repository/index.js';
 import { currentTimestamp } from '../time.js';
 import { schedulingRootProgramIds } from './catalog.js';
@@ -27,10 +27,13 @@ import { semanticSource } from '../semantic/source.js';
 import { similarityProgramStatus } from '../semantic/status.js';
 import { refinementTexts } from '../semantic/refinement.js';
 import { publicSchedulingProgram } from './ai-cursor.js';
+import { readProgramCatalog, readProgramInspection } from './program-catalog-read.js';
 
 /** Read jobs keep catalog data on their executing thread and return only public results. */
 export type SchedulingReadRequest
 	= | { kind: 'overview'; includeProgramStatuses?: false }
+		| { kind: 'program-catalog'; query: ProgramCatalogQuery }
+		| { kind: 'program-inspection'; id: string }
 		| { kind: 'semantic-matches'; input: SemanticMatchesRequest }
 		| { kind: 'query'; input: QuickChannelQueryPreviewRequest }
 		| { kind: 'program-content'; input: ProgramContentBrowseRequest }
@@ -63,6 +66,17 @@ export async function schedulingRead(repository: Repository, request: Scheduling
 		const value = await overview(repository, completeRead, request.includeProgramStatuses !== false);
 
 		return { body: serialize(value, schedulingOverviewSchema) };
+	}
+	if (request.kind === 'program-catalog') {
+		const value = await readProgramCatalog(repository, request.query, completeRead);
+		return { body: serialize(value, programCatalogResultSchema) };
+	}
+	if (request.kind === 'program-inspection') {
+		const value = await readProgramInspection(repository, request.id, completeRead);
+		if (!value) {
+			throw app.httpErrors.notFound('Program not found');
+		}
+		return { body: serialize(value, programInspectionSchema) };
 	}
 	if (request.kind === 'query') {
 		const value = await queryPreview(repository, request.input, completeRead);
