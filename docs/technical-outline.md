@@ -2169,8 +2169,13 @@ committed playout items. The preparation worker batches referenced presets and a
 committed window. Percentage overlays on source-sized channels are rasterized against the
 selected source track dimensions. Weather layers use the selected Plex or Jellyfin video track's
 indexed dimensions for each physical part, reusing the batched stream metadata for playout.
-Content timing is scoped to the original physical item, while wall timing
-uses the broadcast clock. Image and video overlays also apply during authored filler rolls. Missing
+Legacy content timing is scoped to the original physical item. Wall timing uses the broadcast
+clock. Once timing can also count back from the scheduled primary media end or use the first or last
+primary frame of a resolved slot occurrence. Committed airing and occurrence records retain those
+bounds across window changes, with recovery from covered rows for older commits. Each physical
+playout piece receives the relevant part of the same appearance, and slot-timed layers appear only
+on primary content. The editor and frame preview apply the same reference and clipping rules.
+Image and video overlays also apply during authored filler rolls. Missing
 or over-budget graphics produce a preparation warning while the underlying content remains
 playable. Scaled overlays must fit the configured output frame, and video and APNG uploads must pass bounded
 decoding before they can be assigned. APNG uploads are identified by their animation control chunk
@@ -2182,7 +2187,9 @@ Timed fades require a positive duration. Selection controls remain usable at zer
 Preview samples opacity at the selected timestamp and can show wall-clock layers outside their
 scheduled times. RTSP joins inside a ramp apply cycle-relative alpha to the local overlay in the
 worker's existing FFmpeg process. Prepared dimensions let the worker skip probing the filtered
-source at tune time. Native fades in other pipelines can jump on a mid-ramp start.
+source at tune time. When a physical item begins inside an anchored fade, a bounded seekable
+alpha snapshot carries the active ramp without changing the primary media source or offsets.
+Native fades can still jump when tuning into a ramp inside an otherwise uninterrupted item.
 Periodic layers allow up to 4,096 appearances per original physical item. The publisher splits
 eligible items with more than 512 possible native fade filters across their active layers,
 preserving track offsets, original timing anchors, and guide output. Static playout item

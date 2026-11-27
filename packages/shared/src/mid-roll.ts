@@ -21,6 +21,8 @@ export const timelineAiringSchema = z.object({
 	finish: z.iso.datetime({ offset: true }),
 	primarySegmentId: z.uuid(),
 	truncated: z.boolean(),
+	primaryStart: z.iso.datetime({ offset: true }).optional(),
+	primaryFinish: z.iso.datetime({ offset: true }).optional(),
 });
 /** Persisted grouping envelope used by guide projection and replacement boundaries. */
 export type TimelineAiring = z.infer<typeof timelineAiringSchema>;

@@ -948,6 +948,7 @@ export class TimelineMaterializer {
 			desiredStart,
 			desiredEnd,
 			replaceFrom,
+			existing.map(({ segment }) => segment),
 		);
 		return async () => {
 			try {

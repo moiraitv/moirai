@@ -13,6 +13,7 @@ export interface WeatherDemand {
 	start: number;
 	finish: number;
 	layer: WeatherLayer;
+	appearanceOrigin?: number | undefined;
 	size?: GraphicsCanvasSize;
 	components?: true;
 }
@@ -79,7 +80,7 @@ export interface WeatherAppearance {
 }
 
 /** Resolve the current or next visible interval across item and wall-clock boundaries. */
-export function weatherAppearance(demand: Pick<WeatherDemand, 'start' | 'finish'> & {
+export function weatherAppearance(demand: Pick<WeatherDemand, 'start' | 'finish' | 'appearanceOrigin'> & {
 	layer: Pick<GraphicsLayer, 'timing' | 'opacity'>;
 }, after: number): WeatherAppearance | undefined {
 	const { start, finish, layer } = demand;
@@ -90,11 +91,14 @@ export function weatherAppearance(demand: Pick<WeatherDemand, 'start' | 'finish'
 	if (timing.mode === 'always') {
 		return { start, finish, origin: start, end: finish, fade: 0 };
 	}
+	if (timing.mode === 'once' && timing.anchor && demand.appearanceOrigin === undefined) {
+		return undefined;
+	}
 
 	const duration = timing.hold + 2 * timing.fade;
 	const at = Math.max(start, after);
 	const wall = timing.mode === 'periodic' && timing.clock === 'wall';
-	let origin = wall ? timing.phase : start + timing.phase;
+	let origin = demand.appearanceOrigin ?? (wall ? timing.phase : start + timing.phase);
 	if (timing.mode === 'periodic') {
 		const cycle = Math.floor((at - origin) / timing.frequency);
 		origin += (wall ? cycle : Math.max(0, cycle)) * timing.frequency;

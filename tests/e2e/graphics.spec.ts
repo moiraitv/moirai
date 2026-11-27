@@ -437,7 +437,7 @@ test('hides selected artwork after its fade and keeps the editing controls activ
 	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
 	const layer = editor.getByRole('button', { name: 'Select layer 1' });
 	const artwork = layer.locator('img');
-	const phase = Number(await editor.getByLabel('Delay or phase (ms)').inputValue());
+	const phase = Number(await editor.getByLabel('Delay (ms)', { exact: true }).inputValue());
 	const fade = Number(await editor.getByLabel('Each fade (ms)').inputValue());
 	await slider.evaluate((input: HTMLInputElement, time) => {
 		input.value = String(time);
@@ -451,6 +451,46 @@ test('hides selected artwork after its fade and keeps the editing controls activ
 	const previous = Number(await width.inputValue());
 	await editor.getByRole('button', { name: 'Resize layer e' }).press('Shift+ArrowRight');
 	await expect.poll(async () => Number(await width.inputValue())).toBeGreaterThan(previous);
+});
+
+test('round trips slot and media end timing and shows their distinct sample appearances', async ({ page }) => {
+	await authenticateAdministrator(page);
+	await page.goto('/graphics/new');
+	const editor = page.getByRole('dialog');
+	await addLayer(editor, 'shape');
+	const visibility = editor.getByRole('combobox', { name: /^Visibility\b/ });
+	const reference = editor.getByRole('combobox', { name: 'Reference point' });
+	await visibility.selectOption('slot');
+	await reference.selectOption('end');
+	const beforeEnd = editor.getByLabel('Start before end (ms)');
+	await beforeEnd.fill('5000');
+	await beforeEnd.press('Tab');
+
+	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
+	const artwork = editor.getByRole('button', { name: 'Select layer 1' }).locator('img');
+	const scrub = async (elapsed: number) => slider.evaluate((input: HTMLInputElement, value) => {
+		input.value = String(value);
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	}, elapsed);
+	await scrub(26_000);
+	await expect(artwork).toHaveCSS('opacity', '0');
+	await scrub(56_000);
+	await expect(artwork).toHaveCSS('opacity', '1');
+	await slider.press('End');
+	await expect(artwork).toHaveCSS('opacity', '0');
+
+	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
+	const yaml = editor.getByRole('textbox', { name: 'Graphics YAML' });
+	expect(parse(await yaml.inputValue()).layers[0].timing).toMatchObject({ mode: 'once', anchor: 'slot-end', phase: 5000 });
+	await editor.getByRole('button', { name: 'Visual', exact: true }).click();
+	await expect(visibility).toHaveValue('slot');
+	await expect(reference).toHaveValue('end');
+	await visibility.selectOption('once');
+	await scrub(26_000);
+	await expect(artwork).toHaveCSS('opacity', '1');
+	await reference.selectOption('start');
+	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
+	expect(parse(await yaml.inputValue()).layers[0].timing).toEqual({ mode: 'once', phase: 5000, fade: 1000, hold: 6000 });
 });
 
 test('repositions attached artwork when an uploaded font loads or is deleted', async ({ page }) => {

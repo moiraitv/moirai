@@ -68,11 +68,11 @@ export interface EtvCanvasGraphicsLayer {
 
 /** A prepared alpha canvas read from a local file in output pixel coordinates. */
 export type EtvLocalCanvasGraphicsLayer = Omit<EtvCanvasGraphicsLayer, 'source'> & {
-	source: { source_type: 'local'; path: string };
+	source: { source_type: 'local'; path: string; in_point_ms?: number };
 };
 
 /** Ordered graphics composited by the pinned engine. */
-export type EtvGraphicsLayer = EtvMediaGraphicsLayer | EtvCanvasGraphicsLayer;
+export type EtvGraphicsLayer = EtvMediaGraphicsLayer | EtvCanvasGraphicsLayer | EtvLocalCanvasGraphicsLayer;
 
 /** Fields shared by a file and an HTTP media item. */
 interface EtvTimedMediaItem {
@@ -92,7 +92,7 @@ interface EtvTimedMediaItem {
 export interface EtvLocalPlayoutItem extends Omit<EtvTimedMediaItem, 'graphics'> {
 	type: 'local';
 	path: string;
-	graphics?: (EtvGraphicsLayer | EtvLocalCanvasGraphicsLayer)[];
+	graphics?: EtvGraphicsLayer[];
 }
 
 /** A remote file fetched by the channel worker from a loopback URL that carries no credential. */

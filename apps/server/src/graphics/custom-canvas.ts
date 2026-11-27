@@ -631,9 +631,10 @@ export async function openCustomGraphicsCanvas(
 			finish: number,
 			primary: GraphicsPrimary | undefined,
 			probe: string,
+			appearanceOrigin?: number,
 		): Promise<EtvCanvasGraphicsLayer | null | undefined> {
-			graphicsTiming(layer.timing, finish - start);
-			if (finish - start > maxDuration || !weatherAppearance({ start, finish, layer }, start)) {
+			graphicsTiming(layer.timing, finish - start, appearanceOrigin === undefined ? undefined : { start, origin: appearanceOrigin });
+			if (finish - start > maxDuration || !weatherAppearance({ start, finish, layer, appearanceOrigin }, start)) {
 				return null;
 			}
 			const box = await customRegion(layer, channel.video, primary, probe);
@@ -648,7 +649,7 @@ export async function openCustomGraphicsCanvas(
 			const { x, y, width, height, crop } = box;
 			const visible = graphicsCanvasVisibleSize(box);
 			return { kind: 'canvas', location: 'top_left', layout: { mode: 'region', origin: { x, y } },
-				source: { source_type: 'http', uri: uri({ channelId: channel.id, contextKey, layer, start, finish, width, height, crop, initialLead }),
+				source: { source_type: 'http', uri: uri({ channelId: channel.id, contextKey, layer, start, finish, appearanceOrigin, width, height, crop, initialLead }),
 					reconnect: false, timeout_us: 5_000_000,
 					probe_hint: { format_name: 'apng', video: [{ codec: 'apng', ...visible, pix_fmt: 'rgba', stream_index: 0, frame_rate: '8/1' }] } } };
 		},

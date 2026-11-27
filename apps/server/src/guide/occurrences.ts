@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Temporal } from '@js-temporal/polyfill';
-import type { ChannelSchedule, GuideOccurrence, ScheduleTemplate } from '@moirai/shared';
+import type { ChannelSchedule, GuideOccurrence, ScheduleTemplate, TimelineSegment } from '@moirai/shared';
 import { instantFor, resolveScheduleDay, type ResolvedScheduleSlot } from '../scheduling/schedule-day.js';
 import type { MaterializedSegmentRecord } from '../repository/contracts.js';
 
@@ -17,40 +17,123 @@ export function guideOccurrence(channelId: string, resolved: ResolvedScheduleSlo
 }
 
 /** Retain committed history and combine resumed occurrences without changing segment ownership. */
-export function mergeGuideOccurrences(previous: GuideOccurrence[], generated: GuideOccurrence[], start: string, finish: string, replaceFrom: string): GuideOccurrence[] {
-	const incoming = new Map(generated.filter((entry) => Date.parse(entry.finish) > Date.parse(replaceFrom)
-		|| (entry.actualFinish !== null && Date.parse(entry.actualFinish) > Date.parse(replaceFrom))).map((entry) => [entry.id, { ...entry }]));
-	const retained: GuideOccurrence[] = [];
+export function mergeGuideOccurrences(previous: GuideOccurrence[], generated: GuideOccurrence[], start: string, finish: string, replaceFrom: string, retained: TimelineSegment[] = []): GuideOccurrence[] {
+	const replaceAt = Date.parse(replaceFrom);
+	const incoming = new Map(generated.filter((entry) => Date.parse(entry.finish) > replaceAt
+		|| (entry.actualFinish !== null && Date.parse(entry.actualFinish) > replaceAt)).map((entry) => [entry.id, { ...entry }]));
+	const lookup = indexActualOccurrences(previous);
+	const retainedPrimary = new Map<string, { start: string; finish: string }>();
+	let coverageStart = Infinity;
+	for (const segment of retained) {
+		coverageStart = Math.min(coverageStart, Date.parse(segment.start));
+		if (segment.role !== 'primary' || Date.parse(segment.start) >= replaceAt) {
+			continue;
+		}
+		const finish = Date.parse(segment.finish) > replaceAt ? replaceFrom : segment.finish;
+		const occurrence = lookup(segment);
+		if (occurrence) {
+			const bounds = retainedPrimary.get(occurrence.id);
+			retainedPrimary.set(occurrence.id, {
+				start: !bounds || Date.parse(segment.start) < Date.parse(bounds.start) ? segment.start : bounds.start,
+				finish: !bounds || Date.parse(finish) > Date.parse(bounds.finish) ? finish : bounds.finish,
+			});
+		}
+	}
+
+	const history: GuideOccurrence[] = [];
 	for (const entry of previous) {
 		const next = incoming.get(entry.id);
+		const observed = retainedPrimary.get(entry.id);
+		const first = entry.primaryStart ?? (entry.actualStart && coverageStart <= Date.parse(entry.actualStart) ? observed?.start : undefined);
+		const last = entry.primaryFinish && Date.parse(entry.primaryFinish) <= replaceAt ? entry.primaryFinish : observed?.finish;
 		if (next) {
 			// Preserve a nominal start already clipped by an earlier configuration handoff.
 			if (Date.parse(entry.start) > Date.parse(next.start)) {
 				next.start = entry.start;
 			}
-			if (entry.actualStart && Date.parse(entry.actualStart) < Date.parse(replaceFrom)) {
+			if (entry.actualStart && Date.parse(entry.actualStart) < replaceAt) {
 				next.actualStart = entry.actualStart;
-				next.actualFinish ??= entry.actualFinish && Date.parse(entry.actualFinish) < Date.parse(replaceFrom) ? entry.actualFinish : replaceFrom;
+				next.actualFinish ??= entry.actualFinish && Date.parse(entry.actualFinish) < replaceAt ? entry.actualFinish : replaceFrom;
+				if (!first && coverageStart > Date.parse(entry.actualStart)) {
+					delete next.primaryStart;
+				}
+			}
+			if (first && Date.parse(first) < replaceAt) {
+				next.primaryStart = first;
+			}
+			if (last && (!next.primaryFinish || Date.parse(last) > Date.parse(next.primaryFinish))) {
+				next.primaryFinish = last;
 			}
 		}
-		else if (Date.parse(entry.start) < Date.parse(replaceFrom)) {
-			retained.push({
+		else if (Date.parse(entry.start) < replaceAt) {
+			const record = {
 				...entry,
-				finish: Date.parse(entry.finish) < Date.parse(replaceFrom) ? entry.finish : replaceFrom,
-				actualFinish: entry.actualFinish && Date.parse(entry.actualFinish) > Date.parse(replaceFrom) ? replaceFrom : entry.actualFinish,
-			});
+				finish: Date.parse(entry.finish) < replaceAt ? entry.finish : replaceFrom,
+				actualFinish: entry.actualFinish && Date.parse(entry.actualFinish) > replaceAt ? replaceFrom : entry.actualFinish,
+			};
+			if (entry.actualFinish && (Date.parse(entry.actualFinish) > replaceAt || entry.playbackComplete === false)) {
+				record.playbackComplete = true;
+				delete record.primaryStart;
+				delete record.primaryFinish;
+			}
+			if (first && Date.parse(first) < replaceAt) {
+				record.primaryStart = first;
+			}
+			if (last) {
+				record.primaryFinish = last;
+			}
+			history.push(record);
 		}
 	}
 	// Replacement blocks must not reclaim nominal time owned by retained history.
-	const retainedThrough = retained.reduce((latest, entry) => Math.max(latest, Date.parse(entry.finish)), -Infinity);
+	const retainedThrough = history.reduce((latest, entry) => Math.max(latest, Date.parse(entry.finish)), -Infinity);
 	for (const entry of incoming.values()) {
 		if (Date.parse(entry.start) < retainedThrough) {
 			entry.start = Date.parse(entry.finish) <= retainedThrough ? entry.finish : new Date(retainedThrough).toISOString();
 		}
 	}
-	return [...retained, ...incoming.values()].filter((entry) => (Date.parse(entry.start) < Date.parse(finish) || (entry.actualStart !== null && Date.parse(entry.actualStart) < Date.parse(finish)))
+	return [...history, ...incoming.values()].filter((entry) => (Date.parse(entry.start) < Date.parse(finish) || (entry.actualStart !== null && Date.parse(entry.actualStart) < Date.parse(finish)))
 		&& (Date.parse(entry.finish) > Date.parse(start) || (entry.actualFinish !== null && Date.parse(entry.actualFinish) > Date.parse(start))))
 		.sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
+}
+
+/** Identity shared by resolved occurrences and the committed spans they own. */
+function occurrenceOwner(value: Pick<GuideOccurrence, 'templateId' | 'slotId' | 'scheduleLayerId'>): string {
+	return JSON.stringify([value.templateId, value.slotId, value.scheduleLayerId]);
+}
+
+/** Associate spans with actual handoffs, including drift across repeated slot identities. */
+export function indexActualOccurrences(occurrences: GuideOccurrence[]): (segment: TimelineSegment) => GuideOccurrence | undefined {
+	const owners = new Map<string, Array<{ occurrence: GuideOccurrence; start: number; finish: number }>>();
+	for (const occurrence of occurrences) {
+		if (!occurrence.actualStart || !occurrence.actualFinish) {
+			continue;
+		}
+		const key = occurrenceOwner(occurrence);
+		const entries = owners.get(key) ?? [];
+		entries.push({ occurrence, start: Date.parse(occurrence.actualStart), finish: Date.parse(occurrence.actualFinish) });
+		owners.set(key, entries);
+	}
+	for (const entries of owners.values()) {
+		entries.sort((left, right) => left.start - right.start);
+	}
+	return segment => {
+		const entries = owners.get(occurrenceOwner(segment));
+		const start = Date.parse(segment.start);
+		let low = 0;
+		let high = entries?.length ?? 0;
+		while (low < high) {
+			const middle = (low + high) >>> 1;
+			if (entries![middle]!.start <= start) {
+				low = middle + 1;
+			}
+			else {
+				high = middle;
+			}
+		}
+		const entry = entries?.[low - 1];
+		return entry && start < entry.finish && Date.parse(segment.finish) <= entry.finish ? entry.occurrence : undefined;
+	};
 }
 
 /**
@@ -81,14 +164,14 @@ export function recoverGuideOccurrences(
 
 	const byOwner = new Map<string, GuideOccurrence[]>();
 	for (const candidate of candidates) {
-		const key = JSON.stringify([candidate.templateId, candidate.slotId, candidate.scheduleLayerId]);
+		const key = occurrenceOwner(candidate);
 		const entries = byOwner.get(key) ?? [];
 		entries.push(candidate);
 		byOwner.set(key, entries);
 	}
 	const uncertain = new Set<string>();
 	for (const { segment, continuation } of rows) {
-		const owner = byOwner.get(JSON.stringify([segment.templateId, segment.slotId, segment.scheduleLayerId])) ?? [];
+		const owner = byOwner.get(occurrenceOwner(segment)) ?? [];
 		const matching = owner.filter((entry) => continuation
 			? entry.start === continuation.intervalStart && entry.finish === continuation.intervalEnd
 			: Date.parse(entry.start) < Date.parse(segment.finish) && Date.parse(entry.finish) > Date.parse(segment.start));

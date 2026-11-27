@@ -2240,6 +2240,15 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 	await expect(visibility).toHaveAttribute('aria-pressed', 'false');
 	await page.mouse.move(1, 1);
 	await capture(page, 'graphics-editor.png');
+
+	await editor.getByRole('combobox', { name: 'Visibility', exact: true }).selectOption('slot');
+	await editor.getByRole('combobox', { name: 'Reference point' }).selectOption('end');
+	const offset = editor.getByLabel('Start before end (ms)');
+	await offset.fill('10000');
+	await offset.blur();
+	await expect(offset).toHaveValue('10000');
+	await page.mouse.move(1, 1);
+	await captureSection(page, editor.getByRole('group', { name: 'Visibility and timing' }), 'graphics-timing.png');
 });
 
 test('captures the Custom Layer editor and catalog with a tested sample', { tag: '@docs-screenshot' }, async ({ page }) => {

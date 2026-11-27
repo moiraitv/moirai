@@ -184,6 +184,7 @@ function fixture() {
 				inputFingerprint: commit.inputFingerprint,
 				baseState: structuredClone(commit.baseState),
 				issues: commit.issues,
+				...(commit.guideOccurrences && { guideOccurrences: structuredClone(commit.guideOccurrences) }),
 				committedAt: commit.committedAt,
 				pendingSince: null,
 				applyAfter: null,
@@ -1575,6 +1576,8 @@ it('finishes a committed slot outro before applying a schedule change between it
 	await materializer.runNow(true);
 	const first = setup.segments().filter(record => record.segment.fillerStage === 'post-roll').slice(0, 2);
 	expect(first).toHaveLength(2);
+	const before = setup.materialization()!.guideOccurrences?.find(occurrence => occurrence.actualFinish === first[1]!.segment.finish);
+	const lastPrimary = setup.segments().findLast(({ segment }) => segment.role === 'primary' && segment.finish <= first[0]!.segment.start);
 	vi.setSystemTime(new Date(first[0]!.segment.finish));
 	setup.template.defaultPostRoll = null;
 	setup.template.updatedAt = first[0]!.segment.finish;
@@ -1582,6 +1585,10 @@ it('finishes a committed slot outro before applying a schedule change between it
 	const commit = vi.mocked(setup.repository.commitMaterializedTimeline).mock.calls.at(-1)![0];
 	expect(commit.replaceFrom).toBe(first[1]!.segment.finish);
 	expect(setup.segments().filter(record => record.segment.fillerStage === 'post-roll')).toEqual(first);
+	expect(before).toMatchObject({ primaryFinish: lastPrimary!.segment.finish, playbackComplete: true });
+	expect(commit.guideOccurrences?.find(occurrence => occurrence.id === before!.id)).toMatchObject({
+		primaryStart: before!.primaryStart, primaryFinish: before!.primaryFinish, playbackComplete: true,
+	});
 });
 
 it.each([

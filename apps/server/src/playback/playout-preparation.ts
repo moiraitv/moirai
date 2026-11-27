@@ -2,7 +2,8 @@ import { graphicsPreparationBudget, preparePlayoutGraphicsLabels, type PlayoutGr
 import { timeAsyncPhase, timePhase } from '../scheduling/job-timing.js';
 import type { AudioPreferences, Channel, ScheduleGuide, SchedulingProgram } from '@moirai/shared';
 import type { Repository } from '../repository/index.js';
-import { readCommittedChannelScheduleGuide } from '../guide/schedule-guide.js';
+import { readCommittedChannelScheduleSnapshot } from '../guide/schedule-guide.js';
+import type { GraphicsTimingCommit } from '../graphics/timing-bounds.js';
 import { resolveSubtitlePreferences } from './subtitle-selection.js';
 import { prepareMediaStreams, type RemoteVideoGeometry } from './audio-selection.js';
 import { buildEtvPlayoutFiles, type PlayoutFallback, type RemoteMediaPublishOptions } from './playout-output.js';
@@ -76,7 +77,7 @@ export interface PreparedPlayoutDocuments {
 
 /** Keep one coherent playout snapshot per executing worker, discarded on authoritative invalidation. */
 export class PlayoutPreparationReader {
-	private snapshot: { key: string; channel: Channel; guide: ScheduleGuide; programs: SchedulingProgram[]; audioPreferences: AudioPreferences } | null = null;
+	private snapshot: { key: string; channel: Channel; guide: ScheduleGuide; status: GraphicsTimingCommit | null; programs: SchedulingProgram[]; audioPreferences: AudioPreferences } | null = null;
 
 	constructor(private readonly repository: Repository) {}
 
@@ -89,9 +90,9 @@ export class PlayoutPreparationReader {
 	async read(request: PlayoutReadRequest): Promise<PlayoutPreparation | PreparedPlayoutDocuments> {
 		const key = JSON.stringify([request.channelId, request.timeZone, request.startDate, request.days, request.window]);
 		if (!this.snapshot || this.snapshot.key !== key) {
-			const [channel, guide, programs, settings] = await timeAsyncPhase('read', () => Promise.all([
+			const [channel, { guide, status }, programs, settings] = await timeAsyncPhase('read', () => Promise.all([
 				this.repository.getChannel(request.channelId),
-				readCommittedChannelScheduleGuide(
+				readCommittedChannelScheduleSnapshot(
 					this.repository, 
 					request.timeZone, 
 					request.channelId,
@@ -106,9 +107,9 @@ export class PlayoutPreparationReader {
 			if (!channel) {
 				throw new Error('Channel not found');
 			}
-			this.snapshot = { key, channel, guide, programs, audioPreferences: settings.audioPreferences };
+			this.snapshot = { key, channel, guide, status, programs, audioPreferences: settings.audioPreferences };
 		}
-		const { channel, guide, programs, audioPreferences } = this.snapshot;
+		const { channel, guide, status, programs, audioPreferences } = this.snapshot;
 		if (request.kind === 'playout-documents') {
 			const activeGuide = guideForPlayout(guide, request.window);
 			const [streams, remoteMedia] = await timeAsyncPhase('read', () => Promise.all([
@@ -158,6 +159,7 @@ export class PlayoutPreparationReader {
 			() => graphicsPreparationBudget[request.live || (request.priority && Atomics.load(request.priority, 0)) ? 'live' : 'background'],
 			{ startDate: guide.startDate, days: guide.days },
 			request.window,
+			status,
 		));
 		return { channel, guide: compact, programs: assetPrograms, subtitleMode: playoutSubtitleMode(channel, guide, programs), ...(graphics ? { graphics } : {}) };
 	}

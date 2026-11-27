@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Temporal } from '@js-temporal/polyfill';
-import { channelCreateSchema, graphicsRenderLayers, graphicsSampleStart, hasGraphicsTransform, type Channel, type GraphicsDocument, type GraphicsLayer } from '@moirai/shared';
+import { channelCreateSchema, graphicsAnchoredOpacity, graphicsAppearanceOpacity, graphicsRenderLayers, graphicsSampleAppearance, graphicsSampleStart, graphicsSampleTiming, hasGraphicsTransform, type Channel, type GraphicsDocument, type GraphicsLayer, type GraphicsTimingBounds } from '@moirai/shared';
 import { toEtvChannelConfig, toEtvPlayout, type EtvLocalPlayoutItem, validateEtvDocument } from '@moirai/ersatztv-contract';
 import type { AppConfig } from '../config.js';
 import type { Repository } from '../repository/index.js';
@@ -79,8 +79,7 @@ export function graphicsPreviewOpacity(layer: GraphicsLayer, startMs: number, el
 	if (cycleOffset < 0 || (timing.mode === 'periodic' && elapsedMs - cycleOffset >= (timing.cutoff ?? Infinity))) {
 		return 0;
 	}
-	const remaining = timing.hold + 2 * timing.fade - cycleOffset;
-	return layer.opacity * Math.max(0, Math.min(1, cycleOffset / timing.fade, remaining / timing.fade));
+	return layer.opacity * graphicsAppearanceOpacity(timing, cycleOffset);
 }
 
 /** A selected channel has no committed media at the requested preview position. */
@@ -106,7 +105,14 @@ export async function renderGraphicsSampleClip(config: AppConfig, repository: Re
 	if (previewActive || sampleActive) {
 		throw new GraphicsPreviewBusyError();
 	}
-	const galleryLayers = document.layers.filter(layer => layer.kind !== 'custom');
+	const galleryLayers = document.layers.filter(layer => layer.kind !== 'custom').map((layer): GraphicsLayer => {
+		if (layer.timing.mode !== 'once' || !layer.timing.anchor) {
+			return layer;
+		}
+		const phase = graphicsSampleAppearance(layer.timing)?.start;
+		return phase === undefined ? { ...layer, opacity: 0, timing: { mode: 'always' } }
+			: { ...layer, timing: { mode: 'once', phase, hold: layer.timing.hold, fade: layer.timing.fade } };
+	});
 	const visible = galleryLayers.filter(({ hidden, timing }) => !hidden && (timing.mode !== 'periodic' || timing.clock === 'wall' || timing.phase < (timing.cutoff ?? Infinity)));
 	const firstPhase = Math.min(...visible.flatMap(({ timing }) => timing.mode === 'always' ? [] : [timing.phase]));
 	const leadIn = Number.isFinite(firstPhase) ? Math.max(0, firstPhase - 500) : 0;
@@ -151,6 +157,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		let context = sampleGraphicsContext;
 		const usesSampleClock = visibleLayers.some(layer => layer.kind === 'clock' || layer.kind === 'custom');
 		let startMs = usesSampleClock ? graphicsSampleStart : Date.parse('2026-01-01T14:00:00Z');
+		let timingBounds: GraphicsTimingBounds = channel ? {} : graphicsSampleTiming(elapsedMs);
 		let virtualStart = startMs + elapsedMs;
 		const renderDuration = clip ? 6_000 : 4_000;
 		const ffmpeg = channel?.ffmpegPath ?? 'ffmpeg';
@@ -165,10 +172,12 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				config.publicUrl,
 				needsLabels,
 				config.guideDays,
+				visibleLayers.some(layer => layer.timing.mode === 'once' && layer.timing.anchor),
 			);
 			const { segment } = selected;
 			virtualStart = selected.at;
 			context = selected.preview.context;
+			timingBounds = selected.preview.timing ?? {};
 			if (needsLabels && selected.preview.availability === 'unavailable' && segment?.role === 'primary') {
 				onWarning?.('Graphics guide labels are unavailable at this position.');
 			}
@@ -268,9 +277,11 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				}
 				continue;
 			}
-			const opacity = showWallClockLayers && layer.timing.mode === 'periodic' && layer.timing.clock === 'wall'
-				? layer.opacity
-				: graphicsPreviewOpacity(layer, startMs, virtualStart - startMs);
+			const timing = layer.timing;
+			const opacity = timing.mode === 'once' && timing.anchor
+				? layer.opacity * graphicsAnchoredOpacity(timing, timingBounds, elapsedMs)
+				: showWallClockLayers && timing.mode === 'periodic' && timing.clock === 'wall' ? layer.opacity
+					: graphicsPreviewOpacity(layer, startMs, virtualStart - startMs);
 			if (!(clip ? layer.opacity : opacity)) {
 				continue;
 			}

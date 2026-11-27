@@ -121,9 +121,29 @@ function timingValue(key: string, value: number | string | undefined): void {
 
 /** Supply immediately valid defaults when choosing another visibility mode. */
 function setMode(mode: string): void {
+	const timing = props.layer.timing;
+	if (mode === 'once' || mode === 'slot') {
+		const isEnd = timing.mode === 'once' && (timing.anchor === 'item-end' || timing.anchor === 'slot-end');
+		const anchor = mode === 'slot' ? (isEnd ? 'slot-end' : 'slot-start') : isEnd ? 'item-end' : undefined;
+		const { phase, fade, hold } = timing.mode === 'once' ? timing : { phase: 0, fade: 1000, hold: 6000 };
+		emit('patch', { timing: { mode: 'once', phase, fade, hold, ...(anchor && { anchor }) } });
+		return;
+	}
 	const appearance = { phase: 0, fade: 1000, hold: 6000 };
-	emit('patch', { timing: mode === 'always' ? { mode } : mode === 'once' ? { mode, ...appearance }
+	emit('patch', { timing: mode === 'always' ? { mode }
 		: { mode, ...appearance, frequency: 60_000, clock: 'content' } });
+}
+
+/** Switch the reference endpoint while keeping the authored appearance settings. */
+function setTimingEnd(end: boolean): void {
+	const timing = props.layer.timing;
+	if (timing.mode !== 'once') {
+		return;
+	}
+	const slot = timing.anchor === 'slot-start' || timing.anchor === 'slot-end';
+	const anchor = slot ? (end ? 'slot-end' : 'slot-start') : end ? 'item-end' : undefined;
+	const phase = end && timing.phase === 0 ? 10_000 : timing.phase;
+	emit('patch', { timing: { mode: 'once', phase, fade: timing.fade, hold: timing.hold, ...(anchor && { anchor }) } });
 }
 
 /** Insert a supported Liquid field in the text layer. */
@@ -375,11 +395,16 @@ function patchGradient(gradient: GraphicsShapeGradient): void {
 		</fieldset>
 		<fieldset v-if="layer.kind !== 'clock'" class="graphics-settings-group form-grid graphics-full-row">
 			<legend>Visibility and timing</legend>
-			<label class="graphics-inspector-inline"><span>Visibility</span><select :value="layer.timing.mode" @change="setMode(($event.target as HTMLSelectElement).value)">
-				<option value="always">Always</option><option value="once">Once per playout item</option><option value="periodic">Periodic</option>
+			<label class="graphics-inspector-inline"><span>Visibility</span><select :value="layer.timing.mode === 'once' && (layer.timing.anchor === 'slot-start' || layer.timing.anchor === 'slot-end') ? 'slot' : layer.timing.mode" @change="setMode(($event.target as HTMLSelectElement).value)">
+				<option value="always">Always</option><option value="once">Once per playout item</option><option value="slot">Once per slot</option><option value="periodic">Periodic</option>
 			</select></label>
+			<label v-if="layer.timing.mode === 'once'" class="graphics-inspector-inline">
+				<span>Reference point</span><select :value="layer.timing.anchor === 'item-end' || layer.timing.anchor === 'slot-end' ? 'end' : 'start'" @change="setTimingEnd(($event.target as HTMLSelectElement).value === 'end')">
+					<option value="start">Start</option><option value="end">End</option>
+				</select>
+			</label>
 			<div v-if="layer.timing.mode !== 'always'" class="graphics-property-row">
-				<label v-for="[key, label] in [['phase', 'Delay or phase (ms)'], ['fade', 'Each fade (ms)'], ['hold', 'Hold (ms)']] as const" :key="key">
+				<label v-for="[key, label] in [['phase', layer.timing.mode === 'periodic' ? 'Delay or phase (ms)' : layer.timing.anchor === 'item-end' || layer.timing.anchor === 'slot-end' ? 'Start before end (ms)' : 'Delay (ms)'], ['fade', 'Each fade (ms)'], ['hold', 'Hold (ms)']] as const" :key="key">
 					<span>{{ label }}</span><input type="number" :min="key === 'fade' ? MIN_GRAPHICS_FADE_MS : 0" max="86400000" :value="layer.timing[key]" @change="timingValue(key, Math.max(key === 'fade' ? MIN_GRAPHICS_FADE_MS : 0, Math.min(86_400_000, Math.round(Number(($event.target as HTMLInputElement).value)))))" />
 				</label>
 			</div>

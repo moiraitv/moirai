@@ -16,6 +16,7 @@ import sharp from 'sharp';
 import Database from 'better-sqlite3';
 import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsSampleStart, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, remotePlaybackReference, resolveGraphicsGeometry, sampleWeatherView, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, weatherGraphicLayout, XMLTV_EPG_DAYS, type GraphicsLayer, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
 import { ETV_PLAYOUT_VERSION, toEtvPlayout } from '@moirai/ersatztv-contract';
+import { graphicsAnchoredOpacity, graphicsPreviewContextQuerySchema, graphicsPreviewContextSchema, graphicsPreviewSchema, graphicsSampleFrame, graphicsSampleTiming } from '@moirai/shared';
 import { Temporal } from '@js-temporal/polyfill';
 import { applyNextMigration, readMigrationJournal } from '@server/db/migrations.js';
 import { createDatabase } from '@server/db/index.js';
@@ -28,6 +29,7 @@ import { graphicsExamples, exampleGraphicsAssets } from '@server/graphics/exampl
 import { parseGraphics } from '@server/graphics/document.js';
 import { resolveGraphicsPresets, selectGraphicsSegments } from '@server/graphics/segments.js';
 import { graphicsPresetIds } from '@server/graphics/segments.js';
+import { indexGraphicsTiming } from '@server/graphics/timing-bounds.js';
 import { decorateGraphics } from '@server/graphics/playout.js';
 import { openGraphicsWeather, type GraphicsWeather } from '@server/graphics/weather.js';
 import { graphicsPreviewExecutable, graphicsPreviewOpacity, renderGraphicsPreview, renderGraphicsSampleClip } from '@server/graphics/preview.js';
@@ -39,6 +41,7 @@ import { externalFileRevision, verifyExternalMediaWorkerUrl } from '@server/play
 import { transformedGraphics } from '@server/graphics/transforms.js';
 import * as graphicsRendering from '@server/graphics/render.js';
 import { graphicsContexts, graphicsTiming, MAX_GRAPHICS_APPEARANCES, prepareGraphicsLayer, sampleGraphicsContext } from '@server/graphics/render.js';
+import { weatherAppearance, weatherOpacity } from '@server/weather/demand.js';
 
 /** Keep geometry fixtures independent of protected preset designs. */
 const shapedFixture = parseGraphics(JSON.stringify({ version: 1, layers: [{
@@ -75,6 +78,155 @@ function segment(start: number, finish: number, overrides: Partial<TimelineSegme
 		sourceStartSeconds: 0, sourceFinishSeconds: null, truncated: false, ...overrides,
 	};
 }
+
+it.each(['item-end', 'slot-end'] as const)('samples a visible gallery frame for a clipped %s appearance', anchor => {
+	const timing = { mode: 'once', anchor, phase: 1000, fade: 1000, hold: 6000 } as const;
+	const at = graphicsSampleFrame(timing)!;
+	expect(graphicsAnchoredOpacity(timing, graphicsSampleTiming(at), at)).toBeCloseTo(0.5);
+});
+
+it('seeks to the committed primary ending on a 25-hour local day', async () => {
+	const state = await fixture();
+	const timeZone = 'America/New_York';
+	const date = Temporal.PlainDate.from('2026-11-01');
+	const start = date.toZonedDateTime(timeZone).epochMilliseconds;
+	const finish = date.add({ days: 1 }).toZonedDateTime(timeZone).epochMilliseconds;
+	const clock = vi.spyOn(Temporal.Now, 'instant').mockReturnValue(Temporal.Instant.fromEpochMilliseconds(start + 1000));
+	try {
+		const { repository } = state;
+		const channel = await repository.createChannel(channelCreateSchema.parse({ number: '8', name: 'Fall back' }));
+		const primary = segment(start, finish, { channelId: channel.id });
+		const { start: from, finish: through, slotId, templateId } = primary;
+		repository.commitMaterializedTimeline({
+			channelId: channel.id, windowStart: from, windowEnd: through, replaceFrom: from, continuationAt: through,
+			inputFingerprint: 'dst fixture', baseState: [], finalState: [], issues: [], committedAt: from,
+			guideOccurrences: [{ id: randomUUID(), slotId, templateId, programId: null, scheduleLayerId: null, start: from, finish: through,
+				actualStart: from, actualFinish: through, primaryStart: from, primaryFinish: through, playbackComplete: true }],
+			segments: [{ segment: primary, mediaSnapshot: null, stateDelta: [] }],
+		});
+		const elapsedMs = finish - start - 1000;
+		expect(elapsedMs).toBeGreaterThan(SECONDS_PER_SCHEDULING_DAY * 1000);
+		expect(graphicsPreviewContextQuerySchema.safeParse({ channelId: channel.id, elapsedMs: String(elapsedMs), timing: 'true' }).success).toBe(true);
+		expect(graphicsPreviewSchema.safeParse({ yaml: 'version: 1\nlayers: []', channelId: channel.id, elapsedMs }).success).toBe(true);
+		const position = await resolveGraphicsPreviewPosition(repository, channel, elapsedMs, timeZone, 'http://localhost', false, 3, true);
+		expect(graphicsPreviewContextSchema.parse(position.preview).timing?.seekThroughMs).toBe(finish - start);
+		expect(position.segment?.id).toBe(primary.id);
+		expect(position.at).toBe(finish - 1000);
+	}
+	finally {
+		clock.mockRestore();
+		await state.close();
+	}
+});
+
+it('publishes media endings and one slot appearance on committed primary content across midnight and filler', async () => {
+	const state = await fixture();
+	try {
+		const { repository, root } = state;
+		const midnight = Temporal.Now.plainDateISO('UTC').add({ days: 1 }).toZonedDateTime('UTC').toInstant();
+		const at = midnight.epochMilliseconds;
+		const stamp = (seconds: number) => new Date(at + seconds * 1000).toISOString();
+		const example = shapedFixture.layers[0]!;
+		const document = parseGraphics(JSON.stringify({ version: 1, layers: [
+			{ ...example, timing: { mode: 'once', anchor: 'item-end', phase: 11_000, fade: 500, hold: 4500 } },
+			{ ...example, id: randomUUID(), timing: { mode: 'once', anchor: 'slot-end', phase: 16_000, fade: 500, hold: 12_000 } },
+		] }));
+		const preset = repository.graphics.save({ name: 'End references', yaml: JSON.stringify(document) });
+		const channel = await repository.createChannel(channelCreateSchema.parse({ number: '7', name: 'Test TV', graphicsPresetId: preset.id }));
+		const owner = { channelId: channel.id, slotId: randomUUID(), templateId: randomUUID() };
+		const first = segment(at - 12_000, at + 1000, { ...owner, sourceFinishSeconds: 13, playbackParts: [
+			{ playbackPath: '/media/part-a.mp4', durationSeconds: 8 }, { playbackPath: '/media/part-b.mp4', durationSeconds: 14 },
+		] });
+		// Commit the old envelope format, which includes pre/post filler in its bounds.
+		const airing = { id: first.id, primarySegmentId: first.id, start: stamp(-17), finish: stamp(12), truncated: true };
+		first.airing = airing;
+		const roll = { ...owner, role: 'filler' as const, mediaItemId: randomUUID() };
+		const spans = [
+			segment(at - 17_000, at - 12_000, { ...roll, airing }), first,
+			segment(at + 1000, at + 3000, { ...roll, airing }),
+			segment(at + 3000, at + 8000, { ...owner, airing, playbackParts: first.playbackParts!,
+				sourceStartSeconds: 13, sourceFinishSeconds: 18, truncated: true }),
+			segment(at + 8000, at + 12_000, { ...roll, airing }),
+			segment(at + 12_000, at + 18_000, owner),
+			segment(at + 18_000, at + 22_000, roll),
+			segment(at + 22_000, at + 40_000, owner),
+		].map(span => ({ ...span, sourceFinishSeconds: span.sourceFinishSeconds
+			?? (Date.parse(span.finish) - Date.parse(span.start)) / 1000 }));
+		const occurrence = { ...owner, programId: null, scheduleLayerId: null, id: randomUUID(),
+			start: stamp(-18), finish: stamp(22), actualStart: stamp(-17), actualFinish: stamp(22) };
+		repository.commitMaterializedTimeline({
+			channelId: channel.id, windowStart: stamp(-18), windowEnd: stamp(40), replaceFrom: stamp(-18), continuationAt: stamp(40),
+			inputFingerprint: 'existing timing fixture', baseState: [], finalState: [], issues: [], committedAt: stamp(-18),
+			guideOccurrences: [occurrence, { ...occurrence, id: randomUUID(), start: stamp(22), finish: stamp(40),
+				actualStart: stamp(22), actualFinish: stamp(40) }],
+			segments: spans.map(span => ({ segment: span, mediaSnapshot: null, stateDelta: [] })),
+		});
+		const commit = await repository.getTimelineMaterialization(channel.id);
+		const committed = (await repository.listMaterializedTimelineSegments(stamp(-18), stamp(40), channel.id)).map(row => row.segment);
+		const indexed = indexGraphicsTiming(committed, commit);
+		expect(indexed(committed[3]!)).toEqual({ item: { start: at - 12_000, finish: at + 8000 },
+			slot: { start: at - 12_000, finish: at + 18_000 } });
+		const afterMidnight = indexGraphicsTiming(committed.slice(2), commit);
+		expect(afterMidnight(committed[3]!).item).toEqual({ observedStart: at + 3000, finish: at + 8000 });
+		expect(indexed(committed[4]!).slot).toBeUndefined();
+		expect(indexed(committed[7]!).slot).toEqual({ start: at + 22_000, finish: at + 40_000 });
+		const preview = await resolveGraphicsPreviewPosition(repository, channel, 20_000, 'UTC', 'http://localhost', false, 3, true);
+		expect(preview.preview.timing).toEqual({ item: { start: 5000, finish: 25_000 },
+			slot: { start: 5000, finish: 35_000 }, seekThroughMs: 35_000 });
+		const prepared = (await preparePlayoutGraphicsLabels(
+			repository,
+			channel,
+			committed,
+			'UTC',
+			'http://localhost',
+			1000,
+			undefined,
+			{ start: at - 12_000, finish: at + 40_000 },
+			commit,
+		))!;
+		const days = [midnight.subtract({ hours: 24 }), midnight];
+		const inputs = new Map(days.map((day, index) => {
+			const date = day.toString().slice(0, 10);
+			const items = committed.flatMap(span => playoutItems(span, day, day.add({ hours: 24 }), date));
+			return [`day-${index}.json`, JSON.stringify(toEtvPlayout(items))];
+		}));
+		const result = await decorateGraphics(
+			root,
+			prepared.presets,
+			channel,
+			prepared.segments,
+			inputs,
+			() => false,
+			await GraphicsSnapshots.open(path.join(root, 'snapshots')),
+		);
+		expect(result.issue).toBeUndefined();
+		const items = [...result.files.values()].flatMap(file => JSON.parse(file).items as Array<{
+			start: string; graphics?: Array<{ source: { path: string }; timing: NonNullable<ReturnType<typeof graphicsTiming>> }>;
+		}>);
+		const atStart = (seconds: number) => items.find(item => Date.parse(item.start) === at + seconds * 1000);
+		expect(atStart(-12)?.graphics).toBeUndefined();
+		expect(atStart(-4)?.graphics?.map(layer => layer.timing.phase_offset_ms)).toEqual([1000]);
+		const midnightLayer = atStart(0)?.graphics?.[0];
+		expect(midnightLayer?.timing.clock).toBe('wall');
+		expect((at - 3000) % midnightLayer!.timing.frequency_ms).toBe(midnightLayer!.timing.phase_offset_ms);
+		expect(atStart(1)?.graphics).toBeUndefined();
+		const continued = atStart(3)?.graphics?.[0];
+		expect(continued?.timing.clock).toBe('wall');
+		expect((at + 2000) % continued!.timing.frequency_ms).toBe(continued!.timing.phase_offset_ms);
+		expect(atStart(12)?.graphics).toHaveLength(1);
+		expect(atStart(18)?.graphics).toBeUndefined();
+		expect(atStart(22)?.graphics?.map(layer => layer.timing.phase_offset_ms)).toEqual([7000, 2000]);
+		expect(atStart(22)?.graphics?.[0]?.source.path).toBe(continued?.source.path);
+		const weather = parseGraphics(graphicsExamples[6]!.yaml).layers.find(layer => layer.kind === 'weather')!;
+		const appearance = weatherAppearance({ layer: { ...weather, timing: document.layers[1]!.timing },
+			start: at + 3000, finish: at + 8000, appearanceOrigin: at + 2000 }, at + 3000)!;
+		expect(appearance).toMatchObject({ start: at + 3000, origin: at + 2000 });
+		expect(weatherOpacity(appearance, at + 3000)).toBe(1);
+	}
+	finally {
+		await state.close();
+	}
+});
 
 it('uses the channel guide item labels for split airings and raw snapshot metadata for the playing clip', async () => {
 	const state = await fixture();
@@ -1569,7 +1721,7 @@ fs.copyFileSync(path.join(dir, fs.readdirSync(dir)[0]), ${JSON.stringify(capture
 	}
 });
 
-it.skipIf(!engine || !existsSync(engine))('renders selected channel video and restarts overlay timing at a physical split', async () => {
+it.skipIf(!engine || !existsSync(engine))('renders selected channel video with physical-start and scheduled-end timing across a split', async () => {
 	const state = await fixture();
 	try {
 		const config = loadConfig({ dataDir: state.root, playbackEnginePath: engine! });
@@ -1600,12 +1752,16 @@ it.skipIf(!engine || !existsSync(engine))('renders selected channel video and re
 		}, channel, 4500);
 		const blank = await renderGraphicsPreview(config, state.repository, { version: 1, layers: [] }, channel, 4500);
 		expect(afterSplit.equals(blank)).toBe(false);
+		const fromEnd = await renderGraphicsPreview(config, state.repository, {
+			version: 1, layers: [{ ...watermark!, timing: { mode: 'once', anchor: 'item-end', phase: 4000, fade: 100, hold: 1200 } }],
+		}, channel, 4500);
+		expect(fromEnd.equals(afterSplit)).toBe(true);
 		await expect(renderGraphicsPreview(config, state.repository, draft, channel, 8000)).rejects.toThrow(/No committed programme video/);
 	}
 	finally {
 		await state.close();
 	}
-}, 25_000);
+}, 40_000);
 
 it.skipIf(!engine || !existsSync(engine)).each(['hls-live', 'http-file'] as const)('renders weather on a frame from a signed %s preview source', async type => {
 	const state = await fixture();

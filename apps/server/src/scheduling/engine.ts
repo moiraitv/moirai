@@ -128,6 +128,10 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 		if (activeOccurrence) {
 			activeOccurrence.actualStart ??= entry.start;
 			activeOccurrence.actualFinish = entry.finish;
+			if (entry.role === 'primary') {
+				activeOccurrence.primaryStart ??= entry.start;
+				activeOccurrence.primaryFinish = entry.finish;
+			}
 		}
 		if (activeContinuation && entry.role === 'primary') {
 			activeContinuation.hadPrimary = true;
@@ -173,6 +177,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 				|| (carriedStart !== null && Temporal.Instant.compare(carriedStart, windowEnd) < 0)
 				? guideOccurrence(input.channelId, resolved, date, input.timeZone) : null;
 			if (activeOccurrence) {
+				activeOccurrence.playbackComplete = false;
 				guideOccurrences.push(activeOccurrence);
 			}
 			if (resume && (template.id !== resume.templateId || slot.id !== resume.slotId || layerId !== resume.scheduleLayerId
@@ -483,6 +488,9 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 				const start = nominalEnd.subtract({ milliseconds: durationMilliseconds(outro.plan.durationSeconds) });
 				appendGap(start);
 				cursor = commitStandaloneFiller(commitContext, activeContinuation, 'outro', slotPost.presetId, outro.plan, cursor, windowEnd);
+			}
+			if (activeOccurrence) {
+				activeOccurrence.playbackComplete = Temporal.Instant.compare(cursor, reserved && outro ? nominalEnd : resolvedEnd) >= 0;
 			}
 			carriedStart = cursor;
 			carriedBoundary = Temporal.Instant.compare(resolvedEnd, nominalEnd) > 0

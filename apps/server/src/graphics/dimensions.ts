@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { runGraphicsProcess } from './assets.js';
+import type { GraphicsSize } from '@moirai/shared';
 
 /** Intrinsic size and any decoder required to retain the first video stream's alpha. */
 interface Dimensions {
@@ -63,18 +64,24 @@ export async function graphicsDimensions(source: string, video: boolean, ffprobe
 
 /** Validate known image dimensions before writing a generated snapshot. */
 export function assertGraphicsScale(
-	{ width, height }: Dimensions,
+	dimensions: Dimensions,
 	percent: number | undefined,
 	output: { width: number | null; height: number | null },
 ): void {
 	if (percent === undefined || output.width === null || output.height === null) {
 		return;
 	}
-	const scaledWidth = Math.round(Math.fround(Math.fround(Math.fround(percent) / 100) * Math.fround(output.width)));
-	const scaledHeight = Math.round(Math.fround(scaledWidth * Math.fround(height / width)));
+	const { width, height } = dimensions;
+	const scaled = nativeGraphicsSize(dimensions, percent, output.width);
 	if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
-		|| scaledWidth < 1 || scaledHeight < 1
-		|| scaledWidth + scaledWidth % 2 > output.width || scaledHeight + scaledHeight % 2 > output.height) {
+		|| scaled.width < 1 || scaled.height < 1 || scaled.width > output.width || scaled.height > output.height) {
 		throw new Error('Scaled graphics dimensions exceed the output frame or round to zero');
 	}
+}
+
+/** Match the pinned player's single-precision proportional sizing and even dimensions. */
+export function nativeGraphicsSize(picture: GraphicsSize, percent: number, outputWidth: number): GraphicsSize {
+	const width = Math.round(Math.fround(Math.fround(Math.fround(percent) / 100) * Math.fround(outputWidth)));
+	const height = Math.round(Math.fround(width * Math.fround(picture.height / picture.width)));
+	return { width: width + width % 2, height: height + height % 2 };
 }

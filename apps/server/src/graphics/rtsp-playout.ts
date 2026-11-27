@@ -60,7 +60,7 @@ function resumeFade(layer: EtvMediaGraphicsLayer, timing: NonNullable<EtvMediaGr
 }
 
 /** Reanchor the next appearance without replaying elapsed once-per-item decorations. */
-function resumeMediaLayer(layer: EtvMediaGraphicsLayer, start: number, elapsed: number, sizes?: ReadonlyMap<string, GraphicsSize>): RtspGraphicsLayer | undefined {
+export function resumeMediaLayer(layer: EtvMediaGraphicsLayer, start: number, elapsed: number, sizes?: ReadonlyMap<string, GraphicsSize>): RtspGraphicsLayer | undefined {
 	const timing = layer.timing;
 	if (!timing) {
 		return layer;
@@ -110,7 +110,9 @@ export function resumeRtspGraphics(
 	const elapsed = Math.max(0, resumedAt - published.start);
 	const windowFinish = Math.min(finish ?? Infinity, published.finish ?? Infinity);
 	return published.layers.flatMap(layer => {
-		const resumed = resumePlayoutGraphic(layer, published.start, elapsed, clock, weather, published.sizes, windowFinish, custom);
+		const resumed = layer.kind === 'media' && (elapsed > 0 || layer.timing?.clock === 'wall')
+			? resumeMediaLayer(layer, published.start, elapsed, published.sizes)
+			: resumePlayoutGraphic(layer, published.start, elapsed, clock, weather, published.sizes, windowFinish, custom);
 		return resumed ? [resumed] : [];
 	});
 }
@@ -128,15 +130,19 @@ export function resumePlayoutGraphic(
 	refreshWindow = false,
 ): RtspGraphicsLayer | null | undefined {
 	if (layer.kind === 'canvas') {
-		const customLayer = custom?.resume(layer, elapsed, finish);
+		if (layer.source.source_type === 'local') {
+			return elapsed === 0 ? layer : { ...layer, source: { ...layer.source, in_point_ms: (layer.source.in_point_ms ?? 0) + elapsed } };
+		}
+		const httpLayer = layer as Extract<EtvGraphicsLayer, { source: { source_type: 'http' } }>;
+		const customLayer = custom?.resume(httpLayer, elapsed, finish);
 		if (customLayer !== undefined) {
 			return customLayer;
 		}
-		const weatherLayer = weather?.resume(layer, elapsed, finish, refreshWindow);
+		const weatherLayer = weather?.resume(httpLayer, elapsed, finish, refreshWindow);
 		if (weatherLayer !== undefined) {
 			return weatherLayer;
 		}
-		return elapsed === 0 ? layer : clock?.resume(layer, elapsed);
+		return elapsed === 0 ? layer : clock?.resume(httpLayer, elapsed);
 	}
 	return elapsed === 0 ? layer : resumeMediaLayer(layer, start, elapsed, sizes);
 }

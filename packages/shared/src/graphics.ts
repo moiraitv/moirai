@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { weatherPresentationSchema } from './weather.js';
 import { programTemplateContextSchema } from './program-metadata.js';
+import { MAX_MEDIA_DURATION_MILLISECONDS, SECONDS_PER_SCHEDULING_DAY } from './time.js';
 
 /** How a scheduling scope modifies its inherited graphics stack. */
 export const graphicsAssignmentSchema = z.discriminatedUnion('mode', [
@@ -37,6 +38,10 @@ const percent = z.number().min(0).max(100);
 const marginPercent = z.number().min(-MAX_GRAPHICS_MARGIN_PERCENT).max(MAX_GRAPHICS_MARGIN_PERCENT);
 /** Bounded milliseconds accepted from an author. */
 const milliseconds = z.number().int().min(0).max(86_400_000);
+/** Bound preview seeking independently of authored timing, including long committed airings. */
+export const MAX_GRAPHICS_PREVIEW_ELAPSED_MS = MAX_MEDIA_DURATION_MILLISECONDS + SECONDS_PER_SCHEDULING_DAY * 1_000;
+/** Elapsed position on the committed preview timeline. */
+const previewMilliseconds = z.number().int().min(0).max(MAX_GRAPHICS_PREVIEW_ELAPSED_MS);
 /** A positive fade avoids FFmpeg's default frame-count fade for zero duration. */
 export const MIN_GRAPHICS_FADE_MS = 1;
 
@@ -78,7 +83,10 @@ const common = {
 	withinSource: z.boolean(),
 	timing: z.discriminatedUnion('mode', [
 		z.object({ mode: z.literal('always') }).strict(),
-		z.object({ mode: z.literal('once'), phase: milliseconds, fade: milliseconds.min(MIN_GRAPHICS_FADE_MS), hold: milliseconds }).strict(),
+		z.object({
+			mode: z.literal('once'), anchor: z.enum(['item-end', 'slot-start', 'slot-end']).optional(),
+			phase: milliseconds, fade: milliseconds.min(MIN_GRAPHICS_FADE_MS), hold: milliseconds,
+		}).strict(),
 		z.object({
 			mode: z.literal('periodic'), clock: z.enum(['content', 'wall']), frequency: milliseconds.min(1),
 			phase: milliseconds, fade: milliseconds.min(MIN_GRAPHICS_FADE_MS), hold: milliseconds, cutoff: milliseconds.min(1).optional(),
@@ -388,29 +396,99 @@ export type GraphicsAsset = z.infer<typeof graphicsAssetSchema>;
 export const graphicsPreviewSchema = z.object({
 	yaml: graphicsDraftSchema.shape.yaml,
 	channelId: z.uuid().optional(),
-	elapsedMs: milliseconds,
+	elapsedMs: previewMilliseconds,
 	showWallClockLayers: z.boolean().optional(),
 }).strict();
 
 /** Select a point in a committed channel timeline relative to the preview reference. */
 export const graphicsPreviewContextQuerySchema = z.object({
-	channelId: z.uuid(), elapsedMs: z.coerce.number().pipe(milliseconds),
+	channelId: z.uuid(), elapsedMs: z.coerce.number().pipe(previewMilliseconds),
+	timing: z.literal('true').optional(),
 }).strict();
 
 /** Tell the editor whether item fields are available for the selected position. */
 export const graphicsPreviewContextSchema = z.object({
 	availability: z.enum(['available', 'gap', 'unavailable']), context: graphicsContextSchema,
 	position: z.object({ at: z.iso.datetime(), timeZone: z.string() }).optional(),
+	timing: z.object({
+		item: z.object({ start: z.number().int().optional(), observedStart: z.number().int().optional(), finish: z.number().int() }).optional(),
+		slot: z.object({
+			start: z.number().int().optional(), finish: z.number().int().optional(),
+			observedStart: z.number().int().optional(),
+		}).optional(),
+		seekThroughMs: previewMilliseconds,
+	}).optional(),
 });
 
 /** Public response for the editable graphics preview. */
 export type GraphicsPreviewContext = z.infer<typeof graphicsPreviewContextSchema>;
 
+/** Timing coordinates for the current media and slot on a common clock. */
+export type GraphicsTimingBounds = Pick<NonNullable<GraphicsPreviewContext['timing']>, 'item' | 'slot'>;
+
+/** The sample slot contains two equally long videos. */
+export const GRAPHICS_SAMPLE_SLOT_MS = 60_000;
+
+/** Resolve the sample video and slot on the editor's elapsed clock. */
+export function graphicsSampleTiming(at: number): GraphicsTimingBounds {
+	const part = GRAPHICS_SAMPLE_SLOT_MS / 2;
+	return at >= 0 && at < GRAPHICS_SAMPLE_SLOT_MS ? {
+		item: { start: at < part ? 0 : part, finish: at < part ? part : GRAPHICS_SAMPLE_SLOT_MS },
+		slot: { start: 0, finish: GRAPHICS_SAMPLE_SLOT_MS },
+	} : {};
+}
+
+/** Count once from a reference boundary and reject offsets outside the known interval. */
+export function graphicsAnchoredStart(timing: Extract<GraphicsLayer['timing'], { mode: 'once' }>, bounds: GraphicsTimingBounds): number | undefined {
+	const range = timing.anchor === 'item-end' ? bounds.item : bounds.slot;
+	const lower = range?.start ?? range?.observedStart;
+	if (!timing.anchor || !range || lower === undefined) {
+		return undefined;
+	}
+	const origin = timing.anchor === 'slot-start' ? (range.start === undefined ? undefined : range.start + timing.phase)
+		: range.finish === undefined ? undefined : range.finish - timing.phase;
+	return origin !== undefined && origin >= lower && (range.finish === undefined || origin < range.finish) ? origin : undefined;
+}
+
+/** Sample one fade, hold, and fade-out at the given offset from its origin. */
+export function graphicsAppearanceOpacity(timing: { fade: number; hold: number }, elapsed: number): number {
+	return Math.max(0, Math.min(1, elapsed / timing.fade, (timing.hold + 2 * timing.fade - elapsed) / timing.fade));
+}
+
+/** Sample an anchored appearance and clip it at the reference ending. */
+export function graphicsAnchoredOpacity(timing: Extract<GraphicsLayer['timing'], { mode: 'once' }>, bounds: GraphicsTimingBounds, at: number): number {
+	const origin = graphicsAnchoredStart(timing, bounds);
+	const finish = (timing.anchor === 'item-end' ? bounds.item : bounds.slot)?.finish ?? Infinity;
+	return origin === undefined || at >= finish ? 0 : graphicsAppearanceOpacity(timing, at - origin);
+}
+
+/** Choose the first valid occurrence on the sample timeline for gallery previews. */
+export function graphicsSampleAppearance(timing: Extract<GraphicsLayer['timing'], { mode: 'once' }>): { start: number; finish: number } | undefined {
+	const bounds = graphicsSampleTiming(0);
+	const start = timing.anchor ? graphicsAnchoredStart(timing, bounds) : timing.phase;
+	if (start === undefined) {
+		return undefined;
+	}
+	const end = timing.anchor === 'item-end' ? bounds.item?.finish : timing.anchor ? bounds.slot?.finish : undefined;
+	return { start, finish: Math.min(end ?? Infinity, start + 2 * timing.fade + timing.hold) };
+}
+
+/** Select a gallery frame inside the clipped appearance, including a truncated fade. */
+export function graphicsSampleFrame(timing: GraphicsLayer['timing']): number | undefined {
+	if (timing.mode === 'periodic' && timing.clock === 'content') {
+		return timing.phase < (timing.cutoff ?? Infinity) ? timing.phase + timing.fade + timing.hold / 2 : undefined;
+	}
+	if (timing.mode === 'once') {
+		const appearance = graphicsSampleAppearance(timing);
+		return appearance && (appearance.start + appearance.finish) / 2;
+	}
+}
+
 /** Fit one saved Custom Layer to the layout canvas using already resolved, path-free values. */
 export const customGraphicsLayoutPreviewSchema = z.object({
 	width: z.number().int().min(1).max(graphicsLayoutSize.width),
 	height: z.number().int().min(1).max(graphicsLayoutSize.height),
-	elapsedMs: milliseconds,
+	elapsedMs: previewMilliseconds,
 	context: graphicsContextSchema.optional(),
 	at: z.iso.datetime().optional(),
 }).strict();

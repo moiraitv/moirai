@@ -440,6 +440,7 @@ describe('mid-roll airing expansion', () => {
 		const { spans } = primaryAiring(options);
 		expect(spans.at(-1)?.finish).toBe(new Date(Date.parse('2026-01-05T00:00:00Z') + seconds * 1_000).toISOString().replace('.000Z', 'Z'));
 		expect(spans[0]?.airing?.truncated).toBe(true);
+		expect(spans[0]?.airing?.primaryFinish).toBe(spans.findLast(span => span.role === 'primary')?.finish);
 		expect(spans.at(-1)?.sourceFinishSeconds).toBe(seconds === 610 ? 10 : 1_180);
 		expect(spans.filter(span => span.role === 'filler').every(span => span.fillerStage === 'mid-roll')).toBe(true);
 	});

@@ -2522,6 +2522,9 @@ describe('once-per-slot rolls', () => {
 			['post-roll', '17:59:00Z', '18:00:00Z'],
 		]);
 		expect(segments.at(-1)).toMatchObject({ fillerPresetId: post.presetId, truncated: false });
+		expect(result.guideOccurrences.find(occurrence => occurrence.slotId === slot.id)).toMatchObject({
+			primaryStart: segments[1]!.start, primaryFinish: segments[4]!.finish, playbackComplete: true,
+		});
 		expect(result.proposedState.find(record => record.consumerKey.endsWith(videos.id))?.value)
 			.toMatchObject({ lastItemId: uuid(4) });
 	});

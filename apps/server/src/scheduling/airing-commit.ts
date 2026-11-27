@@ -1,5 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill';
-import type { ScheduleTemplate, ScheduleSlot, SelectionStateRecord, TimelineSegment } from '@moirai/shared';
+import type { ScheduleTemplate, ScheduleSlot, SelectionStateRecord, TimelineAiring, TimelineSegment } from '@moirai/shared';
 import type { AiringPlan, AiringSpan } from './mid-roll.js';
 import { changedStateRecords, type SelectionResult } from './selection.js';
 import { segment, stableSegmentId } from './timeline-segment.js';
@@ -10,6 +10,34 @@ export interface AiringCommitContext {
 	channelId: string;
 	state: Map<string, SelectionStateRecord>;
 	appendSegment: (segment: TimelineSegment, delta: SelectionStateRecord[]) => void;
+}
+
+/** Track primary frames within a grouped airing, omitting any inserted bookends. */
+function groupedAiring(spans: AiringSpan[], id: string, start: Temporal.Instant, finish: Temporal.Instant): TimelineAiring {
+	const available = finish.epochMilliseconds - start.epochMilliseconds;
+	let elapsed = 0;
+	let first: number | undefined;
+	let scheduledEnd = 0;
+	let naturalEnd = 0;
+	for (const span of spans) {
+		const end = elapsed + spanDurationMilliseconds(span.sourceStartSeconds, span.sourceFinishSeconds);
+		if (span.role === 'primary') {
+			if (elapsed < available && end > elapsed) {
+				first ??= elapsed;
+				scheduledEnd = Math.min(end, available);
+			}
+			naturalEnd = end;
+		}
+		elapsed = end;
+	}
+
+	return {
+		id, primarySegmentId: id, start: start.toString(), finish: finish.toString(), truncated: available < naturalEnd,
+		...(first === undefined ? {} : {
+			primaryStart: start.add({ milliseconds: first }).toString(),
+			primaryFinish: start.add({ milliseconds: scheduledEnd }).toString(),
+		}),
+	};
 }
 
 /** Commit an accepted airing, charging primary state once and filler state only when emitted. */
@@ -26,19 +54,7 @@ export function commitAiring(
 	const spans: AiringSpan[] = plan?.spans ?? [{ media: selected.media, role: 'primary' as const, programId: slot.programId!,
 		sourceStartSeconds: 0, sourceFinishSeconds: selected.media.durationSeconds!, truncated: false, stateDelta: [] }];
 	const anchorId = stableSegmentId([context.channelId, slot.id, 'primary', selected.media.id, start.toString()]);
-	const grouped = spans.some(span => span.role === 'filler');
-	const airing = grouped ? { id: anchorId, start: start.toString(), finish: finish.toString(), primarySegmentId: anchorId,
-		truncated: (() => {
-			let elapsed = 0;
-			let primaryFinish = 0;
-			for (const span of spans) {
-				elapsed += spanDurationMilliseconds(span.sourceStartSeconds, span.sourceFinishSeconds);
-				if (span.role === 'primary') {
-					primaryFinish = elapsed;
-				}
-			}
-			return finish.epochMilliseconds - start.epochMilliseconds < primaryFinish;
-		})() } : null;
+	const airing = spans.some(span => span.role === 'filler') ? groupedAiring(spans, anchorId, start, finish) : null;
 	let spanStart = start;
 	let committedPrimary = false;
 	const primaryDelta = changedStateRecords(context.state, selected.state);

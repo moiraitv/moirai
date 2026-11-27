@@ -63,4 +63,10 @@ export interface GuideOccurrence {
 	finish: string;
 	actualStart: string | null;
 	actualFinish: string | null;
+	/** First primary frame, which may follow introductory filler. */
+	primaryStart?: string;
+	/** Last primary span's end among the committed segments. */
+	primaryFinish?: string;
+	/** Whether scheduling reached the handoff and the primary end is final. */
+	playbackComplete?: boolean;
 }

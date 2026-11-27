@@ -311,6 +311,125 @@ it('keeps both 30-second weather layers on a single full-day live item', async (
 	}
 });
 
+it('serves an anchored weather canvas already in progress at a physical boundary', async () => {
+	const raster = vi.spyOn(weatherArt, 'rasterWeather').mockImplementation(async (_layer, _view, width, height) =>
+		sharp({ create: { width, height, channels: 4, background: '#ff0000' } }).png().toBuffer());
+	const weather = await openGraphicsWeather();
+	try {
+		const start = Date.now();
+		const video = channelCreateSchema.parse({ number: '1', name: 'Weather', video: { width: 160, height: 90 } }).video;
+		const layer = { ...weatherOnce(1000), timing: { mode: 'once', anchor: 'slot-start', phase: 1000, fade: 250, hold: 1000 } } as const;
+		const canvas = await weather.layer(layer, start, start + 3000, video, undefined, 'ffprobe', start - 750);
+		expect(canvas).toBeTruthy();
+		const visible = async (offset: number) => {
+			const response = await fetch(canvas!.source.uri, {
+				headers: { 'x-etv-offset-ms': String(offset), 'x-etv-duration-ms': '100' }, signal: AbortSignal.timeout(5000),
+			});
+			expect(response.ok).toBe(true);
+			const pixels = await sharp(Buffer.from(await response.arrayBuffer())).ensureAlpha().raw().toBuffer();
+			return pixels.some((value, index) => index % 4 === 3 && value > 0);
+		};
+		expect(await visible(0)).toBe(true);
+		expect(await visible(2000)).toBe(false);
+	}
+	finally {
+		await weather.close();
+		raster.mockRestore();
+	}
+});
+
+it.skipIf(!engine || !existsSync(engine)).each([
+	{ join: 'hold', phase: 4000, fade: 500, hold: 6000, level: 1 },
+	{ join: 'fade-in', phase: 7000, fade: 2000, hold: 2000, level: 0.5 },
+	{ join: 'fade-out', phase: 3500, fade: 2000, hold: 2000, level: 0.75 },
+])('preserves a slot appearance across a video cut during $join', async ({ phase, fade, hold, level, join: stage }) => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-slot-graphics-'));
+	try {
+		const start = Date.parse('2026-11-25T12:00:00Z');
+		const boundary = start + 8_000;
+		const finish = start + 16_000;
+		const stamp = (at: number) => new Date(at).toISOString();
+		const playout = path.join(root, 'playout');
+		const output = path.join(root, 'output');
+		const video = path.join(root, 'video.mp4');
+		await mkdir(playout);
+		await runGraphicsProcess(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=160x90:r=10',
+			'-t', '8', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', video], { timeout: 10_000 });
+		const preset = randomUUID();
+		const channel: Channel = { ...channelCreateSchema.parse({ number: '7', name: 'Slot graphics', graphicsPresetId: preset,
+			video: { width: 160, height: 90, accel: null }, audio: { normalizeLoudness: false } }),
+		id: randomUUID(), createdAt: stamp(start), updatedAt: stamp(start) };
+		const layer: GraphicsLayer = { ...shape(1000), timing: { mode: 'once', anchor: 'slot-start', phase, fade, hold } };
+		const segments: GraphicsSegment[] = [[start, boundary], [boundary, finish]].map(([from, to]) => ({
+			id: randomUUID(), role: 'primary', start: stamp(from!), finish: stamp(to!), title: 'Music video',
+			fillerPresetId: undefined, mediaItemId: null, programId: null, externalSourceType: undefined,
+			timingBounds: { slot: { start, finish } },
+		}));
+		const name = `${start}_${finish}.json`;
+		const files = new Map([[name, JSON.stringify(toEtvPlayout(segments.map(segment => ({
+			type: 'local', id: segment.id, path: video, inPointMs: null, outPointMs: null, silentAudio: true,
+			start: segment.start, finish: segment.finish,
+		}))))]]);
+		const published = await decorateGraphics(
+			root,
+			new Map([[preset, { document: { version: 1, layers: [layer] }, assets: new Map() }]]),
+			channel,
+			segments,
+			files,
+			() => false,
+			await GraphicsSnapshots.open(path.join(root, 'snapshots')),
+			'ffprobe',
+			'UTC',
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			start,
+		);
+		expect(published.issue).toBeUndefined();
+		const config = toEtvChannelConfig({ ...channel, video: { ...channel.video, accel: null } }, playout);
+		(config.playout as { virtual_start: string }).virtual_start = stamp(start + 1000);
+		await Promise.all([
+			writeFile(path.join(root, 'config.json'), JSON.stringify(config)),
+			writeFile(path.join(playout, name), published.files.get(name)!),
+		]);
+		await runGraphicsProcess(engine!, ['run', path.join(root, 'config.json'), '--output-folder', output,
+			'--number', channel.number, '--troubleshoot'], { timeout: 20_000 });
+		const runs = await playlistRuns(output);
+		expect(runs).toHaveLength(2);
+		const pixels = async (folder: string, file: string) => (await runGraphicsProcess(ffmpeg, [
+			'-v', 'error', '-i', path.join(folder, file), '-vf', 'fps=10,crop=2:2:8:8', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+		], { encoding: 'buffer' })).stdout;
+		const afterCut = await pixels(output, runs[1]![0]!);
+		expect(afterCut[0]).toBeGreaterThan(255 * level - 45);
+		expect(afterCut[0]).toBeLessThanOrEqual(255 * level + 45);
+		if (stage === 'fade-in') {
+			expect(afterCut[2 * 10 * 12]).toBeGreaterThan(220);
+		}
+		expect((await pixels(output, runs[1]!.at(-1)!)).at(-1)).toBeLessThan(30);
+
+		if (stage === 'fade-out') {
+			// Once the continuation file has ended, a later tune still plays the main picture.
+			const tuned = path.join(root, 'late');
+			(config.playout as { virtual_start: string }).virtual_start = stamp(start + 12_000);
+			await writeFile(path.join(root, 'config.json'), JSON.stringify(config));
+			await runGraphicsProcess(engine!, ['run', path.join(root, 'config.json'), '--output-folder', tuned,
+				'--number', channel.number, '--troubleshoot'], { timeout: 20_000 });
+			const [tunedRun] = await playlistRuns(tuned);
+			const frame = await pixels(tuned, tunedRun![0]!);
+			expect(frame.length).toBeGreaterThan(0);
+			expect(frame[0]).toBeLessThan(30);
+		}
+	}
+	finally {
+		await rm(root, { recursive: true, force: true });
+	}
+}, 30_000);
+
 it.skipIf(!engine || !existsSync(engine))('changes the weather icon over a live HLS input in one Next pipeline', async () => {
 	const root = await mkdtemp(path.join(tmpdir(), 'moirai-weather-live-source-'));
 	const start = Date.parse('2026-11-25T12:00:00Z');
@@ -425,11 +544,13 @@ it.each(['local', 'rtsp-live'] as const)('keeps only the visible weather in each
 		expect(items).toHaveLength(2);
 		const [early, late] = items;
 		expect(early!.finish).toBe(late!.start);
-		const earlyWeather = early!.graphics!.filter(layer => layer.kind === 'canvas');
-		const lateWeather = late!.graphics!.filter(layer => layer.kind === 'canvas');
+		const weatherUris = (item: PublishedGraphicsPlayoutItem) => item.graphics!.flatMap(layer =>
+			layer.kind === 'canvas' && layer.source.source_type === 'http' ? [layer.source.uri] : []);
+		const earlyWeather = weatherUris(early!);
+		const lateWeather = weatherUris(late!);
 		expect(earlyWeather).toHaveLength(1);
 		expect(lateWeather).toHaveLength(1);
-		expect(earlyWeather[0]?.source.uri).not.toBe(lateWeather[0]?.source.uri);
+		expect(earlyWeather[0]).not.toBe(lateWeather[0]);
 
 		if (mode === 'rtsp-live') {
 			const revision = new URL(early!.source!.uri!).searchParams.get('rev')!;

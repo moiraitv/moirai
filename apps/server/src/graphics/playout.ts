@@ -6,13 +6,14 @@ import type { DisplayedVideoGeometry } from '../media/video-geometry.js';
 import { GraphicsClockSizeError, type GraphicsClock } from './clock.js';
 import { graphicsContextKey } from './context.js';
 import { validateEtvDocument, type EtvCanvasGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
-import { emptyGraphicsContext, graphicsRenderLayers, hasGraphicsTransform, MOCK_WEATHER_SOURCE, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
+import { emptyGraphicsContext, graphicsAnchoredStart, graphicsRenderLayers, hasGraphicsTransform, MOCK_WEATHER_SOURCE, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
 import { graphicsDimensions } from './dimensions.js';
 import type { PreparedGraphicsPresets } from '../repository/graphics.js';
 import { graphicsAssignmentsForSegment, graphicsPreparationBudget, isGraphicsEligible, type GraphicsSegment } from './segments.js';
 import { GraphicsSnapshotBusyError, type GraphicsSnapshots } from './snapshots.js';
 import { graphicsContexts, graphicsTiming, needsGraphicsContext, prepareGraphicsLayer } from './render.js';
-import { GraphicsAttachmentBoundsUnavailable, transformedGraphics } from './transforms.js';
+import { GraphicsAttachmentBoundsUnavailable, outputGeometry, transformedGraphics } from './transforms.js';
+import { crossesGraphicsRamp, seekableGraphicsRamp } from './seekable-ramp.js';
 import { externalPlayoutSegmentId } from '../playback/external-media-reference.js';
 import type { RemoteVideoGeometry } from '../playback/audio-selection.js';
 import type { RemoteMediaPublishOptions } from '../playback/playout-output.js';
@@ -121,8 +122,10 @@ export async function decorateGraphics(
 			continue;
 		}
 		const indexedGeometry = item.source?.source_type === 'http' && remoteVideoGeometry?.get(segment.id)?.[Number(suffix?.[1] ?? 0)];
-		const preparedContext = contexts?.get(graphicsContextKey(segment, Date.parse(item.start)));
-		const duration = Date.parse(item.finish) - Date.parse(item.start);
+		const start = Date.parse(item.start);
+		const finish = Date.parse(item.finish);
+		const preparedContext = contexts?.get(graphicsContextKey(segment, start));
+		const duration = finish - start;
 		for (const assignment of graphicsAssignmentsForSegment(channel, segment)) {
 			const preset = renderPresets.get(assignment.id);
 			if (!preset) {
@@ -150,6 +153,13 @@ export async function decorateGraphics(
 				if (layer.hidden || (layer.kind === 'text' && !assignment.text)) {
 					continue;
 				}
+				let origin: number | undefined;
+				if (layer.timing.mode === 'once' && layer.timing.anchor) {
+					origin = graphicsAnchoredStart(layer.timing, segment.timingBounds ?? {});
+					if (origin === undefined || origin >= finish || origin + layer.timing.hold + 2 * layer.timing.fade <= start) {
+						continue;
+					}
+				}
 				if (layer.kind === 'custom') {
 					if (!layer.opacity) {
 						continue;
@@ -175,7 +185,7 @@ export async function decorateGraphics(
 							}
 						}
 						const canvas = custom && await prepareWithinBudget(started, live, () =>
-							custom.layer(layer, channel, preparedContext, Date.parse(item.start), Date.parse(item.finish), canvasPrimary, probe));
+							custom.layer(layer, channel, preparedContext, start, finish, canvasPrimary, probe, origin));
 						if (canvas) {
 							(item.graphics ??= []).push(canvas);
 							const canvases = customCanvases.get(filename) ?? [];
@@ -196,12 +206,10 @@ export async function decorateGraphics(
 					if (!layer.opacity) {
 						continue;
 					}
-					const start = Date.parse(item.start);
-					const finish = Date.parse(item.finish);
 					try {
-						graphicsTiming(layer.timing, duration);
+						graphicsTiming(layer.timing, duration, origin === undefined ? undefined : { start, origin });
 						// Keep the assignment discoverable so restoring credentials can republish it.
-						const demand: WeatherDemand = { start, finish, layer };
+						const demand: WeatherDemand = { start, finish, layer, ...(origin === undefined ? {} : { appearanceOrigin: origin }) };
 						weatherDemands.push(demand);
 						if (!weatherAvailable(layer.weather.source)) {
 							issue ??= 'A weather source is missing or needs credentials. Check Settings → Data Sources.';
@@ -209,7 +217,7 @@ export async function decorateGraphics(
 								continue;
 							}
 						}
-						if (!weatherAppearance({ start, finish, layer }, start)) {
+						if (!weatherAppearance(demand, start)) {
 							continue;
 						}
 						let weatherPrimary = primary ?? (indexedGeometry ? { geometry: indexedGeometry } : undefined);
@@ -234,9 +242,9 @@ export async function decorateGraphics(
 							live,
 							async () => {
 								if (weather.layers) {
-									return weather.layers(layer, start, finish, channel.video, weatherPrimary, probe);
+									return weather.layers(layer, start, finish, channel.video, weatherPrimary, probe, origin);
 								}
-								const canvas = await weather.layer(layer, start, finish, channel.video, weatherPrimary, probe);
+								const canvas = await weather.layer(layer, start, finish, channel.video, weatherPrimary, probe, origin);
 								return canvas ? { canvases: [canvas], interval: undefined, size: undefined } : null;
 							},
 						);
@@ -290,16 +298,16 @@ export async function decorateGraphics(
 					continue;
 				}
 				try {
-					// A layer's timing is identical across items that pass the appearance limit.
-					graphicsTiming(layer.timing, duration);
+					const timing = graphicsTiming(layer.timing, duration, origin === undefined ? undefined : { start, origin });
 					const advanced = hasGraphicsTransform(layer) || (nativeSize && layer.width !== undefined);
 					const key = JSON.stringify([assignment.id, layer.id, layer.kind === 'text' || (advanced && layer.attachment) ? context : null,
 						advanced && sourcePlacement ? primary : null]);
 					if (!resolved.has(key)) {
+						const artwork = { ...layer, timing: { mode: 'always' } as const };
 						const prepared = await prepareWithinBudget(
 							started,
 							live,
-							() => advanced ? transformed(layer, duration) : prepareGraphicsLayer(root, layer, preset.assets, context, duration, snapshots, channel.video, probe, channel.ffmpegPath),
+							() => advanced ? transformed(artwork, duration) : prepareGraphicsLayer(root, artwork, preset.assets, context, duration, snapshots, channel.video, probe, channel.ffmpegPath),
 						);
 						if (prepared === undefined) {
 							retry = true;
@@ -310,10 +318,44 @@ export async function decorateGraphics(
 					}
 					const graphics = resolved.get(key);
 					if (graphics) {
-						(item.graphics ??= []).push(graphics);
+						if (timing && origin !== undefined && layer.timing.mode === 'once' && item.source?.source_type !== 'dynamic'
+							&& crossesGraphicsRamp(layer.timing, start - origin)) {
+							const remaining = origin + 2 * layer.timing.fade + layer.timing.hold - start;
+							try {
+								const canvas = await prepareWithinBudget(started, live, async () => {
+									let placement = primary ?? (indexedGeometry ? { geometry: indexedGeometry } : undefined);
+									if (!placement && segment.programId && segment.externalSourceType
+										&& (nativeSize || graphics.within_source_content && channel.video.scalingMode === 'scale_and_pad')) {
+										const externalKey = `${segment.externalSourceType}:${segment.programId}`;
+										if (!externalDimensions.has(externalKey)) {
+											externalDimensions.set(externalKey, externalGeometry?.(segment.programId, segment.externalSourceType));
+										}
+										const geometry = externalDimensions.get(externalKey);
+										placement = geometry && { geometry };
+									}
+									const output = await outputGeometry(channel.video, placement, graphics.within_source_content, probe);
+									return seekableGraphicsRamp({ ...graphics, timing }, output, start, duration, remaining, snapshots, channel.ffmpegPath, probe);
+								});
+								if (canvas === null) {
+									continue;
+								}
+								if (canvas) {
+									(item.graphics ??= []).push(canvas);
+									used.set(canvas.source.path, Math.max(used.get(canvas.source.path) ?? 0, finish));
+									continue;
+								}
+								retry = true;
+								issue ??= 'A graphics fade is still being prepared.';
+							}
+							catch (error) {
+								retry ||= error instanceof GraphicsSnapshotBusyError;
+								issue ??= 'A graphics fade could not be prepared for the video transition.';
+							}
+						}
+						(item.graphics ??= []).push(timing ? { ...graphics, timing } : graphics);
 						const file = graphics.source.path;
-						used.set(file, Math.max(used.get(file) ?? 0, Date.parse(item.finish)));
-						if (graphics.timing?.fade_ms && item.source?.source_type === 'dynamic') {
+						used.set(file, Math.max(used.get(file) ?? 0, finish));
+						if (timing?.fade_ms && item.source?.source_type === 'dynamic') {
 							rtspAssets.add(file);
 						}
 					}

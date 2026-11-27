@@ -3,8 +3,9 @@ import type { GraphicsListingWindow } from './guide-listings.js';
 import { intersectsPlayout, type PlayoutWindow } from '../playback/playout-window.js';
 import { needsCustomGraphicsContext, needsGraphicsContext } from './render.js';
 import type { Repository } from '../repository/index.js';
-import { graphicsRenderLayers, type Channel, type GraphicsAssignment, type GraphicsContext, type TimelineSegment } from '@moirai/shared';
+import { graphicsRenderLayers, type Channel, type GraphicsAssignment, type GraphicsContext, type GraphicsTimingBounds, type TimelineSegment } from '@moirai/shared';
 import type { GraphicsAssignments, GraphicsRepository, PreparedGraphicsPresets } from '../repository/graphics.js';
+import { indexGraphicsTiming, recoverGraphicsSlotOccurrences, type GraphicsTimingCommit } from './timing-bounds.js';
 
 /** Optional graphics work yields quickly when a viewer is waiting. */
 export const graphicsPreparationBudget = { live: 120, background: 2_000 };
@@ -18,6 +19,7 @@ export interface ResolvedGraphicsPreset {
 /** Committed metadata and ordered graphics needed by the playout adapter. */
 export type GraphicsSegment = Pick<TimelineSegment, 'id' | 'airing' | 'role' | 'title' | 'subtitle' | 'start' | 'finish' | 'fillerPresetId' | 'mediaItemId' | 'programId' | 'externalSourceType'> & {
 	presets?: ResolvedGraphicsPreset[];
+	timingBounds?: GraphicsTimingBounds;
 };
 
 /** Keep primary items, authored rolls, and indexed filler eligible for graphics. */
@@ -119,10 +121,30 @@ export async function preparePlayoutGraphicsLabels(
 	budgetMs: number | (() => number),
 	window?: GraphicsListingWindow,
 	playout?: PlayoutWindow,
+	commit?: GraphicsTimingCommit | null,
 ): Promise<PlayoutGraphics | undefined> {
 	const graphics = preparePlayoutGraphics(repository.graphics, channel, playout ? committed.filter(segment => intersectsPlayout(segment, playout)) : committed);
 	if (!graphics) {
 		return undefined;
+	}
+
+	const timed = new Set([...graphics.presets].flatMap(([id, preset]) => preset.document.layers.some(layer =>
+		!layer.hidden && layer.timing.mode === 'once' && layer.timing.anchor) ? [id] : []));
+	let listingWindow: GraphicsListingWindow | undefined = window && { ...window, commit };
+	if (timed.size) {
+		const status = commit === undefined ? await repository.getTimelineMaterialization(channel.id).catch(() => null) : commit;
+		const needsSlot = [...timed].some(id => graphics.presets.get(id)?.document.layers.some(layer => !layer.hidden
+			&& layer.timing.mode === 'once' && (layer.timing.anchor === 'slot-start' || layer.timing.anchor === 'slot-end')));
+		const occurrences = needsSlot && window && status && !status.guideOccurrences?.length
+			? await recoverGraphicsSlotOccurrences(repository, channel.id, status, timeZone, window).catch(() => []) : undefined;
+		listingWindow = window && { ...window, commit: status, recoveredOccurrences: occurrences };
+		const timingFor = indexGraphicsTiming(committed, status, occurrences);
+		const byId = new Map(committed.map(segment => [segment.id, segment]));
+		for (const segment of graphics.segments) {
+			if (graphicsAssignmentsForSegment(channel, segment).some(preset => timed.has(preset.id))) {
+				segment.timingBounds = timingFor(byId.get(segment.id)!);
+			}
+		}
 	}
 
 	const now = playout?.start ?? Date.now();
@@ -147,7 +169,7 @@ export async function preparePlayoutGraphicsLabels(
 			timeZone,
 			publicUrl,
 			() => (typeof budgetMs === 'number' ? budgetMs : budgetMs()) - (performance.now() - started),
-			{ ...(window ? { window } : {}), playout: true, playoutThrough: playout?.finish },
+			{ ...(listingWindow ? { window: listingWindow } : {}), playout: true, playoutThrough: playout?.finish },
 		);
 	}
 	catch {

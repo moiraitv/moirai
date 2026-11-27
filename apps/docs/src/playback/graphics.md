@@ -39,7 +39,7 @@ The **Layout** group controls placement and appearance. YAML field names are inc
 | Align | `withinSource` | Enable **Align within source picture** to place the layer inside the active picture when the output has padding, such as letterbox bars. Use `true` in YAML. |
 | Rotation | `rotation` | Clockwise rotation around the object’s center, from −180° to 180°. Omitted means 0°. Available for media, shapes, and text. |
 | Anchor to | `attachment` | Place the layer relative to another layer rather than the frame or source. Available for media, shapes, and text. |
-| Visibility and timing | `timing` | Keep a shown layer visible, show it once per item, or repeat it. Clock layers use `always` timing. |
+| Visibility and timing | `timing` | Keep a shown layer visible, show it once per item or slot, or repeat it. Clock layers use `always` timing. |
 
 The nine anchors are `top_left`, `top_center`, `top_right`, `center_left`, `center`, `center_right`, `bottom_left`, `bottom_center`, and `bottom_right`.
 
@@ -73,20 +73,26 @@ Attachments use the target’s rectangular bounds after scaling, skew, and rotat
 
 ### Visibility and timing
 
-Media, shape, text, and weather layers offer three visibility modes:
+Media, shape, text, weather, and Custom Layers offer these visibility modes:
 
 | Mode | Behavior |
 | --- | --- |
 | **Always** | Visible throughout the playout item. |
-| **Once per playout item** | Wait for a delay, fade in, hold, and fade out once. |
+| **Once per playout item** | Choose **Start** to wait for a delay after a playout item begins, or **End** to begin before the scheduled end of the video. |
+| **Once per slot** | Choose **Start** to wait for a delay after the first primary video begins, or **End** to begin before the last primary video ends. |
 | **Periodic** | Repeat a fade, hold, and fade-out cycle using a content or wall clock. |
 
-A playout item is the piece of content currently being delivered. Content-relative timing starts again for each item, including a new physical part after a split. **Wall clock** follows broadcast time across items, which is useful for graphics that appear at regular clock intervals.
+A playout item is the piece of content currently being delivered. **Once per playout item → Start** and periodic **Content** timing start again for each physical piece. **Once per playout item → End** uses the last scheduled frame of the video across splits, including when the schedule cuts it short. **Wall clock** follows broadcast time across items, which is useful for graphics that appear at regular clock intervals.
+
+For a closing credit, choose **Once per playout item → End** and set **Start before end (ms)** to `10000`. For a music-video block closer, choose **Once per slot → End** with the same offset. The slot clock follows elapsed broadcast time and its graphics appear only over primary videos. A graphic can continue across two videos in that slot. If the requested start is outside the video or block, the appearance is skipped. An appearance still on screen at the end of its video or block is cut there.
+
+![Visibility and timing controls set to once per slot, starting ten seconds before the end](/screenshots/graphics-timing.png)
 
 | Timing field | Applies to | Purpose and YAML Example |
 | --- | --- | --- |
 | `mode` | All modes | `always`, `once`, or `periodic`, for example `mode: once`. |
-| `phase` | Once, periodic | Initial delay for once, or offset within the repeating cycle. `phase: 3000` delays by three seconds. |
+| `anchor` | Once, optional | Omit for playout-item start. Use `item-end`, `slot-start`, or `slot-end` to select a different reference. |
+| `phase` | Once, periodic | A delay after the start, the lead time before the end, or the offset within a repeating cycle. `phase: 3000` is three seconds. |
 | `fade` | Once, periodic | Duration of each fade. `fade: 500` gives a half-second fade in and a half-second fade out. |
 | `hold` | Once, periodic | Time at full configured opacity between fades. `hold: 4000` holds for four seconds. |
 | `clock` | Periodic | `content` restarts with each item; `wall` stays aligned to broadcast time. |

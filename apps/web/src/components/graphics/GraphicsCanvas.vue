@@ -4,9 +4,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import sampleStill from '../../../../server/assets/graphics-preview.jpg';
 import { graphicsResizeCursor, limitGraphicsTransform, moveGraphicsLayer, resizeGraphicsLayer } from '../../graphics-transform';
 import { useChannelsStore } from '../../stores/channels';
-import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsLayoutSize, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsRect, type GraphicsTextStyle } from '@moirai/shared';
+import { useProgramMetadataLookup, escapeGraphicsTextValue, unescapeGraphicsTextValue, graphicsAnchoredOpacity, graphicsAppearanceOpacity, graphicsClockSize, graphicsClockSvg, graphicsFontAlias, graphicsLayoutSize, graphicsRenderLayers, sampleGraphicsContext, graphicsSampleStart, graphicsSampleTiming, graphicsTimeFormatter, graphicsShapeSvg, graphicsTextRuns, resolveGraphicsGeometry, sampleWeatherView, weatherGraphicSvg, type GraphicsContext, type GraphicsGeometry, type GraphicsSize, type GraphicsAsset, type GraphicsLayer, type GraphicsRect, type GraphicsTextStyle, type GraphicsTimingBounds } from '@moirai/shared';
 
-const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean; animateWeather?: boolean; customPreviews?: ReadonlyMap<string, string> }>();
+const props = defineProps<{ layers: GraphicsLayer[]; assets: GraphicsAsset[]; selected?: string; disabled?: boolean; elapsedMs: number; frame?: string; context?: GraphicsContext | undefined; thumbnail?: boolean; animateWeather?: boolean; customPreviews?: ReadonlyMap<string, string>; timingBounds?: GraphicsTimingBounds | null | undefined }>();
 const emit = defineEmits<{ select: [id: string]; patch: [id: string, changes: Record<string, unknown>]; customPreviewError: [url: string] }>();
 const stage = ref<HTMLElement>();
 const channelsStore = useChannelsStore();
@@ -184,13 +184,16 @@ function unit(value: number): string {
 function layout(layer: GraphicsLayer) {
 	const timing = layer.timing;
 	let alpha = layer.opacity / 100;
-	if (timing.mode === 'once' || (timing.mode === 'periodic' && timing.clock === 'content')) {
+	if (timing.mode === 'once' && timing.anchor) {
+		const bounds = props.timingBounds === undefined ? graphicsSampleTiming(props.elapsedMs) : props.timingBounds ?? {};
+		alpha *= graphicsAnchoredOpacity(timing, bounds, props.elapsedMs);
+	}
+	else if (timing.mode === 'once' || (timing.mode === 'periodic' && timing.clock === 'content')) {
 		const elapsed = props.elapsedMs - timing.phase;
 		const phase = timing.mode === 'periodic' && elapsed >= 0 ? elapsed % timing.frequency : elapsed;
 		const cycleStart = props.elapsedMs - phase;
 		const cutoff = timing.mode === 'periodic' ? timing.cutoff ?? Infinity : Infinity;
-		alpha *= cycleStart >= cutoff || phase < 0 || phase >= timing.hold + 2 * timing.fade ? 0
-			: Math.min(1, phase / timing.fade, (timing.hold + 2 * timing.fade - phase) / timing.fade);
+		alpha *= cycleStart >= cutoff ? 0 : graphicsAppearanceOpacity(timing, phase);
 	}
 	const resolved = geometry.value.get(layer.id);
 	if (!resolved) {

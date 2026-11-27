@@ -52,6 +52,7 @@ const descriptorSchema = z.object({
 	width: z.number().int().min(2).max(maxRasterDimension), height: z.number().int().min(2).max(maxRasterDimension),
 	crop: graphicsCanvasCrop.optional(),
 	resumeFrom: z.number().int().optional(),
+	appearanceOrigin: z.number().int().optional(),
 	component: z.enum(weatherComponents).optional(), windowFinish: z.number().int().optional(),
 }).strict().refine(value => {
 	const visible = graphicsCanvasVisibleSize(value);
@@ -528,7 +529,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 	async function* frames(settings: WeatherFrameSettings, start: number, finish: number, signal: AbortSignal, activeStreams = 0) {
 		const { layer, sample, component } = settings;
 		const { width, height } = graphicsCanvasVisibleSize(settings);
-		const demand = { start: settings.start, finish: settings.finish, layer };
+		const demand = { start: settings.start, finish: settings.finish, layer, appearanceOrigin: settings.appearanceOrigin };
 		const presentation = layer.weather.presentation;
 		// The APNG header needs the full frame count before the first pose is available.
 		const pixels = settings.width * settings.height;
@@ -783,9 +784,9 @@ export async function openGraphicsWeather(
 	}
 
 	/** Resolve the one original region shared by combined and split playout inputs. */
-	async function describe(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string) {
-		graphicsTiming(layer.timing, finish - start);
-		if (finish - start <= maxDuration && weatherAppearance({ start, finish, layer }, start)) {
+	async function describe(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, appearanceOrigin?: number) {
+		graphicsTiming(layer.timing, finish - start, appearanceOrigin === undefined ? undefined : { start, origin: appearanceOrigin });
+		if (finish - start <= maxDuration && weatherAppearance({ start, finish, layer, appearanceOrigin }, start)) {
 			return region(layer, video, primary, probe);
 		}
 	}
@@ -793,18 +794,18 @@ export async function openGraphicsWeather(
 	return {
 		preparePosters,
 		/** Describe an alpha region at a resolved position in one engine item. */
-		async layer(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string): Promise<EtvCanvasGraphicsLayer | null> {
-			const box = await describe(layer, start, finish, video, primary, probe);
-			return box ? canvas({ layer, start, finish, width: box.width, height: box.height, crop: box.crop }, box.x, box.y) : null;
+		async layer(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, appearanceOrigin?: number): Promise<EtvCanvasGraphicsLayer | null> {
+			const box = await describe(layer, start, finish, video, primary, probe, appearanceOrigin);
+			return box ? canvas({ layer, start, finish, appearanceOrigin, width: box.width, height: box.height, crop: box.crop }, box.x, box.y) : null;
 		},
 		/** Give forecast artwork its own native canvas while sampling the authored fades together. */
-		async layers(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string) {
-			const box = await describe(layer, start, finish, video, primary, probe);
+		async layers(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, appearanceOrigin?: number) {
+			const box = await describe(layer, start, finish, video, primary, probe, appearanceOrigin);
 			if (!box) {
 				return null;
 			}
 			const { x, y, width, height, crop } = box;
-			const settings = { layer, start, finish, width, height, crop };
+			const settings = { layer, start, finish, appearanceOrigin, width, height, crop };
 			const size = { width, height, crop };
 			const current = layer.weather.presentation.mode === 'current';
 			const refreshable = current && layer.timing.mode === 'always' && width * height <= fullCadencePixels;

@@ -488,20 +488,20 @@
       }
     },
     "playback.graphics": {
-      "digest": "121605cf147c6388bfeff6c8e039bcccee61e6979ac3be5a37dc3fe0dc785de7",
-      "reviewedAt": "2026-11-26T15:56:16.848Z",
+      "digest": "8e0b886d7c14ada0e18f30db176a8cc8eb75d1ffc7ef0b92c27f2b04f210577c",
+      "reviewedAt": "2026-11-27T22:04:43.694Z",
       "components": {
         "text": {
-          "digest": "9a95237f298a879e1a430087fee16237bd8cccc9d6fe2765e3921b067d65f0a7",
-          "reviewedAt": "2026-11-26T15:56:16.848Z"
+          "digest": "465182c749f14976c7fc2949fb4cf039676b5ac20a4d4fe44dba8d4d4027a5a0",
+          "reviewedAt": "2026-11-27T22:04:43.694Z"
         },
         "screenshots": {
-          "digest": "b7a4da4b748e468791f1f5d4564951433ee1fad3834d217f6ca17d3ad1ee1a7e",
-          "reviewedAt": "2026-11-26T15:56:16.848Z"
+          "digest": "32120d241060669884cb990c0ce30b0648ae275edb2f8fead966ad432cd4a691",
+          "reviewedAt": "2026-11-27T22:04:43.694Z"
         },
         "icons": {
           "digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "reviewedAt": "2026-11-26T15:56:16.848Z"
+          "reviewedAt": "2026-11-27T22:04:43.694Z"
         }
       }
     },

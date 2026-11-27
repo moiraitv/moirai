@@ -168,7 +168,7 @@ it.each(['idle prewarm', 'cold tune', 'direct input open'])('sends the first Cus
 	}
 });
 
-it('warms and fits the first 40–60 second slot at publication before the channel is tuned', async () => {
+it.each(['periodic', 'slot-end'] as const)('warms and fits a %s appearance at publication before the channel is tuned', async mode => {
 	const config = { name: 'Scoreboard', endpoint: null, refresh: { mode: 'appearance' as const }, onFailure: 'hide' as const, script: '' };
 	const definition = { version: 1, controller: new AbortController(), record: { id: fullFrame.customLayerId, nameKey: 'scoreboard', config, credentials: null } };
 	const png = await sharp({ create: { width: 16, height: 9, channels: 4, background: '#ff0000' } }).png().toBuffer();
@@ -179,9 +179,13 @@ it('warms and fits the first 40–60 second slot at publication before the chann
 	let release: (() => void) | undefined;
 	try {
 		const start = Date.now();
-		const layer = { ...fullFrame, timing: { mode: 'periodic', clock: 'content', frequency: 60_000, phase: 40_000, hold: 19_500, fade: 250 } } as const;
+		const appearance = { phase: 40_000, hold: 19_500, fade: 250 };
+		const timing = mode === 'periodic' ? { mode, clock: 'content' as const, frequency: 60_000, ...appearance }
+			: { mode: 'once' as const, anchor: mode, ...appearance };
+		const layer = { ...fullFrame, timing };
 		const video = { ...channel.video, width: 160, height: 90 };
-		const output = await canvas.layer(layer, { ...channel, video }, sampleGraphicsContext, start, start + 120_000, undefined, 'ffprobe');
+		const origin = mode === 'slot-end' ? start + appearance.phase : undefined;
+		const output = await canvas.layer(layer, { ...channel, video }, sampleGraphicsContext, start, start + 120_000, undefined, 'ffprobe', origin);
 		canvas.retain([output!]);
 		canvas.replace(channel.id, [output!]);
 		await Promise.resolve();

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { ArrowDown, ArrowUp, Braces, Clock3, CloudSun, Copy, Eye, EyeOff, Image, Layers, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
-import { emptyGraphicsContext, graphicsDraftSchema, graphicsExampleIds, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
+import { emptyGraphicsContext, GRAPHICS_SAMPLE_SLOT_MS, graphicsDraftSchema, graphicsExampleIds, graphicsSampleFrame, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_PREVIEW_ELAPSED_MS, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
 import { isMap, isSeq } from 'yaml';
 import { ApiError, api, request } from '../api';
 import { randomUuid } from '../random-uuid';
@@ -64,9 +64,8 @@ const activeTab = computed({
 const presets = ref<GraphicsPreset[]>([]);
 const cards = computed(() => presets.value.map(preset => {
 	const layers = readGraphicsDraft(preset.yaml).data?.layers ?? [];
-	const timed = layers.find(layer => !layer.hidden
-		&& (layer.timing.mode === 'once' || (layer.timing.mode === 'periodic' && layer.timing.clock === 'content')))?.timing;
-	const elapsedMs = timed && timed.mode !== 'always' ? timed.phase + timed.fade + timed.hold / 2 : 5000;
+	const elapsedMs = layers.map(layer => layer.hidden ? undefined : graphicsSampleFrame(layer.timing))
+		.find(position => position !== undefined) ?? 5000;
 	return { preset, layers, elapsedMs };
 }));
 const galleryThumbnails = useGraphicsGalleryThumbnails(() => activeTab.value === 'presets'
@@ -85,6 +84,10 @@ const busy = ref(false);
 const saving = ref(false);
 const name = ref('');
 const source = ref('');
+const draft = computed(() => readGraphicsDraft(source.value));
+const layers = computed(() => draft.value.data?.layers ?? []);
+const visibleLayers = computed(() => layers.value.filter(layer => !layer.hidden));
+const hasAnchoredTiming = computed(() => visibleLayers.value.some(layer => layer.timing.mode === 'once' && layer.timing.anchor));
 const mode = ref<'visual' | 'yaml'>('visual');
 const baseline = ref({ name: '', source: '' });
 const selected = ref('');
@@ -110,12 +113,13 @@ const previewButton = ref<HTMLButtonElement>();
 const previewProgress = ref<'generating' | 'retrying'>();
 const previewError = ref('');
 const previewWarning = ref('');
+const previewSeekThrough = ref<{ channelId: string; elapsedMs: number }>();
 const active = computed(() => activeTab.value === 'presets' ? presets.value.find(preset => preset.id === route.params.id) : undefined);
 const editing = computed(() => activeTab.value === 'presets' && Boolean(route.params.id) && loaded.value);
 /** Fetch labels immediately for a new channel and after a pause when scrubbing. */
 watch(
-	() => [editing.value && mode.value === 'visual' ? previewChannel.value : '', elapsed.value] as const,
-	([channelId, elapsedMs], previous, onCleanup) => {
+	() => [editing.value && mode.value === 'visual' ? previewChannel.value : '', elapsed.value, hasAnchoredTiming.value] as const,
+	([channelId, elapsedMs, anchored], previous, onCleanup) => {
 		previewMetadata.value = undefined;
 		previewMetadataLoading.value = Boolean(channelId);
 		previewMetadataFailed.value = false;
@@ -125,11 +129,15 @@ watch(
 
 		const controller = new AbortController();
 		const query = new URLSearchParams({ channelId, elapsedMs: String(elapsedMs) });
+		if (anchored) {
+			query.set('timing', 'true');
+		}
 		const load = async (): Promise<void> => {
 			try {
 				const response = await request<GraphicsPreviewContext>(`/api/v1/graphics/preview-context?${query}`, { signal: controller.signal });
 				if (!controller.signal.aborted) {
 					previewMetadata.value = response;
+					previewSeekThrough.value = response.timing && { channelId, elapsedMs: response.timing.seekThroughMs };
 				}
 			}
 			catch {
@@ -191,9 +199,6 @@ const retained = useResourceDraft({
 	dirty: () => dirty.value,
 });
 useDraftProtection(() => editing.value && dirty.value && retained.unsafe.value);
-const draft = computed(() => readGraphicsDraft(source.value));
-const layers = computed(() => draft.value.data?.layers ?? []);
-const visibleLayers = computed(() => layers.value.filter(layer => !layer.hidden));
 const { images: customLayoutImages, errorFor: customLayoutError } = useCustomLayoutPreviews(
 	() => editing.value && mode.value === 'visual' ? visibleLayers.value : [],
 	() => ({ elapsedMs: elapsed.value, context: canvasContext.value, at: previewMetadata.value?.position?.at }),
@@ -202,13 +207,18 @@ const { images: customLayoutImages, errorFor: customLayoutError } = useCustomLay
 /** Present the layer stack front to back while the draft stays in draw order. */
 const layerStack = computed(() => layers.value.slice().reverse());
 const hasWallClockLayers = computed(() => visibleLayers.value.some(layer => layer.timing.mode === 'periodic' && layer.timing.clock === 'wall'));
-const previewLimit = computed(() => Math.min(86_400_000, visibleLayers.value.reduce((limit, layer) => {
-	const timing = layer.timing;
-	if (timing.mode === 'always') {
-		return limit;
-	}
-	return Math.max(limit, timing.mode === 'once' ? timing.phase + timing.hold + 2 * timing.fade : timing.phase + timing.frequency);
-}, 60_000)));
+const previewLimit = computed(() => {
+	const seekThrough = previewSeekThrough.value;
+	const minimum = hasAnchoredTiming.value && seekThrough?.channelId === previewChannel.value
+		? Math.max(GRAPHICS_SAMPLE_SLOT_MS, seekThrough.elapsedMs) : GRAPHICS_SAMPLE_SLOT_MS;
+	return Math.min(MAX_GRAPHICS_PREVIEW_ELAPSED_MS, visibleLayers.value.reduce((limit, layer) => {
+		const timing = layer.timing;
+		if (timing.mode === 'always' || (timing.mode === 'once' && timing.anchor)) {
+			return limit;
+		}
+		return Math.max(limit, timing.mode === 'once' ? timing.phase + timing.hold + 2 * timing.fade : timing.phase + timing.frequency);
+	}, minimum));
+});
 const currentLayer = computed(() => layers.value.find(layer => layer.id === selected.value) ?? layerStack.value[0]);
 const customLayoutNotice = computed(() => customLayoutError(currentLayer.value?.id));
 const currentLayerIndex = computed(() => layers.value.findIndex(layer => layer.id === currentLayer.value?.id));
@@ -720,6 +730,7 @@ watch([layerList, currentStackIndex, () => currentLayer.value?.id], ([list, inde
 							<div class="graphics-monitor">
 								<GraphicsCanvas
 									:layers="layers" :assets="assets" :selected="currentLayer?.id ?? ''" :disabled="protectedPreset" :elapsed-ms="elapsed" :frame="frame" :context="canvasContext"
+									:timing-bounds="previewChannel ? (previewMetadata?.timing ?? null) : undefined"
 									:animate-weather="animateWeather && !frame" :custom-previews="customLayoutImages"
 									@select="selected = $event" @patch="(id, changes) => patchLayer(changes, id)">
 									<div class="graphics-preview-progress" role="status">

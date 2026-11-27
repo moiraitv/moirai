@@ -29,6 +29,7 @@ import type { LiveEventPublisher } from '../operations/live-events.js';
 import type { Repository } from '../repository/index.js';
 import {
 	readCommittedChannelScheduleGuide,
+	readCommittedChannelScheduleSnapshot,
 	readCommittedGuideAfterMaterializing,
 } from '../guide/schedule-guide.js';
 import { currentTimestamp } from '../time.js';
@@ -750,10 +751,11 @@ export class PlayoutSynchronizer {
 			: null;
 		channel = preparation?.channel ?? channel;
 		revision = requiredRevision(publicationRevision, channel, fallback);
-		const guide = preparation?.guide ?? await readCommittedGuideAfterMaterializing(
-			() => readCommittedChannelScheduleGuide(this.repository, this.timeZone, channel.id, startDate, playoutDays, playoutDays, window),
+		const snapshot = preparation ? undefined : await readCommittedGuideAfterMaterializing(
+			() => readCommittedChannelScheduleSnapshot(this.repository, this.timeZone, channel.id, startDate, playoutDays, playoutDays, window),
 			ensureCoverage,
 		);
+		const guide = preparation?.guide ?? snapshot!.guide;
 		if (publicationRevision !== this.workers?.playoutRevision(channelId)) {
 			this.pending.add(channelId);
 			return stable;
@@ -770,7 +772,7 @@ export class PlayoutSynchronizer {
 		const selections = await this.subtitles.prepare(channel, activeGuide, programs, () => this.liveChannels.has(channelId), mode, window, subtitlePlayback);
 		const streams = preparation ? undefined : await Promise.all([sourcePrograms!, this.repository.getPlaybackSettings()])
 			.then(([items, settings]) => prepareMediaStreams(this.repository, channel, activeGuide, items, settings.audioPreferences, window)).catch(() => undefined);
-		const graphics = preparation ? preparation.graphics : await this.localGraphics(channel, guide, window);
+		const graphics = preparation ? preparation.graphics : await this.localGraphics(channel, snapshot!, window);
 		const subtitleMode = selections.subtitleMode ?? mode ?? this.subtitleMode(channel);
 		/** Resolve source availability from the cached registry. */
 		const weatherAvailable: (source: string) => boolean = source => this.weatherDemand?.available(source) ?? source === MOCK_WEATHER_SOURCE;
@@ -958,7 +960,7 @@ export class PlayoutSynchronizer {
 	}
 
 	/** Resolve graphics from the local committed guide when no preparation worker is configured. */
-	private localGraphics(channel: Channel, guide: Awaited<ReturnType<typeof readCommittedChannelScheduleGuide>>, window: PlayoutWindow): Promise<PlayoutPreparation['graphics']> {
+	private localGraphics(channel: Channel, { guide, status }: Awaited<ReturnType<typeof readCommittedChannelScheduleSnapshot>>, window: PlayoutWindow): Promise<PlayoutPreparation['graphics']> {
 		const committed = guide.channels?.[0]?.preview.segments ?? [];
 		return preparePlayoutGraphicsLabels(
 			this.repository,
@@ -969,6 +971,7 @@ export class PlayoutSynchronizer {
 			() => graphicsPreparationBudget[this.liveChannels.has(channel.id) ? 'live' : 'background'],
 			{ startDate: guide.startDate, days: guide.days },
 			window,
+			status,
 		);
 	}
 

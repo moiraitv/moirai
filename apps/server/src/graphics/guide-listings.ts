@@ -5,6 +5,7 @@ import { projectGuideEntriesForSlots, type GuideSlot } from '../guide/projection
 import { playoutItemStarts } from '../playback/playout-output.js';
 import type { MaterializedSegmentRecord } from '../repository/contracts.js';
 import type { Repository } from '../repository/index.js';
+import type { GraphicsTimingCommit } from './timing-bounds.js';
 import { resolveProgramSchedule } from '../scheduling/direct-program-templates.js';
 
 /** Broadcast days admitted to one graphics preparation pass. */
@@ -12,6 +13,8 @@ export interface GraphicsListingWindow {
 	startDate: string;
 	days: number;
 	rows?: MaterializedSegmentRecord[];
+	commit?: GraphicsTimingCommit | null | undefined;
+	recoveredOccurrences?: GuideOccurrence[] | undefined;
 }
 
 /** Index a projected entry without repeatedly parsing its interval. */
@@ -77,14 +80,14 @@ export async function graphicsGuideListings(
 	const day = Temporal.PlainDate.from(window.startDate);
 	const start = day.toZonedDateTime(timeZone).toInstant().toString();
 	const finish = day.add({ days: window.days }).toZonedDateTime(timeZone).toInstant().toString();
-	const status = await repository.getTimelineMaterialization(channelId);
+	const status = window.commit === undefined ? await repository.getTimelineMaterialization(channelId) : window.commit;
 	if (!hasTime()) {
 		return [];
 	}
 
 	// Modern commits already identify the slots to look up. Only older commits need schedule recovery.
-	const committed = status?.guideOccurrences ?? [];
-	const legacy = status && !committed.length && !status.pendingSince
+	const committed = window.recoveredOccurrences ?? status?.guideOccurrences ?? [];
+	const legacy = window.recoveredOccurrences === undefined && status && !committed.length && !status.pendingSince
 		? await recoverGraphicsGuide(repository, channelId, timeZone, window, start, finish, hasTime) : undefined;
 	if (!hasTime()) {
 		return [];

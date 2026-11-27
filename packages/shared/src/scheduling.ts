@@ -1,5 +1,7 @@
 import { graphicsAssignmentSchema } from './graphics.js';
 import { compareEpisodeOrder } from './episode-order.js';
+import { MAX_MEDIA_DURATION_MILLISECONDS, SECONDS_PER_SCHEDULING_DAY } from './time.js';
+export { MAX_MEDIA_DURATION_MILLISECONDS, SECONDS_PER_SCHEDULING_DAY } from './time.js';
 import type { SelectionStateRecord } from './selection-state.js';
 import { programMetadataSchema } from './program-metadata.js';
 import { sequenceProgramConfigSchema } from './sequence-config.js';
@@ -35,10 +37,6 @@ import {
 	validateMediaDurationRange,
 } from './catalog.js';
 
-/** Number of nominal wall-clock seconds represented by a daily template. */
-export const SECONDS_PER_SCHEDULING_DAY = 86_400;
-/** Longest physical or multipart media duration accepted for scheduling and playback. */
-export const MAX_MEDIA_DURATION_MILLISECONDS = 366 * SECONDS_PER_SCHEDULING_DAY * 1_000;
 /** Bound shared scheduling contracts resource use for timeline preview days. */
 export const MAX_TIMELINE_PREVIEW_DAYS = 14;
 /** Bound one channel's timeline generation while supporting dense short-form schedules. */

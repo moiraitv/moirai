@@ -6,6 +6,7 @@ import { fetchCustomGraphics, renderCustomGraphics, type CustomGraphicsDefinitio
 
 /** Custom placement in one original, committed engine item. */
 export interface CustomGraphicsTarget {
+	appearanceOrigin?: number | undefined;
 	channelId: string;
 	contextKey: string;
 	context: GraphicsContext;

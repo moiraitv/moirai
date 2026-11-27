@@ -5,7 +5,7 @@ import type { ProgramMetadata, ScheduleGuide, SchedulingCatalog, TimelinePreview
 import { compareInstants, MAX_GUIDE_TIMELINE_SEGMENTS, XMLTV_EPG_DAYS } from '@moirai/shared';
 import { Temporal } from '@js-temporal/polyfill';
 import type { Repository } from '../repository/index.js';
-import type { MaterializedSegmentRecord } from '../repository/contracts.js';
+import type { MaterializedSegmentRecord, TimelineMaterializationRecord } from '../repository/contracts.js';
 import { generateTimeline } from '../scheduling/engine.js';
 import { timelineIssuesInRange } from '../scheduling/timeline-issues.js';
 import { schedulingRootProgramIds } from '../scheduling/catalog.js';
@@ -435,6 +435,19 @@ export async function readCommittedChannelScheduleGuide(
 	guideDays = XMLTV_EPG_DAYS,
 	playoutRange?: { start: number; finish: number },
 ): Promise<ScheduleGuide> {
+	return (await readCommittedChannelScheduleSnapshot(repository, timeZone, channelId, startDate, days, guideDays, playoutRange)).guide;
+}
+
+/** Read the private guide and its occurrence metadata from the same committed window. */
+export async function readCommittedChannelScheduleSnapshot(
+	repository: Repository,
+	timeZone: string,
+	channelId: string,
+	startDate: string,
+	days: number,
+	guideDays = XMLTV_EPG_DAYS,
+	playoutRange?: { start: number; finish: number },
+): Promise<{ guide: ScheduleGuide; status: Pick<TimelineMaterializationRecord, 'guideOccurrences' | 'continuationAt' | 'pendingSince'> | null }> {
 	const requestedStart = Temporal.PlainDate.from(startDate);
 	const today = Temporal.Now.plainDateISO(timeZone);
 	const committedEndDate = today.add({ days: guideDays });
@@ -453,8 +466,12 @@ export async function readCommittedChannelScheduleGuide(
 		repository.getTimelineMaterialization(channelId),
 		repository.listMaterializedTimelineSegments(rangeStart, rangeEnd, channelId, false),
 	]);
+	const occurrenceStatus = status && {
+		continuationAt: status.continuationAt, pendingSince: status.pendingSince,
+		...(status.guideOccurrences && { guideOccurrences: status.guideOccurrences }),
+	};
 	if (!schedule) {
-		return {
+		return { status: occurrenceStatus, guide: {
 			timeZone,
 			startDate,
 			requestedDays: days,
@@ -463,7 +480,7 @@ export async function readCommittedChannelScheduleGuide(
 			committedStartDate: today.toString(),
 			committedEndDate: committedEndDate.toString(),
 			channels: [],
-		};
+		} };
 	}
 
 	const segments = rows.map((row) => row.segment);
@@ -481,7 +498,7 @@ export async function readCommittedChannelScheduleGuide(
 		throw new CommittedGuideUnavailableError([channelId]);
 	}
 
-	return {
+	return { status: occurrenceStatus, guide: {
 		timeZone,
 		startDate,
 		requestedDays: days,
@@ -502,5 +519,5 @@ export async function readCommittedChannelScheduleGuide(
 				proposedState: [],
 			},
 		}],
-	};
+	} };
 }

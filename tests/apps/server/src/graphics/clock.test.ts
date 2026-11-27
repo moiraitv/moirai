@@ -90,7 +90,7 @@ it.skipIf(!engine || !existsSync(engine))('streams signed clock pixels with alph
 		const actual = await frame(await download(canvas.source.uri, 6000));
 		expect(actual).toEqual(await frame(await download(alternate.source.uri, 0)));
 		const [resumed] = resumeRtspGraphics({ start, layers: [canvas] }, start + 6000, service);
-		if (resumed?.kind !== 'canvas') {
+		if (resumed?.kind !== 'canvas' || resumed.source.source_type !== 'http') {
 			throw new Error('Expected a clock rebased for the RTSP join');
 		}
 		expect(await frame(await download(resumed.source.uri, 0))).toEqual(actual);

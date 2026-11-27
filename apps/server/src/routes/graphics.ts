@@ -302,6 +302,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 					const { body } = await schedulingWorkers.read({
 						kind: 'graphics-context', channelId, elapsedMs, timeZone: config.timeZone, publicUrl: config.publicUrl,
 						guideDays: config.guideDays, render: true, includeContext: graphicsRenderLayers(document.layers).some(layer => needsGraphicsContext(layer) || needsCustomGraphicsContext(layer)),
+						...(document.layers.some(layer => !layer.hidden && layer.timing.mode === 'once' && layer.timing.anchor) && { timing: 'true' }),
 					}, signal);
 					position = (JSON.parse(body) as GraphicsPreviewPosition | null) ?? undefined;
 				}

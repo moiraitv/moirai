@@ -17,7 +17,7 @@ it('keeps full guides and Program sources private while returning only asset spa
 		{ id: 'ordinary', mediaItemId: 'item', programId: 'off' },
 		{ id: 'asset', mediaItemId: 'item', programId: 'on' },
 	] } }] } as unknown as ScheduleGuide;
-	const read = vi.spyOn(guides, 'readCommittedChannelScheduleGuide').mockResolvedValue(guide);
+	const read = vi.spyOn(guides, 'readCommittedChannelScheduleSnapshot').mockResolvedValue({ guide, status: null });
 	const repository = { graphics: { assignments: () => new Map() }, getChannel: vi.fn(async () => channel), listPrograms: vi.fn(async () => programs), getPlaybackSettings: vi.fn(async () => playbackSettingsSchema.parse({})) } as unknown as Repository;
 	const reader = new PlayoutPreparationReader(repository);
 	const request = { kind: 'playout-preparation' as const, channelId: channel.id, startDate: '2026-01-01', days: 3, timeZone: 'UTC' };
@@ -42,7 +42,7 @@ it('publishes global audio defaults from a cached snapshot and reloads them afte
 		sourceStartSeconds: 0, sourceFinishSeconds: 60 } as TimelineSegment;
 	const guide = { timeZone: 'UTC', startDate: '2026-01-01', days: 1,
 		channels: [{ channelId: channel.id, preview: { segments: [segment] } }] } as ScheduleGuide;
-	vi.spyOn(guides, 'readCommittedChannelScheduleGuide').mockResolvedValue(guide);
+	vi.spyOn(guides, 'readCommittedChannelScheduleSnapshot').mockResolvedValue({ guide, status: null });
 	let settings = playbackSettingsSchema.parse({ audioPreferences: { language: 'fr' } });
 	const readSettings = vi.fn(async () => settings);
 	const repository = { graphics: { assignments: () => new Map() }, getChannel: async () => channel, listPrograms: async () => [], getPlaybackSettings: readSettings,
@@ -74,7 +74,7 @@ it('returns graphics metadata for committed primary spans and authored rolls wit
 	const roll = { id: 'bumper', role: 'filler', title: 'Bumper', airing: { id: 'airing' }, playbackPath: '/bumper.mp4' };
 	const fallback = { id: 'gap', role: 'filler', title: 'Filler', playbackPath: '/fallback.mp4' };
 	const guide = { channels: [{ channelId: channel.id, preview: { segments: [primary, roll, fallback] } }] } as unknown as ScheduleGuide;
-	vi.spyOn(guides, 'readCommittedChannelScheduleGuide').mockResolvedValue(guide);
+	vi.spyOn(guides, 'readCommittedChannelScheduleSnapshot').mockResolvedValue({ guide, status: null });
 	const preparePresets = vi.fn(() => new Map());
 	const repository = { graphics: { assignments: () => new Map(), preparePresets }, getChannel: async () => channel, listPrograms: async () => [],
 		getPlaybackSettings: async () => playbackSettingsSchema.parse({}) } as unknown as Repository;
@@ -98,7 +98,7 @@ it('limits track selection to the runway while keeping channel-wide credit mode'
 		start: '2026-01-01T17:00:00Z', finish: '2026-01-01T20:00:00Z' };
 	const guide = { timeZone: 'UTC', startDate: '2026-01-01', days: 1,
 		channels: [{ channelId: channel.id, preview: { segments: [segment, future] } }] } as ScheduleGuide;
-	vi.spyOn(guides, 'readCommittedChannelScheduleGuide').mockResolvedValue(guide);
+	vi.spyOn(guides, 'readCommittedChannelScheduleSnapshot').mockResolvedValue({ guide, status: null });
 	const audioMetadata = vi.fn(async () => new Map(parts.map((file, index) => [file, { streams: [{ type: 'video', index }] }])));
 	const repository = { graphics: { assignments: () => new Map() }, getChannel: async () => channel,
 		getPlaybackSettings: async () => playbackSettingsSchema.parse({}), audioMetadata,

@@ -3,8 +3,8 @@ import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { runGraphicsProcess } from './assets.js';
 
-/** Maximum on-disk size of one generated lossless loop. */
-const loopLimit = 128 * 1024 * 1024;
+/** Maximum on-disk size of one generated lossless graphics snapshot. */
+export const MAX_PREPARED_GRAPHICS_BYTES = 128 * 1024 * 1024;
 
 /** Render a still or a single alpha-preserving animation cycle before publishing the snapshot. */
 export async function writeGraphicsMedia(
@@ -23,11 +23,11 @@ export async function writeGraphicsMedia(
 			...(/\.(gif|apng)$/i.test(source) ? ['-ignore_loop', '1'] : []),
 			...(alphaDecoder ? ['-c:v:0', alphaDecoder] : []), '-i', source,
 			'-map', '0:v:0', '-an', '-sn', '-dn', ...(filter ? ['-vf', filter] : []),
-			...(animated ? ['-t', '60', '-fs', String(loopLimit), '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-pix_fmt', 'bgra', '-f', 'matroska']
+			...(animated ? ['-t', '60', '-fs', String(MAX_PREPARED_GRAPHICS_BYTES), '-fps_mode', 'passthrough', '-c:v', 'ffv1', '-pix_fmt', 'bgra', '-f', 'matroska']
 				: ['-frames:v', '1', '-c:v', 'png', '-f', 'image2']), '-threads', '2', temporary,
 		], { timeout: 15_000, maxBuffer: 64 * 1024 });
 		const { size } = await stat(temporary);
-		if (!size || size >= loopLimit) {
+		if (!size || size >= MAX_PREPARED_GRAPHICS_BYTES) {
 			throw new Error('The prepared graphics asset is empty or exceeds the 128 MiB limit');
 		}
 		await rename(temporary, destination);

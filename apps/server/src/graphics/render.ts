@@ -38,15 +38,23 @@ export { graphicsContexts } from './context.js';
 export const MAX_GRAPHICS_APPEARANCES = 4096;
 
 /** Convert author timing to the pinned engine's native periodic clock. */
-export function graphicsTiming(timing: GraphicsLayer['timing'], durationMs: number): EtvMediaGraphicsLayer['timing'] {
+export function graphicsTiming(timing: GraphicsLayer['timing'], durationMs: number, resolved?: { start: number; origin: number }): EtvMediaGraphicsLayer['timing'] {
 	if (timing.mode === 'always') {
 		return undefined;
 	}
 	if (timing.mode === 'once') {
+		const phase = resolved ? resolved.origin - resolved.start : timing.phase;
+		if (resolved && phase < 0) {
+			const frequency = Math.max(timing.hold + 2 * timing.fade + 1, durationMs - phase + 1);
+			return {
+				timing_type: 'periodic', clock: 'wall', phase_offset_ms: ((resolved.origin % frequency) + frequency) % frequency,
+				frequency_ms: frequency, disable_after_ms: 1, fade_ms: timing.fade, hold_ms: timing.hold,
+			};
+		}
 		return {
-			timing_type: 'periodic', clock: 'content', phase_offset_ms: timing.phase,
-			frequency_ms: timing.phase + timing.hold + 2 * timing.fade + 1,
-			disable_after_ms: timing.phase + 1, fade_ms: timing.fade, hold_ms: timing.hold,
+			timing_type: 'periodic', clock: 'content', phase_offset_ms: phase,
+			frequency_ms: phase + timing.hold + 2 * timing.fade + 1,
+			disable_after_ms: phase + 1, fade_ms: timing.fade, hold_ms: timing.hold,
 		};
 	}
 	if (Math.ceil(Math.min(durationMs, timing.cutoff ?? Infinity) / timing.frequency) > MAX_GRAPHICS_APPEARANCES) {
