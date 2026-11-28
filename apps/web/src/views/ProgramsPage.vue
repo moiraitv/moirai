@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { Plus, ListOrdered } from '@lucide/vue';
 import { catalogPageSlice, type SchedulingProgram } from '@moirai/shared';
 import { programCatalogQuerySchema } from '@moirai/shared/api-contracts';
@@ -16,14 +16,12 @@ import ProgramInspector from '../components/programs/ProgramInspector.vue';
 import { confirmProgramDeletion } from '../components/programs/program-resource-actions';
 import { useProgramCatalog } from '../components/programs/use-program-catalog';
 import { useCatalogWorkspaceStyle } from '../composables/useCatalogWorkspaceStyle';
-import { useLibrariesStore } from '../stores/libraries';
 import { errorMessage } from '../error-message';
 
 const props = withDefaults(defineProps<{ embedded?: boolean; programId?: string | null }>(), { embedded: false, programId: null });
 const emit = defineEmits<{ close: []; saved: [programId: string] }>();
 const route = useRoute();
 const router = useRouter();
-const librariesStore = useLibrariesStore();
 const error = ref('');
 const deleting = ref(false);
 const workspace = ref<HTMLElement>();
@@ -54,12 +52,6 @@ const pagination = computed(() => {
 	const info = page.value?.pagination;
 	return info && catalogPageSlice(info.totalEntries, info.page, info.pageSize);
 });
-watch(inspectionId, id => {
-	if (id) {
-		void librariesStore.ensureLoaded();
-	}
-}, { immediate: true });
-
 /** Read only scalar query values from shared router state. */
 function queryText(key: string): string {
 	const value = route.query[key];
@@ -157,7 +149,7 @@ onUnmounted(() => {
 			<Teleport to="body" :disabled="!modal">
 				<Transition name="program-inspection">
 					<div v-if="inspectionId" :class="modal ? 'program-inspector-backdrop moirai-dialog-backdrop' : 'program-inspector-inline'" @click.self="modal && closeInspector()">
-						<ProgramInspector :inspection="inspection?.program.id === inspectionId ? inspection : undefined" :loading="inspectionLoading" :load-error="inspectionError" :libraries="librariesStore.libraries" :modal="modal" :action-error="error" :deleting="deleting" @close="closeInspector" @select="selectProgram" @delete="deleteProgram" @refresh="refresh" @retry="loadInspection" />
+						<ProgramInspector :inspection="inspection?.program.id === inspectionId ? inspection : undefined" :loading="inspectionLoading" :load-error="inspectionError" :modal="modal" :action-error="error" :deleting="deleting" @close="closeInspector" @select="selectProgram" @delete="deleteProgram" @refresh="refresh" @retry="loadInspection" />
 					</div>
 				</Transition>
 			</Teleport>

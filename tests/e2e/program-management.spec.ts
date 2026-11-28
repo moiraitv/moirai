@@ -78,6 +78,46 @@ test('loads only the requested catalog page and opens an off-page Program indepe
 	expect(requested.find(url => programCatalogRoute.test(url.href))?.searchParams.get('page')).toBe('2');
 });
 
+for (const [type, program] of [['Content', programs[0]!], ['Theme', programs[2]!]] as const) {
+	test(`distinguishes loading from an unavailable source library in the ${type} inspector`, async ({ page }) => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>(resolve => {
+			release = resolve;
+		});
+		let retry = false;
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await page.route('**/api/v1/libraries', async route => {
+			await gate;
+			if (type === 'Theme' && !retry) {
+				await route.fulfill({ status: 503, json: { message: 'Library lookup failed' } });
+				return;
+			}
+			await route.fulfill({ json: type === 'Content' ? [{ id: libraryId, name: 'Movie Library', typeKey: 'movies' }] : [] });
+		});
+		const inspector = page.getByRole('region', { name: program.name, exact: true });
+		const unavailable = inspector.getByText('Unavailable library', { exact: true });
+		try {
+			await page.goto(`/schedules/programs?selected=${program.id}`);
+			await expect(inspector.getByRole('status').filter({ hasText: 'Loading source library' })).toBeVisible();
+			await expect(unavailable).toHaveCount(0);
+		}
+		finally {
+			release();
+		}
+
+		if (type === 'Content') {
+			await expect(inspector.getByText('Movie Library', { exact: true })).toBeVisible();
+		}
+		else {
+			await expect(inspector.getByRole('alert').filter({ hasText: 'Could not load source library' })).toBeVisible();
+			await expect(unavailable).toHaveCount(0);
+			retry = true;
+			await inspector.getByRole('button', { name: 'Retry loading source library', exact: true }).click();
+			await expect(unavailable).toBeVisible();
+		}
+	});
+}
+
 test('keeps the newest search results when an older request completes late', async ({ page }) => {
 	let release: () => void = () => {};
 	const gate = new Promise<void>(resolve => {

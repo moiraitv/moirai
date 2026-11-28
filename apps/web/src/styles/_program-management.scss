@@ -309,6 +309,16 @@
 	margin: 0;
 	overflow-wrap: anywhere;
 }
+.program-source-library-error {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	max-width: 100%;
+	vertical-align: middle;
+}
+.program-source-library-error > .icon-button {
+	flex-shrink: 0;
+}
 .program-prompt {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;

@@ -26,7 +26,9 @@ async function fixture(priorSchema = false) {
 	if (priorSchema) {
 		const filename = path.join(migrations, 'meta/_journal.json');
 		const journal = JSON.parse(await readFile(filename, 'utf8'));
-		journal.entries = journal.entries.filter((entry: { tag: string }) => entry.tag !== '0046_jellyfin_playback_reporting');
+		const reporting = journal.entries.findIndex((entry: { tag: string }) => entry.tag === '0046_jellyfin_playback_reporting');
+		expect(reporting).toBeGreaterThan(0);
+		journal.entries = journal.entries.slice(0, reporting);
 		await writeFile(filename, JSON.stringify(journal));
 	}
 	const config = loadConfig({ dataDir: path.join(root, 'data'), backupDir: path.join(root, 'backups'), migrationsDir: migrations });

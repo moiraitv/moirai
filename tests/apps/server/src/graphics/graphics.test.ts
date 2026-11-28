@@ -1204,6 +1204,12 @@ it.each([6, 7])('publishes the weather preset %i decorations when its source nee
 	}
 });
 
+function currentWeatherCanvasPlacements(x: number, y: number, width: number, height: number) {
+	const placement = { kind: 'canvas', layout: { mode: 'region', origin: { x, y } },
+		source: { probe_hint: { video: [{ width, height }] } } };
+	return [placement, placement];
+}
+
 it.each(['hls-live', 'rtsp-live'] as const)('publishes native weather placement for %s with cached dimensions', async sourceType => {
 	const state = await fixture();
 	let canvas: GraphicsWeather | undefined;
@@ -1260,8 +1266,7 @@ it.each(['hls-live', 'rtsp-live'] as const)('publishes native weather placement 
 		expect(dimensions).toHaveBeenCalledExactlyOnceWith(programId, sourceType);
 		const { items } = JSON.parse(ready.files.get(filename)!);
 		for (const item of items) {
-			expect(item.graphics).toMatchObject([{ kind: 'canvas', layout: { mode: 'region', origin: { x: 192, y: 90 } },
-				source: { probe_hint: { video: [{ width: 256, height: 180 }] } } }]);
+			expect(item.graphics).toMatchObject(currentWeatherCanvasPlacements(192, 90, 256, 180));
 		}
 	}
 	finally {
@@ -1273,7 +1278,7 @@ it.each(['hls-live', 'rtsp-live'] as const)('publishes native weather placement 
 it.each([
 	{ video: { width: null, height: null }, expected: [[0, 320, 240], [0, 640, 360]] },
 	{ video: { width: 640, height: 360 }, expected: [[80, 320, 180], [0, 320, 180]] },
-])('uses the selected remote video dimensions per part for $video.width by $video.height output', async ({ video, expected }) => {
+] as const)('uses the selected remote video dimensions per part for $video.width by $video.height output', async ({ video, expected }) => {
 	const state = await fixture();
 	let canvas: GraphicsWeather | undefined;
 	try {
@@ -1340,8 +1345,7 @@ it.each([
 		expect(result.issue).toBeUndefined();
 		expect(JSON.parse(result.files.get(filename)!).items).toMatchObject(expected.map(([x, width, height], index) => ({
 			tracks: { video: { stream_index: [3, 2][index] } },
-			graphics: [{ kind: 'canvas', layout: { origin: { x, y: 0 } },
-				source: { probe_hint: { video: [{ width, height }] } } }],
+			graphics: currentWeatherCanvasPlacements(x, 0, width, height),
 		})));
 	}
 	finally {

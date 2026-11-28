@@ -9,7 +9,7 @@ import ResourceUsage from '../ResourceUsage.vue';
 import SimilarItemsPreview from './SimilarItemsPreview.vue';
 import { programDetailComponent } from './program-inspector-registry';
 import { programValueLabel } from './program-catalog';
-const props = defineProps<{ inspection?: ProgramInspection | undefined; loading: boolean; loadError: string; libraries: { id: string; name: string }[]; modal: boolean; actionError?: string; deleting?: boolean }>();
+const props = defineProps<{ inspection?: ProgramInspection | undefined; loading: boolean; loadError: string; modal: boolean; actionError?: string; deleting?: boolean }>();
 const emit = defineEmits<{ close: []; select: [id: string]; delete: [program: SchedulingProgram]; refresh: []; retry: [] }>();
 const route = useRoute();
 const program = computed(() => props.inspection?.program);
@@ -31,7 +31,7 @@ const statuses = computed(() => new Map(props.inspection?.relatedStatuses.map(en
 					<template v-else>{{ programValueLabel(status.health) }} · {{ status.availableItemCount }}/{{ status.indexedItemCount }} available</template>
 				</p>
 				<SimilarItemsPreview v-if="status && program.config.type !== 'external-media'" :class="{ 'program-sample-compact': ['similarity', 'theme'].includes(program.config.type) }" :items="status.previewItems" :heading="['similarity', 'theme'].includes(program.config.type) ? 'Sample matches' : program.config.type === 'sequence' ? 'Source preview' : 'Media preview'" :matching-count="status.matchingItemCount" :requested-count="status.requestedItemCount" :loading="Boolean(status.previewPending)" :message="status.health !== 'ready' ? status.sourceLabel : undefined" empty-message="No preview items available." />
-				<component :is="programDetailComponent(program.config.type)" v-if="programDetailComponent(program.config.type)" :program="program" :programs="programs" :status="status" :statuses="program.config.type === 'sequence' ? statuses : undefined" :libraries="libraries" @select="emit('select', $event)" @refresh="emit('refresh')" />
+				<component :is="programDetailComponent(program.config.type)" v-if="programDetailComponent(program.config.type)" :program="program" :programs="programs" :status="status" :statuses="program.config.type === 'sequence' ? statuses : undefined" @select="emit('select', $event)" @refresh="emit('refresh')" />
 				<p v-else>{{ status?.sourceLabel ?? 'Open the editor to inspect this Program definition.' }}</p>
 				<ResourceUsage kind="program" :resource-id="program.id" :revision="Date.parse(program.updatedAt)" inline />
 				<p class="muted">Updated {{ new Date(program.updatedAt).toLocaleString() }}</p>

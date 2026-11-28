@@ -36,6 +36,10 @@ function documentsFixture(files = new Map<string, string>()) {
 	return { files, remoteVideoGeometry: new Map() };
 }
 
+function emptyGuideFixture(): ScheduleGuide {
+	return { timeZone: 'UTC', startDate: '2026-08-23', requestedDays: 1, days: 1, segmentLimitApplied: false, channels: [] };
+}
+
 type PublicationFixture = { channelFiles(): ReturnType<typeof publicationFixture> };
 
 it('reuses a healthy on-disk runway and refills on the deadline even with a longer timer interval', async () => {
@@ -845,14 +849,8 @@ describe('playout synchronizer', () => {
 			{ publish: vi.fn() } as LiveEventPublisher,
 			loggerFixture(),
 		);
-		const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({
-			timeZone: 'UTC',
-			startDate: '2026-08-23',
-			requestedDays: 1,
-			days: 1,
-			segmentLimitApplied: false,
-			channels: [],
-		} as ScheduleGuide);
+		const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleSnapshot')
+			.mockResolvedValue({ guide: emptyGuideFixture(), status: null });
 		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 		vi.spyOn(
 			synchronizer as unknown as PublicationFixture,
@@ -878,7 +876,7 @@ describe('playout synchronizer', () => {
 			createdAt: '',
 			updatedAt: '',
 		};
-		const ensureMaterialized = vi.fn(async () => undefined);
+		const ensureMaterialized = vi.fn<(channelId: string) => Promise<void>>().mockResolvedValue(undefined);
 		const synchronizer = new PlayoutSynchronizer(
 			{
 				graphics: { assignments: () => new Map() }, getChannel: async () => channel,
@@ -893,16 +891,9 @@ describe('playout synchronizer', () => {
 			{ publish: vi.fn() } as LiveEventPublisher,
 			loggerFixture(),
 		);
-		const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide')
+		const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleSnapshot')
 			.mockRejectedValueOnce(new scheduleGuide.CommittedGuideUnavailableError([channel.id]))
-			.mockResolvedValueOnce({
-				timeZone: 'UTC',
-				startDate: '2026-08-23',
-				requestedDays: 1,
-				days: 1,
-				segmentLimitApplied: false,
-				channels: [],
-			} as ScheduleGuide);
+			.mockResolvedValueOnce({ guide: emptyGuideFixture(), status: null });
 		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 		vi.spyOn(
 			synchronizer as unknown as PublicationFixture,
@@ -910,7 +901,7 @@ describe('playout synchronizer', () => {
 		).mockReturnValue(publicationFixture());
 		try {
 			await synchronizer.syncChannel(channelId);
-			expect(ensureMaterialized).toHaveBeenCalledOnce();
+			expect(ensureMaterialized).toHaveBeenCalledExactlyOnceWith(channelId);
 			expect(synchronizer.channelFailure(channelId)).toBeNull();
 		}
 		finally {
@@ -947,7 +938,8 @@ it.each(['ass', 'idx'])('retains referenced %s assets through a symlinked playba
 		{ publish: vi.fn() } as LiveEventPublisher,
 		logger,
 	);
-	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({ channels: [] } as unknown as ScheduleGuide);
+	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleSnapshot')
+		.mockResolvedValue({ guide: emptyGuideFixture(), status: null });
 	const selections = new Map([['segment', [{ path: retained }]]]);
 	vi.spyOn(synchronizer.subtitles, 'prepare')
 		.mockResolvedValue(selections)
@@ -1007,7 +999,7 @@ it.each(['0.0.3', '0.0.4', '0.0.5'])('replaces %s playout while preserving media
 		{ publish: vi.fn() } as LiveEventPublisher,
 		loggerFixture(),
 	);
-	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue(guideValue);
+	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleSnapshot').mockResolvedValue({ guide: guideValue, status: null });
 	vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map([[segment.id, [{ streamIndex: 4 }]]]));
 	const streams = vi.spyOn(mediaStreams, 'prepareMediaStreams');
 	const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-13T11:59:30Z'));
@@ -1052,7 +1044,10 @@ it('reclaims completed graphics during playback while retaining a replaced item 
 		{ publish: vi.fn() } as LiveEventPublisher,
 		loggerFixture(),
 	);
-	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleGuide').mockResolvedValue({ channels: [{ preview: { segments: [{ id: randomUUID(), role: 'primary', start: new Date().toISOString(), finish: new Date(Date.now() + 60_000).toISOString() }] } }] } as ScheduleGuide);
+	const guide = vi.spyOn(scheduleGuide, 'readCommittedChannelScheduleSnapshot').mockResolvedValue({
+		guide: { channels: [{ preview: { segments: [{ id: randomUUID(), role: 'primary', start: new Date().toISOString(), finish: new Date(Date.now() + 60_000).toISOString() }] } }] } as ScheduleGuide,
+		status: null,
+	});
 	const streams = vi.spyOn(mediaStreams, 'prepareMediaStreams').mockResolvedValue({ audio: new Map(), video: new Map(), remoteVideoGeometry: new Map() });
 	vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
 	const graphics = path.join(synchronizer.channelFolder(channel.id), 'graphics');

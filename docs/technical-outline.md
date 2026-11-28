@@ -822,7 +822,9 @@ components, an inline desktop layout, and a focus-trapped drawer on smaller view
 worker read loads the selected Program and its direct relationships even when it is outside the
 current page. Workers read from a SQLite snapshot. The main-thread fallback retries once if a
 separate connection commits during the read. Only the selected Program loads paginated usage
-details. The editor continues to load all Program definitions for its source pickers.
+details. Content and Theme inspectors resolve the source library independently through the shared
+library store, with a retry on load failure. The editor continues to load all Program definitions
+for its source pickers.
 Page and inspection reads reuse decoded embeddings by library within each worker's catalog
 revision. Committed sets and authored concepts are loaded separately for the relevant Programs.
 Semantic previews remain samples rather than committed sets, and inspection does not alter generation.
