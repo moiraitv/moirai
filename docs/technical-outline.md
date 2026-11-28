@@ -2709,7 +2709,8 @@ disclosure exposes the policy fields and schedule/storage details, with its enab
 schedule summary available while collapsed. AI Providers has Save and Reset in its card footer.
 Playback and Backups have a persistent Save/Reset footer.
 Playback saves all scalar fields in one request after publishing any staged fallback. Partial success
-preserves the remaining draft for retry. Reset discards the associated draft after a two-step
+preserves the remaining draft for retry. Playback save confirmations appear in the footer beside the
+actions and dismiss automatically. Reset discards the associated draft after a two-step
 confirmation. Page departure and restore protect drafts across all tabs. Settings help lives in
 dedicated Playback, AI, Data Sources, and Backups guide pages and the Media library servers section
 of the Settings guide. Card-heading help buttons open focused section topics through the existing

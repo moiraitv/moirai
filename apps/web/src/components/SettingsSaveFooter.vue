@@ -16,7 +16,10 @@ const emit = defineEmits<{ reset: [] }>();
 
 <template>
 	<footer class="settings-save-footer" :aria-label="`${label} settings actions`">
-		<span class="settings-save-state">{{ ready ? dirty ? 'Unsaved changes' : 'No unsaved changes' : '' }}</span>
+		<div class="settings-save-feedback">
+			<span class="settings-save-state">{{ ready ? dirty ? 'Unsaved changes' : 'No unsaved changes' : '' }}</span>
+			<slot name="notice" />
+		</div>
 		<div class="form-actions">
 			<TwoStepActionButton
 				class="button secondary"

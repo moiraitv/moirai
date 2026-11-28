@@ -2,6 +2,7 @@ import { resourceEditor } from './resource-editor';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { waitForLibraryScan } from './library-scan';
+import { programCatalogRoute } from './program-catalog-fixture';
 import { expect, test, type Locator } from '@playwright/test';
 import {
 	authenticateAdministrator,
@@ -77,6 +78,8 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(recentMedia).toHaveAttribute('href', /\/items\//);
 	await libraryRow.getByRole('link', { name: `Open library ${libraryName}`, exact: true }).click();
 	await expect(page.locator('.library-status-panel')).toContainText('Watcher');
+	const movieLibraryUrl = page.url();
+	const movieLibraryId = new URL(movieLibraryUrl).pathname.split('/').at(-1)!;
 	await expect(page.locator('.status-watcher')).toContainText('ready');
 	await expect(page.locator('.library-status-panel')).toContainText('Indexed');
 	await expect(page.getByRole('button', { name: 'B', exact: true })).toHaveClass(/active/);
@@ -138,8 +141,6 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(deleteLibraryDialog).toBeHidden();
 	await expect(deleteLibrary).toBeVisible();
 	await librarySettings.getByRole('button', { name: 'Close library editor' }).click();
-	const movieLibraryUrl = page.url();
-	const movieLibraryId = new URL(movieLibraryUrl).pathname.split('/').at(-1)!;
 
 	const librarySortButton = page.getByRole('button', { name: /Sort by: Title/ });
 	await librarySortButton.click();
@@ -323,7 +324,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(cardPreview).toBeVisible();
 	await page.keyboard.press('Escape');
 	await expect(cardPreview).toBeHidden();
-	await page.getByRole('button', { name: 'Preview Broadcast Fixture' }).click();
+	await mediaCard.hover();
 	await expect(cardPreview).toBeVisible();
 	await page.getByRole('heading', { name: libraryName }).click();
 	await expect(cardPreview).toBeHidden();
@@ -379,12 +380,11 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await saveChannel.click();
 	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(page).toHaveURL(/\/channels$/);
-	await expect(page.getByText(channelName)).toBeVisible();
-	await expect(page.getByLabel('Seven-day channel guide')).toBeVisible();
+	await expect(page.getByLabel(/day channel guide$/).getByText(channelName)).toBeVisible();
 	await expect(page.locator('.status-nav-link')).toContainText('IPTV service ready');
 	await expect(page.locator('.etv-card')).toHaveCount(0);
 	await page.getByRole('button', { name: `Edit ${channelName}` }).click();
-	await expect(page.getByRole('heading', { name: /(?:Edit|Create) Channel/ })).toBeVisible();
+	await expect(page.getByRole('dialog', { name: channelName, exact: true })).toBeVisible();
 	await expect(page.getByLabel('Name')).toHaveValue(channelName);
 	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
 	await expect(page.getByRole('link', { name: 'Manage Layered Schedule' })).toBeVisible();
@@ -533,15 +533,21 @@ test('indexes a library and creates a channel', async ({ page }) => {
 		})
 		.toBe(1);
 
-	await page.route('**/api/v1/scheduling/overview', async (route) => {
-		await new Promise((resolve) => setTimeout(resolve, 500));
+	let releasePrograms!: () => void;
+	const programsGate = new Promise<void>((resolve) => {
+		releasePrograms = resolve;
+	});
+	await page.route(programCatalogRoute, async (route) => {
+		await programsGate;
 		await route.continue();
 	});
 	await page.goto('/schedules/programs');
 	await expect(page.getByRole('status')).toContainText('Loading programs');
 	await expect(page.getByText('No programs yet')).toBeHidden();
+	releasePrograms();
 	await expect(page.getByRole('status')).toBeHidden();
-	await page.unroute('**/api/v1/scheduling/overview');
+	await expect(page.getByText('No programs yet')).toBeVisible();
+	await page.unroute(programCatalogRoute);
 	const programHelpHeading = page.getByRole('heading', { name: 'What is a program?' });
 	await expect(programHelpHeading).toBeHidden();
 	await page.getByRole('button', { name: 'Help with Programs' }).click();
@@ -553,19 +559,21 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await page.setViewportSize({ width: 768, height: 1024 });
 	await page.addStyleTag({ content: '.modal, .modal-backdrop { display: none !important; }' });
 	await page.getByRole('link', { name: 'New Program' }).click();
-	await expect(page.getByRole('dialog')).toBeVisible();
-	const newProgramActionBar = page.locator('.resource-editor-action-bar');
+	const programEditor = resourceEditor(page, 'program');
+	await expect(programEditor).toBeVisible();
+	const programActions = programEditor.locator('.resource-editor-action-bar');
+	const closeProgram = programActions.getByRole('button', { name: 'Close', exact: true });
 	const newProgramBackdrop = page.locator('.moirai-dialog-backdrop').filter({
-		has: newProgramActionBar,
+		has: programActions,
 	});
 	await expect(newProgramBackdrop).toHaveCSS('position', 'fixed');
 	await expect(newProgramBackdrop).toHaveCSS('background-color', 'rgba(2, 7, 12, 0.8)');
-	await expect(newProgramActionBar).toHaveCSS('position', 'relative');
+	await expect(programActions).toHaveCSS('position', 'relative');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const programTypes = page.getByRole('radiogroup', { name: 'Program type' });
 	await expect(programTypes).toBeVisible();
 	await expect(page.getByRole('radio', { name: /Content/ })).toBeChecked();
-	const saveProgram = page.getByRole('button', { name: 'Add', exact: true });
+	const saveProgram = programActions.getByRole('button', { name: 'Add', exact: true });
 	await expect(saveProgram).toBeDisabled();
 	await expect(
 		page.getByLabel('Source type').getByRole('option', { name: /Exact item/ }),
@@ -685,9 +693,8 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await sourceMovie.getByRole('button', { name: 'Add' }).click();
 	await page.getByRole('button', { name: 'Review Selection' }).click();
 	const clearAll = selectionDrawer.getByRole('button', { name: 'Clear All' });
-	await selectionDrawer.getByRole('button', { name: 'Preview Broadcast Fixture' }).click();
-	const pinnedPreview = page.getByRole('tooltip');
-	await expect(pinnedPreview).toBeVisible();
+	await selectedMovie.hover();
+	await expect(page.getByRole('tooltip')).toContainText('Broadcast Fixture');
 	await clearAll.focus();
 	await page.keyboard.press('Enter');
 	const confirmClear = selectionDrawer.getByRole('button', { name: 'Confirm Clear All' });
@@ -704,6 +711,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await sourceMovie.getByRole('button', { name: 'Add' }).click();
 	await page.getByLabel('Name').focus();
 	await page.keyboard.press('Enter');
+	await closeProgram.click();
 	await expect(page).toHaveURL(/\/schedules\/programs$/);
 	await page.getByRole('link', { name: 'New Program' }).click();
 	await page.getByLabel('Source type').selectOption('group-collection');
@@ -716,7 +724,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await showSource.getByRole('button', { name: 'Browse' }).click();
 	const seasonSource = page.locator('.source-picker-list article').filter({ hasText: 'Season 1' });
 	await seasonSource.getByRole('button', { name: 'Add' }).click();
-	await expect(page.locator('.selected-collection-summary')).toContainText('1 selected');
+	await expect(programEditor.getByText('1 selected', { exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Review Selection' }).click();
 	await expect(page.getByRole('dialog', { name: 'Review selection' })).toContainText('Season 1');
 	await page.getByRole('button', { name: 'Done' }).click();
@@ -728,13 +736,13 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(page.locator('.source-picker-list img').first()).toBeVisible();
 	const seasonProgramName = `${programName} Selected Seasons`;
 	await page.getByLabel('Name').fill(seasonProgramName);
-	await page.getByRole('button', { name: /^(?:Add|Save)$/u, exact: true }).click();
-	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
+	await saveProgram.click();
+	await closeProgram.click();
 	await expect(page).toHaveURL(/\/schedules\/programs$/);
 	await page.getByRole('link', { name: 'New Program' }).click();
 	await page.getByLabel('Name').fill(`${programName} Follow-up`);
-	await page.getByRole('button', { name: /^(?:Add|Save)$/u, exact: true }).click();
-	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
+	await saveProgram.click();
+	await closeProgram.click();
 	await expect(page).toHaveURL(/\/schedules\/programs$/u);
 	const programCard = page.locator('.program-management-row').filter({
 		has: page.getByRole('button', { name: programName, exact: true }),
@@ -762,9 +770,10 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await page.getByRole('button', { name: 'Close program inspector' }).click();
 	await programCard.locator('.program-management-identity').click();
 	await page.locator('.program-inspector').getByRole('link', { name: 'Edit Program', exact: true }).click();
-	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
+	await expect(closeProgram).toBeEnabled();
 	await expect(page.getByRole('button', { name: 'Delete Program' })).toBeVisible();
-	await expect(page.locator('.resource-editor-action-bar').getByRole('button')).toHaveText([
+	await expect(programActions.getByRole('button', { name: 'Help with Programs' })).toBeVisible();
+	await expect(programActions.getByRole('button', { name: /^(?:Delete Program|Reset|Close)$/u })).toHaveText([
 		'Delete Program',
 		'Reset',
 		'Close',
@@ -778,7 +787,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await page.getByRole('button', { name: 'Reset', exact: true }).click();
 	await page.getByRole('button', { name: 'Confirm Reset' }).click();
 	await expect(page.getByLabel('Name')).toHaveValue(programName);
-	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
+	await expect(closeProgram).toBeEnabled();
 	await expect(page.getByRole('radio', { name: /Content/ })).toHaveCount(0);
 	await expect(page.getByLabel('Source type')).toHaveCount(0);
 	await expect(page.getByLabel('Library')).toHaveCount(0);
@@ -972,8 +981,8 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(nestedProgramEditor).toBeVisible();
 	await expect(nestedProgramEditor.getByRole('button', { name: 'Delete Program' })).toHaveCount(0);
 	await nestedProgramEditor.getByLabel('Name').fill(`${programName} Quick Edit`);
-	await nestedProgramEditor.getByRole('button', { name: /^(?:Add|Save)$/u, exact: true }).click();
-	await page.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).click();
+	await programActions.getByRole('button', { name: 'Save', exact: true }).click();
+	await closeProgram.click();
 	await expect(nestedProgramEditor).toBeHidden();
 	await expect(page.getByLabel('Template name')).toHaveValue(unsavedTemplateName);
 	await expect(page.getByLabel('Program').first()).toContainText(`${programName} Quick Edit`);
@@ -1085,7 +1094,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(channelFiller.getByLabel('Configure channel filler')).toBeVisible();
 	await channelFiller.getByLabel('Configure channel filler').check();
 	await expect(channelFiller.getByLabel('Program')).toBeVisible();
-	await expect(channelFiller.getByLabel('Selection policy')).toBeVisible();
+	await expect(channelFiller.getByRole('combobox', { name: 'Fitting Behavior' })).toBeVisible();
 	await channelFiller.getByLabel('Configure channel filler').uncheck();
 	await page.locator('.schedule-layer.conditional').click();
 	await page
@@ -1681,6 +1690,7 @@ test('loads playback controls and saves or resets the tab as one draft', async (
 	expect(writes[1]).toEqual({ ...baseline, maxActiveSessions: nextCapacity, viewingPreferencesEnabled: !baseline.viewingPreferencesEnabled });
 	await capacity.fill('0');
 	await expect(save).toBeDisabled();
+	await expect(panel.getByRole('status').filter({ hasText: 'Playback settings saved.' })).toBeVisible();
 	await panel.getByRole('button', { name: 'Reset Playback settings draft', exact: true }).click();
 	await panel.getByRole('button', { name: 'Confirm Reset Playback settings draft', exact: true }).click();
 	await expect(capacity).toHaveValue(String(nextCapacity));

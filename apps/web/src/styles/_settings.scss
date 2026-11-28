@@ -336,6 +336,21 @@
 	font-size: 0.82rem;
 }
 
+.settings-save-feedback {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 16px;
+	min-width: 0;
+}
+
+.settings-save-feedback .transient-toast {
+	position: static;
+	max-width: 100%;
+	padding: 4px 10px;
+	box-shadow: none;
+}
+
 .settings-save-footer .form-actions {
 	flex-wrap: wrap;
 	justify-content: flex-end;

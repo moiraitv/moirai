@@ -21,6 +21,7 @@ import EngineDetailsPopover from './EngineDetailsPopover.vue';
 import StatusPill from './StatusPill.vue';
 import SettingsSaveFooter from './SettingsSaveFooter.vue';
 import PageHelpButton from './PageHelpButton.vue';
+import TransientToast from './TransientToast.vue';
 import ViewingPreferenceScoresModal from './ViewingPreferenceScoresModal.vue';
 import { liveEvents } from '../live-events';
 
@@ -37,6 +38,7 @@ const settingsLoadError = ref('');
 const statusError = ref('');
 const statusLoading = ref(true);
 const saveError = ref('');
+const saveNotice = ref(false);
 const historyError = ref('');
 const capacityValidation = useFieldValidation(() => playbackSettingsSchema.safeParse(settings));
 const capacityAttributes = numericInputAttributes(playbackSettingsSchema.shape.maxActiveSessions.removeDefault());
@@ -268,7 +270,7 @@ async function save(): Promise<void> {
 		if (settings.fillerShortfallWarningThresholdPercent === submitted.fillerShortfallWarningThresholdPercent) {
 			settings.fillerShortfallWarningThresholdPercent = authoritative.fillerShortfallWarningThresholdPercent;
 		}
-		emit('saved', 'Playback settings saved.');
+		saveNotice.value = true;
 		if (submitted.maxActiveSessions !== baseline.maxActiveSessions) {
 			await refreshStatus();
 		}
@@ -410,7 +412,11 @@ const fallbackSummary = computed(() => fallbackLoading.value ? 'Loading…'
 			</section>
 		</div>
 		<p v-if="saveError" class="notice error" role="alert">{{ saveError }}</p>
-		<SettingsSaveFooter label="Playback" :dirty="dirty" :valid="valid" :busy="saving" :saving="saving" :ready="savedSettings !== null && !initialLoading" @reset="reset" />
+		<SettingsSaveFooter label="Playback" :dirty="dirty" :valid="valid" :busy="saving" :saving="saving" :ready="savedSettings !== null && !initialLoading" @reset="reset">
+			<template #notice>
+				<TransientToast v-if="saveNotice" inline message="Playback settings saved." @close="saveNotice = false" />
+			</template>
+		</SettingsSaveFooter>
 		<ViewingPreferenceScoresModal
 			v-if="scoresOpen"
 			:preferences="preferences"
