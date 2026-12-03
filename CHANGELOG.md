@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.0 - 2026-12-03
+
+### New
+
+- **Intro and credits skipping** lets channels skip the corresponding sections in movies and episodes. Set separate defaults for intros and credits on a Channel, optionally overriding either choice in a Channel Schedule, Template, Program, or slot. Both sections play by default, saved skip choices carry forward, and credit skips preserve identified mid- and post-credit scenes.
+- **Intro and credit markers** are automatically populated as needed from IntroDB.app, TheIntroDB.org, embedded chapters, or local detection. View, refresh, and clear cached ranges from a media item's detail page, or queue a marker refresh in bulk directly from a Program.
+- **Segment Leave** and **Segment Enter** allow graphics to add transitions at realized intro and credits cuts and around filler breaks.
+- Graphics layers can now be configured to start relative to the detected start or end of an intro or credits segment.
+- **Background activity** on the dashboard shows library syncs, schedule generation, and marker work in progress, along with recent results.
+
+### Improvements
+
+- Reworked Program editing to add a combined **Guide and Graphics** section, bringing its metadata, graphics assignments, and intro and credits behavior together.
+- TV library syncs now retain saved series identifiers when a remote series listing is unavailable so marker lookups can keep using them.
+- The media scanner can retry with fewer probe fields when chapter metadata exceeds its output limit.
+
+### Changes
+
+- Updated ONNX Runtime and dependency tooling to resolve npm security advisories.
+
+### Fixes
+
+- Cancelling a draft schedule preview no longer leaves configuration backups waiting to start.
+
 ## 0.10.0 - 2026-11-27
 
 ### New
