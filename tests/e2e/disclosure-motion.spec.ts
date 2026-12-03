@@ -12,11 +12,16 @@ test('animates Advanced and surrounding AI controls while preserving its draft a
 	await expect(model).toBeHidden();
 	await advanced.click();
 	await expect(advanced).toHaveAttribute('aria-expanded', 'true');
-	expect(await content.evaluate(element => element.getAnimations()
+	const surrounding = [
+		page.locator('.ai-settings-panel > footer'),
+		page.getByRole('region', { name: 'Intro/Credit Markers', exact: true }),
+		page.getByRole('region', { name: 'Weather Sources', exact: true }),
+	];
+	const durations = await Promise.all([content, ...surrounding].map(section => section.evaluate(element => element.getAnimations()
 		.filter(animation => animation.playState === 'running')
-		.map(animation => animation.effect?.getTiming().duration))).toContain(350);
-	for (const section of [page.locator('.ai-settings-panel > footer'), page.getByRole('region', { name: 'Weather', exact: true })]) {
-		expect(await section.evaluate(element => element.getAnimations().some(animation => animation.playState === 'running'))).toBe(true);
+		.map(animation => animation.effect?.getTiming().duration))));
+	for (const duration of durations) {
+		expect(duration).toContain(350);
 	}
 	await model.fill('preserved-motion-draft');
 	await advanced.click();

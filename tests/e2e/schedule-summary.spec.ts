@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Temporal } from '@js-temporal/polyfill';
 import { expect, test } from '@playwright/test';
-import { SECONDS_PER_SCHEDULING_DAY, type ScheduleGuide, type TimelineSegment } from '@moirai/shared';
+import { SECONDS_PER_SCHEDULING_DAY, XMLTV_EPG_DAYS, type ScheduleGuide, type TimelineSegment } from '@moirai/shared';
 import { authenticateAdministrator } from './authentication';
 
 for (const todayHasGap of [false, true]) {
@@ -39,7 +39,7 @@ for (const todayHasGap of [false, true]) {
 		const { timeZone } = await capabilities.json() as { timeZone: string };
 		const guideRequests: number[] = [];
 
-		// Supply a cached week with elapsed, ongoing, and beyond-window gaps.
+		// Supply a cached guide with gaps before, during, and after the 24-hour summary window.
 		await page.route('**/api/v1/schedule-guide?*', async (route) => {
 			const query = new URL(route.request().url()).searchParams;
 			const startDate = query.get('startDate')!;
@@ -86,6 +86,10 @@ for (const todayHasGap of [false, true]) {
 			await page.goto(path);
 			const row = page.locator('.guide-channel-cell').filter({ hasText: channelName });
 			const badge = row.getByRole('button', { name: /warning.*show details/ });
+			const nextControl = path === '/channels'
+				? row.getByRole('button', { name: `Regenerate schedule for ${channelName}`, exact: true })
+				: page.getByRole('button', { name: /^First-day programming,/ }).first();
+			await expect(nextControl).toBeEnabled();
 			await badge.focus();
 			await page.keyboard.press('Tab');
 			const panel = page.getByRole('dialog', { name: 'Scheduling warnings' });
@@ -94,13 +98,14 @@ for (const todayHasGap of [false, true]) {
 			await expect(badge).toBeFocused();
 			await page.keyboard.press('Tab');
 			await page.keyboard.press('Tab');
-			const nextControl = path === '/channels'
-				? row.getByRole('button', { name: `Edit ${channelName}`, exact: true })
-				: page.getByRole('button', { name: /^First-day programming,/ }).first();
 			await expect(nextControl).toBeFocused();
 			await expect(panel).toBeHidden();
+			if (path === '/channels') {
+				await page.keyboard.press('Tab');
+				await expect(row.getByRole('button', { name: `Edit ${channelName}`, exact: true })).toBeFocused();
+			}
 
-			// SPA navigation reuses the covering seven-day cache.
+			// SPA navigation reuses the guide when it covers the next 24 hours.
 			const requestsBeforeNavigation = guideRequests.length;
 			await page.getByRole('link', { name: 'Channel Schedules', exact: true }).click();
 			const card = page.locator('.schedule-channel-card').filter({ hasText: channelName });
@@ -108,7 +113,7 @@ for (const todayHasGap of [false, true]) {
 			await expect(card).toHaveClass(todayHasGap ? /has-dead-air/ : /^(?!.*has-dead-air)/);
 			await expect(card.locator('.next-day')).toHaveClass(todayHasGap ? /warning/ : /^(?!.*warning)/);
 			expect(guideRequests).toHaveLength(requestsBeforeNavigation);
-			expect(guideRequests.at(-1)).toBe(7);
+			expect(guideRequests.at(-1)).toBe(XMLTV_EPG_DAYS);
 
 			await page.clock.setFixedTime(new Date(frozenNow.getTime() + 61_000));
 			await page.clock.fastForward(61_000);

@@ -339,7 +339,7 @@
 
 .quick-query-carousel-track {
 	position: relative;
-	height: var(--quick-carousel-height);
+	height: 100%;
 	min-width: 100%;
 	margin: 0;
 	overflow: visible;
@@ -348,8 +348,18 @@
 
 .quick-query-carousel-track > .quick-query-carousel-item {
 	position: absolute;
-	top: 0;
+	inset-block: 0;
 	left: 0;
+}
+
+.quick-query-carousel-track > .quick-query-carousel-item > .program-carousel-card {
+	height: 100%;
+	grid-template-rows: minmax(0, 1fr) auto auto;
+}
+
+.quick-query-carousel-track > .quick-query-carousel-item > .program-carousel-card > span {
+	height: 100%;
+	aspect-ratio: auto;
 }
 
 .quick-selection-review {

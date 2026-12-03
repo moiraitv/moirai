@@ -69,6 +69,7 @@ test('pins the Template controls while rows scroll and restores the list when th
 	const pagination = page.getByRole('navigation', { name: 'Templates pagination' });
 	await expect(search).toBeInViewport();
 	await expect(pagination).toBeInViewport();
+	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 	const searchTop = (await search.boundingBox())!.y;
 	const paginationTop = (await pagination.boundingBox())!.y;
 	const documentTop = await page.evaluate(() => window.scrollY);

@@ -59,7 +59,11 @@ test('subtitle language loading protects edited values while preserving saved al
 		await editor.getByRole('option', { name: 'Ga (gaa)', exact: true }).click();
 		await expect(language).toHaveValue('Ga (gaa)');
 		await expect(save).toBeEnabled();
+		const saved = page.waitForResponse(response => response.request().method() === 'PATCH'
+			&& response.url().endsWith(`/api/v1/channels/${channel.id}`));
 		await save.click();
+		expect((await saved).ok()).toBe(true);
+		await editor.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(editor).toBeHidden();
 		const channels = await (await page.request.get('/api/v1/channels')).json();
 		expect(channels.find((entry: { id: string }) => entry.id === channel.id).subtitlePreferences.language).toBe('gaa');

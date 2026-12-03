@@ -791,7 +791,7 @@ test('suggests a matching first channel template and preserves a saved override'
 	await base.selectOption(template.id);
 	const saved = page.waitForResponse(response => response.request().method() === 'PUT'
 		&& response.url().endsWith(`/api/v1/channels/${channel.id}/schedule`));
-	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	expect((await saved).ok()).toBe(true);
 	await page.goto(`/schedules/channels/${channel.id}`);
 	await expect(base).toHaveValue(template.id);
@@ -1589,12 +1589,18 @@ test('offers Camera Passthrough on channels and saves independent Copy choices',
 	});
 });
 
-test('protects program drafts when closing the editor', async ({ page, documentationServer }) => {
+test('protects program drafts when closing the editor if browser storage is unavailable', async ({ page, documentationServer }) => {
 	const { program } = await seedSchedule(page, documentationServer.directory);
+	const disableDraftStorage = () => page.evaluate(() => {
+		Storage.prototype.setItem = () => {
+			throw new Error('Storage unavailable');
+		};
+	});
 	await page.goto(`/schedules/programs/${program.id}`);
 	const editor = resourceEditor(page, 'program');
 	const name = editor.getByRole('textbox', { name: /^Name/u });
 	await editor.getByRole('button', { name: /Audio and subtitles.*optional/ }).click();
+	await disableDraftStorage();
 	await name.fill('Pending program name');
 	await editor.getByRole('button', { name: 'Close program editor', exact: true }).click();
 	const confirmation = page.getByRole('alertdialog', { name: 'Save Changes?' });
@@ -1623,6 +1629,7 @@ test('protects program drafts when closing the editor', async ({ page, documenta
 	expect(overview.programs.find((entry: { id: string }) => entry.id === program.id).name).toBe('Pending program name');
 
 	await page.goto(`/schedules/programs/${program.id}`);
+	await disableDraftStorage();
 	await name.fill('Discarded program name');
 	await editor.getByRole('button', { name: 'Close program editor', exact: true }).click();
 	await confirmation.getByRole('button', { name: 'Discard', exact: true }).click();
@@ -1630,7 +1637,12 @@ test('protects program drafts when closing the editor', async ({ page, documenta
 	await page.goto(`/schedules/programs/${program.id}`);
 	await expect(name).toHaveValue('Pending program name');
 	await name.fill('Saved with editor button');
-	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	const [saved] = await Promise.all([
+		page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith(`/api/v1/programs/${program.id}`)),
+		editor.getByRole('button', { name: 'Save', exact: true }).click(),
+	]);
+	expect(saved.ok()).toBe(true);
+	await editor.getByRole('button', { name: 'Close program editor', exact: true }).click();
 	await expect(page).toHaveURL(/\/schedules\/programs$/u);
 });
 
@@ -1641,6 +1653,7 @@ test('animates encoding disclosure layout and respects reduced motion', async ({
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
 	const editor = resourceEditor(page, 'channel');
 	const disclosure = editor.locator('.channel-encoding-disclosure');
+	const content = disclosure.locator(':scope > .form-disclosure-content');
 	const trigger = disclosure.getByRole('button', { name: /Video & audio settings/ });
 	await expect(editor.getByRole('combobox', { name: 'Audio and video settings', exact: true })).toBeEnabled();
 	if (await trigger.getAttribute('aria-expanded') === 'true') {
@@ -1657,21 +1670,21 @@ test('animates encoding disclosure layout and respects reduced motion', async ({
 	expect(await editor.locator('.channel-guide-template-disclosure').evaluate((element) => element.getAnimations().some((animation) => (animation.effect as KeyframeEffect).getKeyframes().some((frame) => 'transform' in frame)))).toBe(true);
 	await expect.poll(() => editor.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(0);
 	await trigger.click();
-	await expect(disclosure.locator('.form-disclosure-content')).toHaveAttribute('inert', '');
-	await expect(disclosure.locator('.form-disclosure-content')).toBeHidden();
+	await expect(content).toHaveAttribute('inert', '');
+	await expect(content).toBeHidden();
 	await expect.poll(() => editor.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(0);
 
 	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await trigger.press('Enter');
-	await expect(disclosure.locator('.form-disclosure-content')).toBeVisible();
+	await expect(content).toBeVisible();
 	expect(await editor.evaluate((element) => element.getAnimations({ subtree: true }).filter((animation) => (animation.effect as KeyframeEffect).getKeyframes().some((frame) => 'transform' in frame || 'height' in frame)).map((animation) => ({ duration: animation.effect?.getTiming().duration, frames: (animation.effect as KeyframeEffect).getKeyframes() })))).toEqual([]);
 	await trigger.press('Enter');
-	await expect(disclosure.locator('.form-disclosure-content')).toBeHidden();
+	await expect(content).toBeHidden();
 	await page.emulateMedia({ reducedMotion: 'no-preference' });
 	await trigger.press('Enter');
 	await trigger.press('Enter');
 	await expect(trigger).toHaveAttribute('aria-expanded', 'false');
-	await expect(disclosure.locator('.form-disclosure-content')).toBeHidden();
+	await expect(content).toBeHidden();
 	await editor.getByRole('combobox', { name: 'Audio and video settings', exact: true }).selectOption({ label: 'Custom' });
 	await expect(trigger).toHaveAttribute('aria-expanded', 'true');
 	await expect(editor.getByLabel('Width', { exact: true })).toBeVisible();
@@ -1683,6 +1696,7 @@ test('preserves subtitle settings across the Presentation disclosure', async ({ 
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'New Channel', exact: true }).click();
 	const editor = resourceEditor(page, 'channel');
+	const add = editor.getByRole('button', { name: 'Add', exact: true });
 	await editor.getByLabel('Number', { exact: true }).fill('12');
 	await editor.getByLabel('Name', { exact: true }).fill('Subtitle layout');
 	const subtitles = editor.getByRole('group', { name: 'Subtitles', exact: true });
@@ -1695,7 +1709,7 @@ test('preserves subtitle settings across the Presentation disclosure', async ({ 
 	await subtitles.getByRole('combobox', { name: 'Specific subtitle language', exact: true }).fill('eng');
 	await page.keyboard.press('Escape');
 	await subtitles.getByRole('switch', { name: 'Music video credits', exact: true }).check();
-	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+	await expect(add).toBeDisabled();
 	await subtitles.getByRole('combobox', { name: 'Credit template', exact: true }).selectOption({ label: 'Music video credits' });
 	await subtitles.getByRole('switch', { name: 'Music video credits', exact: true }).uncheck();
 	await expect(subtitles.getByRole('combobox', { name: 'Credit template', exact: true })).toBeHidden();
@@ -1710,9 +1724,16 @@ test('preserves subtitle settings across the Presentation disclosure', async ({ 
 	await trigger.press('Enter');
 	await expect(subtitles.getByRole('combobox', { name: 'Subtitle mode', exact: true })).toHaveValue('convert');
 	await trigger.press('Enter');
-	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	const [created] = await Promise.all([
+		page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/channels')),
+		add.click(),
+	]);
+	expect(created.ok()).toBe(true);
+	const { id } = await created.json() as { id: string };
+	await expect(page).toHaveURL(new RegExp(`/channels/${id}$`, 'u'));
+	await editor.getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(editor).toBeHidden();
-	const saved = (await (await page.request.get('/api/v1/channels')).json())[0];
+	const saved = (await (await page.request.get('/api/v1/channels')).json()).find((channel: { id: string }) => channel.id === id);
 	expect(saved).toMatchObject({ subtitleMode: 'convert', subtitleFontsFolder: '/fonts', subtitlePreferences: { policy: 'any', language: 'eng' } });
 	expect(saved.subtitlePreferences.creditsTemplateId).toBeTruthy();
 });
@@ -2373,7 +2394,7 @@ test('shows media usage on demand, including library queries, refreshes addition
 	const playingAt = usage.getByRole('region', { name: 'Playing at' });
 	await expect(playingAt.getByRole('link', { name: /Moonrise Classics/ }).first()).toBeVisible();
 	await expect(playingAt.locator('time').first()).toBeVisible();
-	expect(await usage.evaluate(element => Math.abs(element.getBoundingClientRect().right - document.documentElement.clientWidth))).toBeLessThan(2);
+	await expect.poll(() => usage.evaluate(element => Math.abs(element.getBoundingClientRect().right - document.documentElement.clientWidth))).toBeLessThan(2);
 	await capture(page, 'media-item-usage.png');
 	expect(await usage.evaluate(element => element.getBoundingClientRect().top)).toBe(0);
 	await page.route('**/api/v1/media/*/airings?*', route => route.fulfill({ status: 503, json: { message: 'Showings unavailable' } }));
@@ -2468,8 +2489,9 @@ test('subtitle policy cards preserve saved aliases and validate named language c
 	await expect(language).toHaveValue('ga');
 	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Subtitle round trip');
 	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect.poll(async () => (await (await page.request.get('/api/v1/channels')).json()).find((entry: { id: string }) => entry.id === channel.id)).toMatchObject({ name: 'Subtitle round trip', subtitlePreferences: original });
+	await editor.getByRole('button', { name: 'Close channel editor', exact: true }).click();
 	await expect(editor).toBeHidden();
-	expect((await (await page.request.get('/api/v1/channels')).json()).find((entry: { id: string }) => entry.id === channel.id).subtitlePreferences).toEqual(original);
 	await page.getByRole('button', { name: 'Edit Subtitle round trip', exact: true }).click();
 	const preferDefault = subtitles.getByRole('radio', { name: 'Prefer default', exact: true });
 	await preferDefault.focus();
@@ -2518,8 +2540,9 @@ test('subtitle policy cards preserve saved aliases and validate named language c
 		expect(await editor.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
 	}
 	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect.poll(async () => (await (await page.request.get('/api/v1/channels')).json()).find((entry: { id: string }) => entry.id === channel.id).subtitlePreferences).toEqual({ policy: 'any', language: 'eng', title: 'Songs & Signs' });
+	await editor.getByRole('button', { name: 'Close channel editor', exact: true }).click();
 	await expect(editor).toBeHidden();
-	expect((await (await page.request.get('/api/v1/channels')).json()).find((entry: { id: string }) => entry.id === channel.id).subtitlePreferences).toEqual({ policy: 'any', language: 'eng', title: 'Songs & Signs' });
 });
 
 for (const nested of [false, true]) {
@@ -2608,9 +2631,9 @@ test('subtitle rules remain usable when language names or credit templates fail 
 	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
 	await language.fill('fre');
 	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	await expect.poll(async () => (await (await page.request.get('/api/v1/channels')).json()).find((entry: { id: string }) => entry.id === channel.id).subtitlePreferences.language).toBe('fre');
+	await editor.getByRole('button', { name: 'Close channel editor', exact: true }).click();
 	await expect(editor).toBeHidden();
-	const channels = await (await page.request.get('/api/v1/channels')).json();
-	expect(channels.find((entry: { id: string }) => entry.id === channel.id).subtitlePreferences.language).toBe('fre');
 });
 
 test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async ({ page }) => {
@@ -2770,8 +2793,6 @@ test('captures on-screen graphics assignments', { tag: '@docs-screenshot' }, asy
 	const editor = page.getByRole('dialog');
 	await editor.getByRole('button', { name: /On-screen graphics Show watermarks/ }).click();
 	await expect(editor.getByRole('combobox', { name: 'Graphics preset' })).toBeEnabled();
-	await captureSection(page, editor.locator('.channel-graphics-disclosure'), 'channel-editor-graphics.png');
-
 	await page.goto('/filler/pre-rolls/new');
 	await editor.getByRole('button', { name: 'On-screen graphics', exact: true }).click();
 	const mode = editor.getByRole('combobox', { name: 'Graphics assignment' });

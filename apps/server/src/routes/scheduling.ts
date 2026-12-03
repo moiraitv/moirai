@@ -77,6 +77,7 @@ export function registerSchedulingRoutes(
 	registerProgramCatalogRoutes(app, schedulingWorkers);
 	registerSemanticProgramRoutes(app, repository, requestEmbeddingWork, schedulingWorkers);
 	app.post('/api/v1/programs/sequence-preview', {
+		config: { backupReadOnly: true },
 		schema: apiOperation({ operationId: 'previewSequenceProgram', tags: ['Schedule previews'],
 			summary: 'Preview a fresh sample day for an unsaved Sequence', body: sequencePreviewSchema,
 			response: { 200: responseContent('Sequence sample day', 'application/json', timelinePreviewSchema) },
@@ -593,6 +594,7 @@ export function registerSchedulingRoutes(
 
 	// Preview an unsaved template without mutating persistent playback state.
 	app.post('/api/v1/timeline-preview', {
+		config: { backupReadOnly: true },
 		schema: apiOperation({
 			operationId: 'previewDraftTemplate',
 			tags: ['Schedule previews'],
@@ -609,6 +611,7 @@ export function registerSchedulingRoutes(
 
 	// Preview an unsaved layered channel schedule.
 	app.post('/api/v1/channel-schedule-preview', {
+		config: { backupReadOnly: true },
 		schema: apiOperation({
 			operationId: 'previewDraftChannelSchedule',
 			tags: ['Schedule previews'],

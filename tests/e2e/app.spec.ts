@@ -346,15 +346,19 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await page.goBack();
 	await expect(page.locator('.library-nav').getByRole('link', { name: libraryName })).toBeVisible();
 
-	await page.route('**/api/v1/channels', async (route) => {
-		await new Promise((resolve) => setTimeout(resolve, 500));
-		await route.continue();
+	let releaseChannels!: () => void;
+	const channelsGate = new Promise<void>(resolve => {
+		releaseChannels = resolve;
 	});
+	await page.route('**/api/v1/channels', async (route) => {
+		await channelsGate;
+		await route.continue();
+	}, { times: 1 });
 	await page.goto('/channels');
 	await expect(page.getByRole('status')).toContainText('Loading channels and guide');
 	await expect(page.getByText('No channels configured')).toBeHidden();
+	releaseChannels();
 	await expect(page.getByRole('status')).toBeHidden();
-	await page.unroute('**/api/v1/channels');
 	await page.goto('/guide');
 	await expect(page.getByRole('heading', { name: 'No channels configured' })).toBeVisible();
 	await page.getByRole('link', { name: 'Create Channel' }).click();
@@ -482,11 +486,15 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(page.locator('.fallback-filler-editor')).toContainText('channel-fallback.mp4');
 	await page.getByRole('button', { name: 'Close channel editor' }).click();
 
-	await page.route('**/api/v1/channels', async (route) => {
-		await new Promise((resolve) => setTimeout(resolve, 500));
-		await route.continue();
-	});
 	await page.getByRole('link', { name: 'Libraries', exact: true }).click();
+	let releaseRefresh!: () => void;
+	const refreshGate = new Promise<void>(resolve => {
+		releaseRefresh = resolve;
+	});
+	await page.route('**/api/v1/channels', async (route) => {
+		await refreshGate;
+		await route.continue();
+	}, { times: 1 });
 	const refreshedChannels = page.waitForResponse(
 		(response) =>
 			response.request().method() === 'GET' && response.url().endsWith('/api/v1/channels'),
@@ -494,8 +502,8 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await page.getByRole('link', { name: 'Channels', exact: true }).click();
 	await expect(page.getByText(`${channelName} Preserved`)).toBeVisible();
 	await expect(page.getByText('Loading channels and guide')).toBeHidden();
+	releaseRefresh();
 	await refreshedChannels;
-	await page.unroute('**/api/v1/channels');
 
 	const showsRoot = path.resolve(`test-results/runtime/shows-${runId}`);
 	const showDirectory = path.join(showsRoot, 'Space Station');
@@ -578,11 +586,13 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await expect(
 		page.getByLabel('Source type').getByRole('option', { name: /Exact item/ }),
 	).toHaveCount(0);
-	const programTypeHeading = await page
-		.getByRole('heading', { name: 'Program type', exact: true })
-		.boundingBox();
-	const firstProgramType = await programTypes.locator('label').first().boundingBox();
-	expect(Math.abs((programTypeHeading?.x ?? 0) - (firstProgramType?.x ?? 0))).toBeLessThan(2);
+	const programTypeHeading = page.getByRole('heading', { name: 'Program type', exact: true });
+	await expect.poll(async () => {
+		const [heading, firstType] = await Promise.all([
+			programTypeHeading.boundingBox(), programTypes.locator('label').first().boundingBox(),
+		]);
+		return heading && firstType ? Math.abs(heading.x - firstType.x) : Infinity;
+	}).toBeLessThan(2);
 	await expect(page.getByText('Query parameters', { exact: true })).toBeVisible();
 	await expect(page.getByLabel('Order by')).toHaveValue('name');
 	await expect(page.getByLabel('Direction')).toHaveValue('asc');
@@ -771,7 +781,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	await programCard.locator('.program-management-identity').click();
 	await page.locator('.program-inspector').getByRole('link', { name: 'Edit Program', exact: true }).click();
 	await expect(closeProgram).toBeEnabled();
-	await expect(page.getByRole('button', { name: 'Delete Program' })).toBeVisible();
+	await expect(programActions.getByRole('button', { name: 'Delete Program' })).toBeVisible();
 	await expect(programActions.getByRole('button', { name: 'Help with Programs' })).toBeVisible();
 	await expect(programActions.getByRole('button', { name: /^(?:Delete Program|Reset|Close)$/u })).toHaveText([
 		'Delete Program',
@@ -780,7 +790,7 @@ test('indexes a library and creates a channel', async ({ page }) => {
 	]);
 	await page.getByLabel('Name').fill(`${programName} Draft`);
 	await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
-	await page.getByRole('button', { name: 'Delete Program' }).click();
+	await programActions.getByRole('button', { name: 'Delete Program' }).click();
 	const deleteProgramDialog = page.getByRole('alertdialog', { name: 'Delete Program?' });
 	await expect(deleteProgramDialog).toContainText('discard any unsaved changes');
 	await deleteProgramDialog.getByRole('button', { name: 'Cancel' }).click();

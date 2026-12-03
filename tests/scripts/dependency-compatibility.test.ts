@@ -6,7 +6,8 @@ import { expect, it } from 'vitest';
 const require = createRequire(import.meta.url);
 const matterRequire = createRequire(require.resolve('gray-matter'));
 const yamlRoot = dirname(matterRequire.resolve('js-yaml/package.json'));
-const runtimeRoot = dirname(require.resolve('onnxruntime-node/package.json'));
+const transformersRequire = createRequire(require.resolve('@huggingface/transformers'));
+const runtimeRoot = dirname(transformersRequire.resolve('onnxruntime-node/package.json'));
 
 it('keeps the legacy YAML CLI working with the patched dependency tree', () => {
 	const cli = join(yamlRoot, 'bin/js-yaml.js');
@@ -19,7 +20,7 @@ it('keeps the legacy YAML CLI working with the patched dependency tree', () => {
 
 it('runs the real ONNX installer bootstrap with the updated proxy agent', () => {
 	expect(() => execFileSync(process.execPath, [join(runtimeRoot, 'script/install.js')], {
-		env: { ...process.env, ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip' },
+		env: { ...process.env, ONNXRUNTIME_NODE_INSTALL: 'skip' },
 		stdio: 'pipe',
 	})).not.toThrow();
 });

@@ -376,6 +376,7 @@ and escalating after three failed reads. Encoding-profile and credit-template sa
 resources immediately; their follow-up collection reads retry a transient failure once without
 repeating mutations. Credit previews report unavailable duration without inferring scan state and
 refresh their sample on completed music scans while preserving the draft and available selection.
+The credit editor waits for the preview to finish expanding before scrolling it into view.
 
 Guide and Channels views check the scheduling date every minute and when a tab becomes visible.
 Guide requests clamp past start dates to today and discard expired navigation history, preserving
@@ -2977,7 +2978,8 @@ against each refreshed scheduling catalog without per-item queries.
 Playback-state identity treats omitted and explicit query defaults equally, preserving legacy
 sequential cursors and shuffle progress when a name-only edit saves the newer fields.
 Review presents four full-width rows with capped 12-item library and source samples, prepared channel
-branding, and a resolved sample day in the server timezone. The read-only Quick Setup preview endpoint
+branding, and a resolved sample day in the server timezone. The sample cards reserve room for their
+labels within the horizontal carousels. The read-only Quick Setup preview endpoint
 shares resource construction and source validation with creation, runs in the scheduling worker pool,
 and persists neither resources nor playback state. Samples remain illustrative while indexing and
 randomized playback can change output; preview errors do not block valid creation. Completion morphs
@@ -3066,7 +3068,8 @@ remain required. Validation errors retain safe archive, schema, record, or asset
 workers, with request IDs and bounded diagnostics that exclude raw configuration values.
 
 Capture drains admitted configuration mutations before snapshotting the database and managed files,
-then releases protection before compression. A confirmed restore requires a retained pre-restore
+then releases protection before compression. Read-only draft schedule previews can run during
+capture, including those submitted as POST requests. A confirmed restore requires a retained pre-restore
 backup, stops consumers and database writers, preserves destination administrator identities while
 invalidating sessions, and replaces configuration through a persisted commit-forward journal.
 A committed restore restarts exactly once even if its HTTP response disconnects during preparation

@@ -407,7 +407,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
 		await expect(page.getByRole('heading', { name: 'Review the setup' })).toBeFocused();
 		const warnings = page.locator('.quick-review-schedule-warnings');
 		await expect(warnings).toBeVisible();
-		await warnings.locator('summary').press('Enter');
+		await warnings.getByRole('button', { name: /scheduling warning/ }).press('Enter');
 		await expect(warnings.getByText(/has no playable media/)).toBeVisible();
 		expect(await warnings.evaluate((element) => {
 			const panel = element.closest('.quick-review-row')!;

@@ -26,8 +26,11 @@ for (const resource of [
 		const name = `${resource.name} after initial failure`;
 		await editor.getByLabel('Name', { exact: true }).fill(name);
 		const savedResponse = page.waitForResponse(response => response.url().endsWith(`/api/v1/${resource.path}`) && response.request().method() === 'POST');
-		await editor.getByRole('button', { name: 'Save', exact: true }).click();
-		const saved = await (await savedResponse).json();
+		await editor.getByRole('button', { name: 'Add', exact: true }).click();
+		const response = await savedResponse;
+		expect(response.ok()).toBe(true);
+		const saved = await response.json();
+		await editor.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(editor).toBeHidden();
 		await expect(page.getByRole('button', { name: resource.add, exact: true })).toBeEnabled();
 		await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
@@ -56,7 +59,8 @@ for (const resource of [
 				await route.fulfill({ status: 503, json: { message: 'Temporary outage' } });
 			}
 		});
-		await editor.getByRole('button', { name: 'Save', exact: true }).click();
+		await editor.getByRole('button', { name: 'Add', exact: true }).click();
+		await editor.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(editor).toBeHidden();
 		await expect(page.getByRole('heading', { name: resource.name, exact: true })).toBeVisible();
 		await expect(page.getByText(/Saved, but the list could not be refreshed/)).toBeVisible();
@@ -70,6 +74,7 @@ for (const resource of [
 		await editor.getByLabel('Name', { exact: true }).fill(`${resource.name} edited`);
 		await page.route(`**/api/v1/${resource.path}`, route => route.fulfill({ status: 503, json: { message: 'Temporary outage' } }));
 		await editor.getByRole('button', { name: 'Save', exact: true }).click();
+		await editor.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(editor).toBeHidden();
 		await expect(page.getByRole('heading', { name: `${resource.name} edited`, exact: true })).toBeVisible();
 		await expect(page.getByText(/Saved, but the list could not be refreshed/)).toBeVisible();
@@ -245,7 +250,9 @@ test('ignores an older credit sample failure after a newer refresh succeeds', as
 
 test('distinguishes loading, failure, and empty channels in guide-template preview', async ({ page }) => {
 	await authenticateAdministrator(page);
+	const initialChannels = page.waitForResponse(response => response.url().endsWith('/api/v1/channels') && response.ok());
 	await page.goto('/playback/guide-templates');
+	await initialChannels;
 	let release: () => void = () => {};
 	const pending = new Promise<void>((resolve) => {
 		release = resolve;

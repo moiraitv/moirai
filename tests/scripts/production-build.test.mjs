@@ -7,7 +7,6 @@ import { describe, expect, it } from 'vitest';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const exceptions = JSON.parse(readFileSync(join(root, '.nsprc'), 'utf8'));
 const advisoryId = 'GHSA-fc5q-39xc-vjpf';
 const npmCli = process.env.npm_execpath ?? realpathSync(join(dirname(process.execPath), 'npm'));
 
@@ -48,9 +47,14 @@ function auditReport(otherSeverity) {
 function runGate({ report = auditReport(), exception = {}, auditExit = 1 } = {}) {
 	const directory = mkdtempSync(join(tmpdir(), 'moirai-production-gate-'));
 	const log = join(directory, 'calls.jsonl');
-	const policy = structuredClone(exceptions);
-	policy[advisoryId].expiry = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
-	Object.assign(policy[advisoryId], exception);
+	const policy = {
+		[advisoryId]: {
+			active: true,
+			notes: 'Temporary exception for the audit fixture.',
+			expiry: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+			...exception,
+		},
+	};
 
 	try {
 		writeFileSync(join(directory, 'package.json'), '{"type":"module"}');

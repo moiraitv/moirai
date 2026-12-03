@@ -8,7 +8,7 @@ test('saves and resets the complete Playback draft including filler and fallback
 	await page.getByRole('button', { name: /^Break budget warnings/ }).click();
 	await page.getByRole('button', { name: /^Global fallback filler/ }).click();
 	const tab = page.getByRole('tabpanel', { name: /^Playback/ });
-	const warning = tab.getByRole('slider');
+	const warning = tab.getByRole('slider', { name: 'Warn when filler supplies less than (%)', exact: true });
 	const capacity = tab.getByRole('spinbutton');
 	const viewing = tab.getByRole('checkbox');
 	const save = tab.getByRole('button', { name: 'Save Playback Settings', exact: true });
@@ -62,7 +62,7 @@ test('retains Playback drafts on upload failure and retries remaining settings a
 	await page.getByRole('button', { name: /^Break budget warnings/ }).click();
 	await page.getByRole('button', { name: /^Global fallback filler/ }).click();
 	const form = page.getByRole('tabpanel', { name: /^Playback/ });
-	const warning = form.getByRole('slider');
+	const warning = form.getByRole('slider', { name: 'Warn when filler supplies less than (%)', exact: true });
 	const save = form.getByRole('button', { name: 'Save Playback Settings', exact: true });
 	await expect(warning).toHaveValue('80');
 	await warning.press('Home');

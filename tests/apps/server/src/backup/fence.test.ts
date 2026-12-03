@@ -46,6 +46,43 @@ it('drains admitted mutations, rejects new writes, and keeps delivery reads avai
 	}
 });
 
+it('captures while a read-only preview POST is pending and admits previews during capture', async () => {
+	const app = Fastify();
+	await app.register(sensible);
+	const fence = new BackupFence();
+	fence.register(app);
+	let signalStarted!: () => void;
+	let finishPreview!: () => void;
+	const started = new Promise<void>(resolve => {
+		signalStarted = resolve;
+	});
+	const pending = new Promise<void>(resolve => {
+		finishPreview = resolve;
+	});
+	app.post('/preview', { config: { backupReadOnly: true } }, async () => {
+		signalStarted();
+		await pending;
+		return {};
+	});
+	app.post('/write', async () => ({}));
+	const preview = app.inject({ method: 'POST', url: '/preview' }).then(response => response);
+	await started;
+	const capture = fence.capture();
+	try {
+		await expect(Promise.race([capture, Promise.resolve(null)])).resolves.toBeTypeOf('function');
+		expect((await app.inject({ method: 'POST', url: '/write' })).statusCode).toBe(503);
+		finishPreview();
+		expect((await preview).statusCode).toBe(200);
+		expect((await app.inject({ method: 'POST', url: '/preview' })).statusCode).toBe(200);
+	}
+	finally {
+		finishPreview();
+		await preview;
+		(await capture)();
+		await app.close();
+	}
+});
+
 it('matches encoded backup routes by their registered template and rejects delivery during maintenance', async () => {
 	const app = Fastify();
 	await app.register(sensible);

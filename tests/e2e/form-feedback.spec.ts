@@ -99,15 +99,17 @@ test('keeps loaded Settings editable when initial status fails and retries statu
 		? route.fulfill({ status: 503, json: { message: 'Status unavailable' } }) : route.continue());
 	await page.goto('/settings');
 	const capacity = page.getByRole('spinbutton', { name: /Maximum active channel sessions/ });
+	const status = page.locator('.settings-status');
+	const streams = status.getByText(/\d+\/\d+ streams active/u);
 	await expect(capacity).toHaveValue('4');
-	await expect(page.locator('.settings-status')).toContainText('Status unavailable');
-	await expect(page.locator('.settings-status strong')).toHaveCount(0);
+	await expect(status).toContainText('Status unavailable');
+	await expect(streams).toHaveCount(0);
 	await expect(page.getByRole('button', { name: 'Copy channel playlist URL' })).toHaveCount(0);
 	await capacity.fill('8');
 	failed = false;
 	await page.getByRole('button', { name: 'Refresh Status' }).click();
-	await expect(page.locator('.settings-status')).not.toContainText('Status unavailable');
-	await expect(page.locator('.settings-status strong')).toBeVisible();
+	await expect(status).not.toContainText('Status unavailable');
+	await expect(streams).toBeVisible();
 	await expect(capacity).toHaveValue('8');
 });
 
@@ -163,12 +165,13 @@ for (const channel of [false, true]) {
 			await page.getByRole('dialog').getByRole('button', { name: 'Duplicate', exact: true }).click();
 		}
 		const dialog = page.getByRole('dialog').last();
+		const save = dialog.getByRole('button', { name: channel ? 'Save' : 'Add', exact: true });
 		const width = dialog.getByRole('spinbutton', { name: /^Width/ });
 		const baselineWidth = await width.inputValue();
 		await width.fill('-1');
 		await expect(width).not.toHaveAttribute('aria-invalid');
 		await expectFieldError(width, /greater than 0/);
-		await expect(dialog.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+		await expect(save).toBeDisabled();
 		await expect(dialog.locator('.resource-editor-validation')).toBeVisible();
 		await width.fill('1.5');
 		await expect(width).toHaveAccessibleDescription(/whole number/);
@@ -214,7 +217,14 @@ for (const channel of [false, true]) {
 		}
 		await width.fill('640');
 		await depth.fill('8');
-		await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+		const [saved] = await Promise.all([
+			page.waitForResponse(response => channel
+				? response.request().method() === 'PATCH' && /\/api\/v1\/channels\/[a-f\d-]{36}$/u.test(response.url())
+				: response.request().method() === 'POST' && response.url().endsWith('/api/v1/encoding-profiles')),
+			save.click(),
+		]);
+		expect(saved.ok()).toBe(true);
+		await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(dialog).toBeHidden();
 	});
 }

@@ -1,5 +1,13 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 
+declare module 'fastify' {
+	/** Route metadata consumed by the backup mutation fence. */
+	interface FastifyContextConfig {
+		/** Allow a request that cannot change backed-up data to run during capture. */
+		backupReadOnly?: true;
+	}
+}
+
 /**
  * Drain admitted configuration mutations before capturing assets. Live reads and playback delivery
  * continue during capture; maintenance rejects all new work before services release their resources.
@@ -18,7 +26,8 @@ export class BackupFence {
 				done(app.httpErrors.serviceUnavailable('Configuration restore is restarting Moirai'));
 				return;
 			}
-			if (['GET', 'HEAD', 'OPTIONS'].includes(request.method) || route.startsWith('/api/v1/backups')) {
+			if (request.routeOptions.config.backupReadOnly || ['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+				|| route.startsWith('/api/v1/backups')) {
 				done();
 				return;
 			}

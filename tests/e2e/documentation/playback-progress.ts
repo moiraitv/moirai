@@ -66,8 +66,8 @@ test('saves playback progress values and changes guide listings without changing
 			await page.setViewportSize({ width: 1440, height: 900 });
 		}
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
-		await expect(page).toHaveURL(/\/schedules\/templates(?:\?.*)?$/);
-		expect((await read()).slots[0]!.stateScope).toBe(scope);
+		await expect.poll(async () => (await read()).slots[0]!.stateScope).toBe(scope);
+		await expect(page).toHaveURL(`/schedules/templates/${template.id}`);
 	}
 	// Guide presentation changes leave the complete playback definition intact.
 	for (const mode of ['block', 'items']) {
@@ -82,7 +82,8 @@ test('saves playback progress values and changes guide listings without changing
 			await expect(page.locator('.resolved-segment.role-primary').first()).toBeVisible();
 		}
 		await page.getByRole('button', { name: 'Save', exact: true }).click();
-		await expect(page).toHaveURL(/\/schedules\/templates(?:\?.*)?$/);
+		await expect.poll(async () => (await read()).slots[0]!.guide?.mode).toBe(mode);
+		await expect(page).toHaveURL(`/schedules/templates/${template.id}`);
 		const saved = await read();
 		expect(playbackSlots(saved)).toEqual(playbackSlots(original));
 		expect(saved.boundaries).toEqual(original.boundaries);

@@ -1,5 +1,15 @@
 import { expect, test } from '@playwright/test';
+import type { MediaServer } from '@moirai/shared';
 import { authenticateAdministrator } from './authentication';
+
+function savedPlexConnection(id: string, name: string, baseUrl: string): MediaServer {
+	return {
+		id, name, baseUrl, provider: 'plex', serverName: 'Plex', serverKey: id,
+		clientIdentifier: 'saved-client', hasCredential: true, credentialPlaceholder: 'Saved Plex token',
+		createdAt: '2026-01-15T00:00:00.000Z', updatedAt: '2026-01-15T00:00:00.000Z',
+		allowInsecureTls: false, playbackReportingEnabled: false, pathReplacements: [],
+	};
+}
 
 test('keeps insecure media-server warnings visible before connecting or signing in', async ({ page }) => {
 	await authenticateAdministrator(page);
@@ -39,10 +49,9 @@ test('requires a fresh remote library when switching saved servers after a conne
 	await authenticateAdministrator(page);
 	const first = '11111111-1111-4111-8111-111111111111';
 	const second = '22222222-2222-4222-8222-222222222222';
-	await page.route('**/api/v1/media-servers', (route) => route.fulfill({ json: [first, second].map((id, index) => ({
-		id, provider: 'plex', name: `Server ${index + 1}`, serverName: 'Plex', serverKey: id,
-		baseUrl: `https://server-${index + 1}.example`, hasAccessToken: true, allowInsecureTls: false, pathReplacements: [],
-	})) }));
+	await page.route('**/api/v1/media-servers', (route) => route.fulfill({
+		json: [savedPlexConnection(first, 'Server 1', 'https://server-1.example'), savedPlexConnection(second, 'Server 2', 'https://server-2.example')],
+	}));
 	await page.route(`**/api/v1/media-servers/${first}/probe`, (route) => route.fulfill({ json: { serverKey: first, serverName: 'Plex', libraries: [{ id: 'only-on-first', name: 'Movies A', typeKey: 'movies' }] } }));
 	await page.route(`**/api/v1/media-servers/${second}/probe`, (route) => route.fulfill({ status: 400, json: { code: 'request_failed', message: 'Synthetic server B failure', requestId: 'audit' } }));
 	await page.goto('/libraries');
@@ -65,11 +74,9 @@ test('requires a fresh remote library when switching saved servers after a conne
 test('restores the saved connection after discarding a new server draft', async ({ page }) => {
 	await authenticateAdministrator(page);
 	const id = '11111111-1111-4111-8111-111111111111';
-	await page.route('**/api/v1/media-servers', (route) => route.fulfill({ json: [{
-		id, provider: 'plex', name: 'Saved connection', serverName: 'Plex', serverKey: id,
-		baseUrl: 'https://saved.example', clientIdentifier: 'saved-client', hasAccessToken: true,
-		allowInsecureTls: false, pathReplacements: [],
-	}] }));
+	await page.route('**/api/v1/media-servers', (route) => route.fulfill({
+		json: [savedPlexConnection(id, 'Saved connection', 'https://saved.example')],
+	}));
 	await page.route(`**/api/v1/media-servers/${id}/probe`, (route) => route.fulfill({ json: { serverKey: id, serverName: 'Plex', libraries: [{ id: 'movies', name: 'Saved Movies', typeKey: 'movies' }] } }));
 	await page.goto('/libraries/new');
 	const editor = page.getByRole('dialog');

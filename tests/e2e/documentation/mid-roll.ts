@@ -26,12 +26,13 @@ test('creates guided Mid-Rolls and saves reusable assignments', async ({ page, d
 	await leaf.getByRole('combobox', { name: 'Predicate type' }).selectOption('every-nth');
 	await leaf.getByRole('spinbutton', { name: 'Point interval' }).fill('0');
 	await expect(presetEditor.getByRole('alert')).toBeVisible();
-	await expect(presetEditor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+	const add = presetEditor.getByRole('button', { name: 'Add', exact: true });
+	await expect(add).toBeDisabled();
 	await leaf.getByRole('spinbutton', { name: 'Point interval' }).fill('2');
 	await leaf.getByRole('checkbox', { name: 'Exclude', exact: true }).check();
 	await expect(presetEditor.getByRole('textbox', { name: 'Break condition' })).toHaveCount(0);
 	const created = page.waitForResponse(response => response.request().method() === 'POST' && response.url().endsWith('/api/v1/filler-presets'));
-	await presetEditor.getByRole('button', { name: 'Save', exact: true }).click();
+	await add.click();
 	const createResponse = await created;
 	expect(createResponse.ok()).toBe(true);
 	const preset = await createResponse.json();
@@ -121,19 +122,19 @@ test('keeps the guided preset editor usable at a narrow viewport', async ({ page
 	await seedSchedule(page, documentationServer.directory);
 	await page.setViewportSize({ width: 390, height: 844 });
 	await page.goto('/schedules/mid-roll-presets');
-	await page.locator('article').filter({ has: page.getByRole('heading', { name: 'Two-minute breaks', exact: true }) }).getByRole('button', { name: 'Duplicate', exact: true }).click();
+	const duplicate = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Two-minute breaks', exact: true }) }).getByRole('button', { name: 'Duplicate', exact: true });
+	await duplicate.click();
 	const editor = page.getByRole('dialog');
 	await expect(editor.getByRole('textbox', { name: 'Name', exact: true })).toBeVisible();
 	await expect.poll(() => editor.locator('.resource-editor-scroll').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
 	const lastValue = editor.locator('.mid-roll-predicate').getByRole('spinbutton', { name: 'Value', exact: true }).last();
 	await lastValue.fill('180');
 	await expect(lastValue).toHaveValue('180');
-	await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeInViewport();
+	await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeInViewport();
 	await page.keyboard.press('Escape');
-	const confirmation = page.getByRole('alertdialog');
-	await expect(confirmation).toBeVisible();
-	await confirmation.getByRole('button', { name: 'Discard', exact: true }).click();
 	await expect(editor).toBeHidden();
+	await duplicate.click();
+	await expect(lastValue).toHaveValue('180');
 });
 
 test('configures all filler types and captures clock and random budgets', { tag: '@docs-screenshot' }, async ({ page, documentationServer }) => {
@@ -210,12 +211,18 @@ test('switches combined filler types by keyboard and keeps a narrow assignment i
 	expect(dimensions.right).toBeLessThanOrEqual(390);
 });
 
-test('excludes Sequence Programs from filler defaults, slot overrides, and fallback', async ({ page, documentationServer }) => {
+test('offers Sequences and excludes External Media in filler defaults, slot overrides, and fallback', async ({ page, documentationServer }) => {
 	const { channel, program, template, requestHeaders } = await seedSchedule(page, documentationServer.directory);
 	const response = await page.request.post('/api/v1/programs', { headers: requestHeaders, data: { name: 'A Sequence',
 		config: { type: 'sequence', repeat: true, entries: [{ id: crypto.randomUUID(), programId: program.id, count: 1 }] } } });
 	expect(response.ok()).toBe(true);
 	const sequence = await response.json();
+	const externalResponse = await page.request.post('/api/v1/programs', { headers: requestHeaders, data: {
+		name: 'External media', sourceUrl: 'https://media.example.test/feature.mp4',
+		config: { type: 'external-media', sourceType: 'http-file', durationMs: 60_000 },
+	} });
+	expect(externalResponse.ok()).toBe(true);
+	const external = await externalResponse.json();
 	await page.goto(`/schedules/templates/${template.id}`);
 	const editor = resourceEditor(page, 'template');
 	const defaults = editor.getByRole('group', { name: 'Template default filler', exact: true });
@@ -224,8 +231,9 @@ test('excludes Sequence Programs from filler defaults, slot overrides, and fallb
 		await defaults.getByRole('radio', { name: new RegExp(`^${label} `) }).check();
 		await defaults.getByRole('checkbox').check();
 		const source = defaults.getByRole('combobox', { name: 'Source Program', exact: true });
-		await expect(source.locator(`option[value="${sequence.id}"]`)).toHaveCount(0);
-		await expect(source).toHaveValue((await source.locator('option').first().getAttribute('value'))!);
+		await expect(source.locator(`option[value="${external.id}"]`)).toHaveCount(0);
+		await source.selectOption(sequence.id);
+		await expect(source).toHaveValue(sequence.id);
 		await defaults.getByRole('checkbox').uncheck();
 	}
 	await editor.locator('.template-timeline').press('Enter');
@@ -235,8 +243,9 @@ test('excludes Sequence Programs from filler defaults, slot overrides, and fallb
 		await slot.getByRole('radio', { name: new RegExp(`^${label} `) }).check();
 		await slot.getByRole('combobox', { name: 'Mode', exact: true }).selectOption('configured');
 		const source = slot.getByRole('combobox', { name: 'Source Program', exact: true });
-		await expect(source.locator(`option[value="${sequence.id}"]`)).toHaveCount(0);
-		await expect(source).toHaveValue((await source.locator('option').first().getAttribute('value'))!);
+		await expect(source.locator(`option[value="${external.id}"]`)).toHaveCount(0);
+		await source.selectOption(sequence.id);
+		await expect(source).toHaveValue(sequence.id);
 		await slot.getByRole('combobox', { name: 'Mode', exact: true }).selectOption('inherit');
 	}
 	expect((await page.request.put(`/api/v1/channels/${channel.id}/schedule`, { headers: requestHeaders, data: { defaultTemplateId: template.id } })).ok()).toBe(true);
@@ -245,15 +254,21 @@ test('excludes Sequence Programs from filler defaults, slot overrides, and fallb
 	for (const label of labels) {
 		await channelDefaults.getByRole('radio', { name: new RegExp(`^${label} `) }).check();
 		await channelDefaults.getByRole('checkbox').check();
-		await expect(channelDefaults.getByRole('combobox', { name: 'Source Program', exact: true }).locator(`option[value="${sequence.id}"]`)).toHaveCount(0);
+		const source = channelDefaults.getByRole('combobox', { name: 'Source Program', exact: true });
+		await expect(source.locator(`option[value="${external.id}"]`)).toHaveCount(0);
+		await source.selectOption(sequence.id);
+		await expect(source).toHaveValue(sequence.id);
 		await channelDefaults.getByRole('checkbox').uncheck();
 	}
 	const fallback = page.locator('#channel-default-filler');
 	await fallback.getByRole('checkbox').check();
-	await expect(fallback.getByRole('combobox', { name: 'Program', exact: true }).locator(`option[value="${sequence.id}"]`)).toHaveCount(0);
+	const fallbackSource = fallback.getByRole('combobox', { name: /^Program(?: |$)/u });
+	await expect(fallbackSource.locator(`option[value="${external.id}"]`)).toHaveCount(0);
+	await fallbackSource.selectOption(sequence.id);
+	await expect(fallbackSource).toHaveValue(sequence.id);
 	await page.route('**/api/v1/scheduling/overview', async route => {
 		const response = await route.fetch();
-		await route.fulfill({ json: { ...await response.json(), programs: [sequence] } });
+		await route.fulfill({ json: { ...await response.json(), programs: [external] } });
 	});
 	await page.goto(`/schedules/templates/${template.id}`);
 	await expect(defaults.getByRole('checkbox')).toBeDisabled();

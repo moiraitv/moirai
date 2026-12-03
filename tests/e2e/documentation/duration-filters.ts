@@ -15,15 +15,17 @@ async function applyDuration(page: Page): Promise<void> {
 
 test('persists duration bounds in programs and applies them in Quick Setup', async ({ page, documentationServer }) => {
 	const { libraryId, sequenceProgramIds } = await seedSchedule(page, documentationServer.directory);
+	const editor = resourceEditor(page, 'program');
+	const savedProgramUrl = /\/schedules\/programs\/[a-f\d-]{36}(?:\?.*)?$/u;
 	await page.goto('/schedules/programs/new');
-	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Duration query');
+	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Duration query');
 	await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(libraryId);
 	await expect(page.locator('.quick-query-carousel-item').first()).toBeVisible();
 	await applyDuration(page);
 	await expect(page.getByText('Duration: 0h 0m 0s–25h 0m 0s', { exact: true })).toBeVisible();
-	await page.getByRole('button', { name: 'Save', exact: true }).click();
-	await expect(page.getByRole('dialog')).toBeHidden();
-	await page.getByRole('link', { name: 'Duration query', exact: true }).click();
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page).toHaveURL(savedProgramUrl);
+	await page.reload();
 	await page.getByRole('button', { name: 'Configure Filters', exact: true }).click();
 	await expect(page.getByRole('group', { name: 'Duration', exact: true }).getByRole('group', { name: 'To', exact: true }).getByRole('textbox', { name: 'Hours', exact: true })).toHaveValue('25');
 	await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -33,13 +35,14 @@ test('persists duration bounds in programs and applies them in Quick Setup', asy
 	await page.goto('/schedules/programs/new');
 	await page.getByRole('radio', { name: /^Similar Items/ }).check();
 	await page.getByLabel('Source Program', { exact: true }).selectOption(sequenceProgramIds[1]!);
-	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Duration similarity');
-	await page.locator('.similarity-library-filters summary').click();
+	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Duration similarity');
+	const additionalFilters = editor.getByRole('button', { name: /^Additional filters/ });
+	await additionalFilters.click();
 	await applyDuration(page);
-	await page.getByRole('button', { name: 'Save', exact: true }).click();
-	await expect(page.getByRole('dialog')).toBeHidden();
-	await page.getByRole('link', { name: 'Duration similarity', exact: true }).click();
-	await expect(page.locator('.similarity-library-filters summary')).toContainText('Duration: 0h 0m 0s–25h 0m 0s');
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page).toHaveURL(savedProgramUrl);
+	await page.reload();
+	await expect(additionalFilters).toContainText('Duration: 0h 0m 0s–25h 0m 0s');
 	await page.getByRole('button', { name: 'Close program editor', exact: true }).click();
 
 	await page.goto('/quick');

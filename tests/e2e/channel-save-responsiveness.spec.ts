@@ -46,6 +46,13 @@ for (const { asset, navigating } of [{ asset: 'fallback', navigating: false }, {
 			else {
 				await page.goto('/channels?new=1');
 			}
+			if (navigating) {
+				await page.evaluate(() => {
+					Storage.prototype.setItem = () => {
+						throw new Error('Storage unavailable');
+					};
+				});
+			}
 			const editor = resourceEditor(page, 'channel');
 			await editor.getByRole('textbox', { name: 'Number', exact: true }).fill('988');
 			await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('Responsive creation');
@@ -59,7 +66,7 @@ for (const { asset, navigating } of [{ asset: 'fallback', navigating: false }, {
 			}
 			await expect(editor.getByRole('button', { name: 'Add', exact: true })).toBeEnabled();
 			if (navigating) {
-				await page.goBack();
+				await page.evaluate(() => history.back());
 				await page.getByRole('alertdialog').getByRole('button', { name: 'Save', exact: true }).click();
 			}
 			else {

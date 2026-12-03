@@ -46,6 +46,14 @@ function revealPreview(): void {
 		behavior: 'instant' });
 }
 
+/** Wait for the browser to finish expanding the preview before using its scroll range. */
+async function revealExpandedPreview(result: Element): Promise<void> {
+	await Promise.allSettled(result.getAnimations().map(animation => animation.finished));
+	if (result.isConnected && previewVisible.value) {
+		revealPreview();
+	}
+}
+
 /** Refresh the bounded video sample while retaining the selected video when it remains available. */
 async function load(): Promise<void> {
 	const request = ++loadSequence;
@@ -161,7 +169,7 @@ onBeforeUnmount(() => {
 				</div>
 			</template>
 		</template>
-		<Transition name="credit-preview-reveal" @after-enter="revealPreview">
+		<Transition name="credit-preview-reveal" @after-enter="revealExpandedPreview">
 			<div v-if="previewVisible" class="credit-preview-result">
 				<div class="credit-preview-result-content">
 					<div ref="previewFrame" class="credit-preview-frame" :aria-busy="rendering">

@@ -9,7 +9,7 @@ test('retains independent settings drafts across keyboard tab switches and prote
 	const dataSources = page.getByRole('tab', { name: /^Data Sources/ });
 	const backups = page.getByRole('tab', { name: /^Backups/ });
 	const dataSourcesPanel = page.getByRole('tabpanel', { name: /^Data Sources/ });
-	const apiKey = dataSourcesPanel.getByLabel('API Key', { exact: false });
+	const apiKey = dataSourcesPanel.getByRole('region', { name: 'AI Providers' }).getByLabel('API Key');
 	const capacity = page.getByRole('spinbutton', { name: /^Maximum active channel sessions/ });
 	const saved = await capacity.inputValue();
 	await capacity.fill(saved === '6' ? '7' : '6');
@@ -21,7 +21,7 @@ test('retains independent settings drafts across keyboard tab switches and prote
 	await page.keyboard.press('ArrowRight');
 	await expect(dataSources).toBeFocused();
 	await expect(dataSources).toHaveAttribute('aria-selected', 'true');
-	await expect(dataSourcesPanel.getByRole('heading', { level: 2 })).toHaveText(['AI Providers', 'Weather Sources']);
+	await expect(dataSourcesPanel.getByRole('heading', { level: 2 })).toHaveText(['AI Providers', 'Intro/Credit Markers', 'Weather Sources']);
 	await apiKey.fill('draft-key-for-tab-test');
 	await expect(dataSources).toHaveAccessibleName(/Unsaved changes/);
 	await dataSources.focus();

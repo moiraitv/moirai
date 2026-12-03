@@ -82,10 +82,12 @@ test('checks channel identity while typing and keeps mobile editor actions compa
 	const remove = editor.getByRole('button', { name: 'Delete Channel', exact: true });
 	const save = editor.getByRole('button', { name: 'Save', exact: true });
 	await expect(remove).toBeVisible();
+	await expect(save.getByText('Save', { exact: true })).toBeVisible();
+	await expect(save).toBeInViewport();
 	const removeBox = await remove.boundingBox();
 	const saveBox = await save.boundingBox();
 	expect(removeBox?.width).toBe(44);
-	expect(saveBox?.width).toBe(44);
+	expect(saveBox!.width).toBeGreaterThanOrEqual(64);
 	expect(removeBox?.y).toBe(saveBox?.y);
 	await editor.getByRole('button', { name: 'Reset', exact: true }).click();
 	await expect(editor.getByRole('button', { name: 'Confirm Reset', exact: true })).toHaveAttribute('aria-pressed', 'true');

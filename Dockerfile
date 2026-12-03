@@ -1,6 +1,6 @@
 FROM node:24.22.1-bookworm-slim AS dependency-base
 ENV npm_config_nodedir=/usr/local
-ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip
+ENV ONNXRUNTIME_NODE_INSTALL=skip
 WORKDIR /app
 RUN apt-get update || { \
         echo >&2 'APT update failed. If repository signatures are invalid, check Docker disk space with "docker system df" on the host.'; \
@@ -32,7 +32,8 @@ FROM dependency-base AS runtime-dependencies
 # The embedding worker uses CPU inference. Keep the ONNX binaries for this image's architecture.
 RUN npm ci --omit=dev --workspace=@moirai/server \
     && mkdir -p apps/server/node_modules \
-    && ort_binaries=node_modules/onnxruntime-node/bin/napi-v3 \
+    && ort_package=$(node -p 'require("node:module").createRequire(require.resolve("@huggingface/transformers")).resolve("onnxruntime-node/package.json")') \
+    && ort_binaries="$(dirname "$ort_package")/bin/napi-v6" \
     && ort_target="$ort_binaries/linux/$(node -p 'process.arch')" \
     && test -f "$ort_target/onnxruntime_binding.node" \
     && find "$ort_binaries" -mindepth 2 -maxdepth 2 -type d ! -path "$ort_target" -exec rm -r {} +

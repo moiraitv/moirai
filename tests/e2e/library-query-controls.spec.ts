@@ -24,8 +24,10 @@ test('preserves Library Query ordering and limit controls while semantic program
 		await page.getByRole('combobox', { name: 'Direction', exact: true }).selectOption('desc');
 		await page.getByRole('spinbutton', { name: 'Limit', exact: true }).fill('12');
 		const savedResponse = page.waitForResponse((result) => result.url().endsWith('/programs') && result.request().method() === 'POST');
-		await page.getByRole('button', { name: 'Save', exact: true }).click();
-		const saved = await (await savedResponse).json();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		const save = await savedResponse;
+		expect(save.ok()).toBe(true);
+		const saved = await save.json();
 		programId = saved.id;
 		expect(saved.config.source).toMatchObject({ type: 'library-query', sort: { type: 'release-date', direction: 'desc' }, itemLimit: 12 });
 		await page.goto(`/schedules/programs/${programId}`);

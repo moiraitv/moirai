@@ -59,9 +59,9 @@ test('capture current source in an isolated seeded application, without publishi
 	await page.goto('/settings');
 	await expect(page.getByRole('heading', { name: 'Playback capacity' })).toBeVisible();
 	await evidence(page, 'settings');
-	for (const tab of ['AI', 'Backups']) {
+	for (const [tab, scene] of [['Data Sources', 'settings-ai'], ['Backups', 'settings-backups']] as const) {
 		await page.getByRole('tab', { name: tab, exact: true }).click();
-		await evidence(page, `settings-${tab.toLowerCase()}`);
+		await evidence(page, scene);
 	}
 	await page.goto('/channels');
 	await page.getByRole('button', { name: 'Edit Moonrise Classics', exact: true }).click();

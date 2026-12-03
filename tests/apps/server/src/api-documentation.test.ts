@@ -212,9 +212,19 @@ const EXPECTED_HTTP_OPERATIONS = [
 	'deleteCustomGraphicsLayer',
 	'testCustomGraphicsLayer',
 	'previewCustomGraphicsLayerLayout',
+	'getBackgroundActivity',
+	'getIntroCreditMarkerSettings',
+	'saveIntroCreditMarkerSettings',
+	'getMediaIntroCreditMarkers',
+	'refreshMediaIntroCreditMarkers',
+	'clearMediaIntroCreditMarkers',
+	'getProgramIntroCreditMarkerCounts',
+	'refreshProgramIntroCreditMarkers',
+	'clearProgramIntroCreditMarkers',
 ].sort();
 
 const EXPECTED_EVENT_TYPES = [
+	'background-activity.changed',
 	'embeddings.changed',
 	'channel.changed',
 	'library.changed',

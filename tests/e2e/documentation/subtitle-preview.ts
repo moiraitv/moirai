@@ -268,8 +268,13 @@ test('subtitle preview coalesces draft edits and pauses invalid or collapsed che
 	await expect(preview.locator('.subtitle-preview-result')).toContainText('No eligible track matches.');
 
 	// Collapsing cancels a queued edit; reopening applies the latest valid settings.
-	await page.getByRole('radio', { name: 'Forced only', exact: true }).check();
-	await disclosure.click();
+	const forced = await page.getByRole('radio', { name: 'Forced only', exact: true }).elementHandle();
+	await disclosure.evaluate(async (button, radio) => {
+		(radio as HTMLInputElement).click();
+		// Flush Vue's queued update before closing in the same browser task.
+		await Promise.resolve();
+		(button as HTMLButtonElement).click();
+	}, forced);
 	await page.waitForTimeout(SUBTITLE_PREVIEW_UPDATE_DELAY_MS + 150);
 	expect(submitted).toHaveLength(2);
 	await disclosure.click();

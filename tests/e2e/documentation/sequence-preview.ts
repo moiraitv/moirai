@@ -82,11 +82,14 @@ test('creates and previews a Sequence without crypto.randomUUID', async ({ page,
 	});
 	await page.goto('/schedules/programs/new');
 	await page.getByRole('radio', { name: /^Sequence/u }).check();
-	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('HTTP Sequence');
+	const editor = resourceEditor(page, 'program');
+	await editor.getByRole('textbox', { name: 'Name', exact: true }).fill('HTTP Sequence');
 	await page.getByRole('button', { name: 'Add Step', exact: true }).click();
 	await page.locator('.sequence-entry select').first().selectOption(sequenceProgramIds[0]!);
 	await expect(page.locator('.sequence-guide-segment').first()).toBeAttached();
-	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await editor.getByRole('button', { name: 'Add', exact: true }).click();
+	await expect(page).toHaveURL(/\/schedules\/programs\/[a-f\d-]{36}(?:\?.*)?$/u);
+	await editor.getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(page).toHaveURL(/\/schedules\/programs(?:\?.*)?$/);
 	await page.getByRole('button', { name: /^HTTP Sequence/ }).click();
 	await expect(page.locator('.program-inspector .sequence-guide-segment').first()).toBeAttached();

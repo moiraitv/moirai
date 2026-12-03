@@ -24,7 +24,7 @@ test('opens Graphics below Filler and edits a protected example through visual a
 	await expect(examples).toHaveCount(graphicsExampleIds.length);
 	await expect(examples.getByRole('heading')).toHaveText([
 		'Corner Watermark', 'Now Playing & Up Next', 'Channel ID', 'Animated Corner Bug', 'Live Clock', 'Upcoming Ticker',
-		'Current Conditions', 'Seven-Day Forecast',
+		'Current Conditions', 'Seven-Day Forecast', 'Fade out to black', 'Fade in from black',
 	]);
 	await expect(examples.locator('.graphics-monitor-still')).toHaveCount(graphicsExampleIds.length);
 	await expect(examples.filter({ hasText: 'Channel ID' }).locator('.graphics-canvas')).toContainText('Moirai TV');
@@ -643,6 +643,11 @@ test('selects, positions, and reorders layers and previews the resulting draft',
 	await expect(editor.getByRole('img', { name: 'Frame rendered by Next' })).toBeHidden();
 	await expect(editor.getByRole('button', { name: 'Preview', exact: true })).toBeFocused();
 
+	await page.evaluate(() => {
+		Storage.prototype.setItem = () => {
+			throw new Error('Storage unavailable');
+		};
+	});
 	await page.keyboard.press('Escape');
 	const confirmation = page.getByRole('alertdialog');
 	await expect(confirmation).toBeVisible();

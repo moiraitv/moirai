@@ -133,12 +133,14 @@ it.each(['date-added', 'manual'] as const)('saves and reloads an empty %s AI pro
 it.each(['absent', 'empty', 'legacy'] as const)('continues a pre-upgrade AI cursor with %s exclusions after an edit and restart', async mode => {
 	const f = await fixture(4);
 	try {
-		const original = await f.repository.createProgram(programCreateSchema.parse({ name: 'AI cursor', config: {
+		const { id } = await f.repository.createProgram(programCreateSchema.parse({ name: 'AI cursor', config: {
 			type: 'content', strategy: { type: 'sequential' }, source: { type: 'ai', libraryId: f.library.id,
 				prompt: 'Movies', itemIds: f.ids, sort: { type: 'manual', itemIds: f.ids },
 				...(mode === 'absent' ? {} : { excludedItemIds: mode === 'empty' ? [] : [randomUUID()] }) },
 		} }));
-		if (original.config.type !== 'content' || original.config.source.type !== 'ai') {
+		f.reopen();
+		const original = await f.repository.getProgram(id);
+		if (original?.config.type !== 'content' || original.config.source.type !== 'ai') {
 			throw new Error('Expected an AI Program');
 		}
 		const old: SelectionStateRecord = { consumerKey: f.key, updatedAt: original.updatedAt,

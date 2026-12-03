@@ -65,8 +65,8 @@ async function beforeRestore(): Promise<boolean> {
 			<template #data-sources>
 				<div class="settings-tab-editor" data-disclosure-layout>
 					<AiSettingsPanel @dirty="dirty.ai = $event" @saving="saving.ai = $event" @attention="attention.ai = $event" @saved="message = $event" />
-					<IntroCreditMarkerSettingsPanel @dirty="dirty.markers = $event" @saving="saving.markers = $event" @saved="message = $event" />
-					<DataSourcesSettingsPanel @dirty="dirty.dataSources = $event" @saving="saving.dataSources = $event" @attention="attention.dataSources = $event" @saved="message = $event" />
+					<IntroCreditMarkerSettingsPanel data-disclosure-item @dirty="dirty.markers = $event" @saving="saving.markers = $event" @saved="message = $event" />
+					<DataSourcesSettingsPanel data-disclosure-item @dirty="dirty.dataSources = $event" @saving="saving.dataSources = $event" @attention="attention.dataSources = $event" @saved="message = $event" />
 				</div>
 			</template>
 			<template #backups><BackupSettingsPanel :before-restore="beforeRestore" @dirty="dirty.backups = $event" @saving="saving.backups = $event" @attention="attention.backups = $event" @restoring="restoring = true" @saved="message = $event" /></template>

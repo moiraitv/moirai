@@ -1,10 +1,18 @@
 import { resourceEditor } from './resource-editor';
-import { expect } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { test } from './documentation/fixture';
 import { seedLibrary, seedSchedule } from './documentation/seed';
 import { authenticateAdministrator } from './authentication';
 import { randomUUID } from 'node:crypto';
 import { segmentFadePresetIds } from '@moirai/shared';
+
+async function disableDraftStorage(page: Page): Promise<void> {
+	await page.evaluate(() => {
+		Storage.prototype.setItem = () => {
+			throw new Error('Storage unavailable');
+		};
+	});
+}
 
 test('creates libraries in a protected modal with reset, error recovery, and contextual help', async ({ page, documentationServer }) => {
 	await authenticateAdministrator(page);
@@ -22,8 +30,8 @@ test('creates libraries in a protected modal with reset, error recovery, and con
 	await expect(name).toHaveValue('');
 	await name.fill('Created library');
 	await dialog.getByRole('button', { name: 'Close library editor' }).click();
-	await page.getByRole('alertdialog').getByRole('button', { name: /Cancel/ }).click();
-	await expect(page.locator('.confirmation-modal-backdrop')).toHaveCount(0);
+	await expect(dialog).toBeHidden();
+	await page.getByRole('button', { name: 'Add Library', exact: true }).first().click();
 	await expect(name).toHaveValue('Created library');
 	await dialog.getByLabel('Path Moirai scans').fill(documentationServer.directory);
 	await page.route('**/api/v1/libraries', route => route.request().method() === 'POST' ? route.fulfill({ status: 503, json: { message: 'Creation unavailable' } }) : route.continue());
@@ -35,8 +43,9 @@ test('creates libraries in a protected modal with reset, error recovery, and con
 	await page.keyboard.press('Escape');
 	await expect(name).toHaveValue('Created library');
 	await dialog.getByRole('button', { name: 'Add and Scan' }).click();
+	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 	await expect(dialog).toBeHidden();
-	await expect(page.getByRole('link', { name: 'Open library Created library' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Created library', level: 1, exact: true })).toBeVisible();
 });
 
 test('presents catalog introductions as styled guide content in Help', async ({ page }) => {
@@ -95,6 +104,7 @@ test('loads usage for the header count, retries, and guards navigation between p
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 	await page.screenshot({ path: 'test-results/batch4-usage-mobile.png' });
 	await page.setViewportSize({ width: 1440, height: 900 });
+	await disableDraftStorage(page);
 	await dialog.getByRole('textbox', { name: /^Name/ }).fill('Unsaved program');
 	await dialog.getByRole('link', { name: 'Owner sequence' }).click();
 	await page.getByRole('alertdialog').getByRole('button', { name: /Cancel/ }).click();
@@ -144,6 +154,7 @@ for (const dirtyOwner of ['template', 'channel schedule'] as const) {
 		}
 		await page.goto(`/schedules/channels/${channel.id}`);
 		const schedule = page.getByRole('dialog', { name: 'Channel schedule editor', exact: true });
+		await disableDraftStorage(page);
 		let editor;
 		if (dirtyOwner === 'template') {
 			await schedule.getByRole('button', { name: 'Edit Evening Cinema Day', exact: true }).click();
@@ -158,7 +169,7 @@ for (const dirtyOwner of ['template', 'channel schedule'] as const) {
 		await editor.getByRole('button', { name: /^Used by/ }).click();
 		await editor.getByRole('link', { name: 'Other channel', exact: true }).click();
 		const confirmation = page.getByRole('alertdialog');
-		await expect(confirmation).toContainText(`Leave this ${dirtyOwner} without saving`);
+		await expect(confirmation).toContainText(`Save this ${dirtyOwner} before leaving?`);
 		await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await expect(page.locator('.confirmation-modal-backdrop')).toHaveCount(0);
 		await expect(page).toHaveURL(new RegExp(`/schedules/channels/${channel.id}$`));
@@ -195,6 +206,7 @@ test('dismisses the nested program after accepted usage navigation between templ
 	await page.goto(`/schedules/templates/${template.id}`);
 	await page.locator('.template-slot-fields').getByRole('button', { name: /^Edit / }).first().click();
 	const program = page.locator('.schedule-editor-modal');
+	await disableDraftStorage(page);
 	await program.getByRole('textbox', { name: /^Name/ }).fill('Unsaved nested program');
 	await program.getByRole('button', { name: /^Used by/ }).click();
 	await program.getByRole('link', { name: 'Destination template', exact: true }).click();
@@ -301,9 +313,10 @@ for (const nested of [false, true]) {
 		}
 		await page.screenshot({ path: `test-results/program-layout-${nested ? 'nested' : 'standalone'}.png` });
 		await page.setViewportSize({ width: 390, height: 600 });
-		await expect(editor.getByRole('textbox', { name: /^Name/ })).toBeHidden();
+		const mainColumn = editor.locator('.program-editor-main');
+		await expect(mainColumn).toBeHidden();
 		await editor.getByRole('button', { name: /^Used by/ }).click();
-		await expect(editor.getByRole('textbox', { name: /^Name/ })).toBeVisible();
+		await expect(mainColumn).toBeVisible();
 		const mobileRail = (await editor.locator('.program-editor-rail').boundingBox())!;
 		const mobileMain = (await editor.locator('.program-editor-main').boundingBox())!;
 		expect(mobileMain.y).toBeGreaterThanOrEqual(mobileRail.y + mobileRail.height - 1);
@@ -454,8 +467,9 @@ test('fits channel schedule time ranges within tablet condition rows', async ({ 
 		for (const field of [starts, ends]) {
 			const bounds = (await field.boundingBox())!;
 			const label = (await field.locator('..').boundingBox())!;
+			const controlHeight = await field.evaluate(input => parseFloat(getComputedStyle(input).getPropertyValue('--control-height')));
 			expect(bounds.width).toBeLessThanOrEqual(label.width);
-			expect(bounds.height).toBe(42);
+			expect(bounds.height).toBe(controlHeight);
 		}
 		await page.screenshot({ path: `test-results/schedule-time-range-${width}.png`, animations: 'disabled' });
 	}
@@ -481,8 +495,9 @@ test('fits library date filters within tablet and phone fields', async ({ page, 
 			for (const date of await dates.all()) {
 				const bounds = (await date.boundingBox())!;
 				const parent = (await date.locator('..').boundingBox())!;
+				const controlHeight = await date.evaluate(input => parseFloat(getComputedStyle(input).getPropertyValue('--control-height')));
 				expect(bounds.width).toBeLessThanOrEqual(parent.width);
-				expect(bounds.height).toBe(42);
+				expect(bounds.height).toBe(controlHeight);
 			}
 			await page.screenshot({ path: `test-results/library-date-${width}-${populated}.png`, animations: 'disabled' });
 		}
@@ -519,7 +534,7 @@ for (const cached of [false, true]) {
 		await expect(cached
 			? page.getByRole('button', { name: 'Edit Cached channel', exact: true })
 			: page.getByRole('heading', { name: 'No channels configured', exact: true })).toBeVisible();
-		await page.locator('.primary-nav a[href="/playback/encoding-profiles"]').click();
+		await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Playback', exact: true }).click();
 		await page.getByRole('button', { name: 'View', exact: true }).first().click();
 		await page.getByRole('button', { name: /^Used by/ }).click();
 		refreshing = true;

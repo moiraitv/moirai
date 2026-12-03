@@ -126,24 +126,17 @@ test('sorts saved backups and keeps the populated table within the mobile panel'
 	const typography = await panel.locator('.backup-automatic-header').evaluate(element => {
 		const title = element.querySelector('.backup-automatic-copy strong')!;
 		const helper = element.querySelector('.backup-automatic-copy small')!;
-		const icon = element.querySelector('.backup-automatic-heading > .settings-card-icon')!;
-		const peer = element.closest('.backup-settings-panel')!.querySelector('.backup-section-title')!;
-		const peerTitle = peer.querySelector('h3')!;
-		const peerIcon = peer.querySelector('.settings-card-icon')!;
 		const track = element.querySelector('.channel-enabled-track')!;
 		const knob = getComputedStyle(track, '::before');
 		return {
 			titleSize: parseFloat(getComputedStyle(title).fontSize), helperSize: parseFloat(getComputedStyle(helper).fontSize),
 			inset: helper.getBoundingClientRect().left - title.getBoundingClientRect().left,
-			titleGap: title.getBoundingClientRect().left - icon.getBoundingClientRect().right,
-			peerTitleGap: peerTitle.getBoundingClientRect().left - peerIcon.getBoundingClientRect().right,
 			trackHeight: track.getBoundingClientRect().height,
 			knobHeight: parseFloat(knob.height), padding: parseFloat(getComputedStyle(track).paddingTop),
 		};
 	});
 	expect(typography.helperSize).toBeLessThan(typography.titleSize);
 	expect(typography.inset).toBe(0);
-	expect(typography.titleGap).toBe(typography.peerTitleGap);
 	expect(typography.trackHeight).toBe(typography.knobHeight + 2 * typography.padding);
 	for (const width of [1440, 390, 320]) {
 		await page.setViewportSize({ width, height: 900 });

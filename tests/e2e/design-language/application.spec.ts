@@ -7,6 +7,7 @@ import { authenticateAdministrator } from '../authentication';
 
 test('aligns contextual help with headings or editor footer actions', async ({ page, documentationServer }, testInfo) => {
 	const { libraryId, mediaIds, channel } = await seedSchedule(page, documentationServer.directory);
+	await page.emulateMedia({ reducedMotion: 'reduce' });
 	const routes: (string | { path: string; open: string })[] = ['/', '/quick', '/channels', '/schedules/programs', '/schedules/templates', '/schedules/channels', '/filler/pre-rolls', '/filler/mid-rolls', '/filler/post-rolls', '/filler/tail-fillers', '/playback/encoding-profiles', '/playback/credit-templates', '/playback/guide-templates', '/libraries', `/libraries/${libraryId}`, `/libraries/${libraryId}/items/${mediaIds[0]}`, '/guide', '/account', '/logs', '/settings/playback', '/settings/data-sources', '/settings/backups', '/libraries/new', `/libraries/${libraryId}/settings`, '/schedules/programs/new', '/schedules/templates/new', `/schedules/channels/${channel.id}`, `/channels/${channel.id}`, '/playback/encoding-profiles/new', '/playback/credit-templates/new', '/playback/guide-templates/new', '/filler/pre-rolls/new', '/filler/mid-rolls/new', '/filler/post-rolls/new', '/filler/tail-fillers/new', { path: '/quick', open: 'Movie Channel' }];
 	for (const width of [1440, 390, 320]) {
 		await page.setViewportSize({ width, height: 1000 });
@@ -222,6 +223,7 @@ test('keeps reviewed Sequence confirmation geometry and production overlay behav
 
 test('retains the grouped library filter and compact feed-copy actions', async ({ page, documentationServer, context }) => {
 	const { libraryId } = await seedSchedule(page, documentationServer.directory);
+	await page.emulateMedia({ reducedMotion: 'reduce' });
 	await page.goto(`/libraries/${libraryId}`);
 	await page.getByRole('button', { name: 'Filter media', exact: true }).click();
 	const filter = page.getByRole('dialog', { name: 'Filter media', exact: true });
