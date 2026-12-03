@@ -1,4 +1,7 @@
-import { graphicsAssignmentSchema } from './graphics.js';
+import { graphicsAssignmentSchema, segmentTransitionsSchema, type SegmentTransitionEdges } from './graphics.js';
+import { scheduleSlotSchema } from './schedule-slot.js';
+export { scheduleSlotSchema, startEligibilitySchema, type ScheduleSlot, type StartEligibility } from './schedule-slot.js';
+import { introCreditSkippingSchema } from './intro-credit-markers.js';
 import { compareEpisodeOrder } from './episode-order.js';
 import { MAX_MEDIA_DURATION_MILLISECONDS, SECONDS_PER_SCHEDULING_DAY } from './time.js';
 export { MAX_MEDIA_DURATION_MILLISECONDS, SECONDS_PER_SCHEDULING_DAY } from './time.js';
@@ -9,9 +12,9 @@ export { eligibleSequenceEntries, sequenceEntrySchema, sequenceOrderingSchema, s
 	type SequenceEntry, type SequenceOrdering, type SequencePreview } from './sequence-config.js';
 export type { ChannelTimelineMaterializationStatus, TimelineMaterializationHealth } from './timeline-status.js';
 export type { FillerCycle, SelectionStateRecord, SelectionStateValue } from './selection-state.js';
-import { fillerAssignmentSchema, slotFillerAssignmentSchema, type FillerSettings } from './filler-presets.js';
-import { fillerConfigSchema, slotFillerSchema } from './filler.js';
-import { midRollConfigSchema, slotMidRollSchema, type MidRollSettings, type MediaChapter, type TimelineAiring } from './mid-roll.js';
+import { fillerAssignmentSchema, type FillerSettings } from './filler-presets.js';
+import { fillerConfigSchema } from './filler.js';
+import { midRollConfigSchema, type MidRollSettings, type MediaChapter, type TimelineAiring } from './mid-roll.js';
 export * from './filler.js';
 export * from './mid-roll.js';
 export * from './ai-selection.js';
@@ -20,7 +23,7 @@ import { z } from 'zod';
 import { contentExclusionsSchema, excludedItemIdsSchema, validateAiSourceExclusions } from './item-exclusions.js';
 import { MAX_EXPLICIT_MEDIA_GROUPS, MAX_EXPLICIT_MEDIA_ITEMS } from './media-limits.js';
 export { MAX_EXPLICIT_MEDIA_GROUPS, MAX_EXPLICIT_MEDIA_ITEMS } from './media-limits.js';
-import { slotGuideSchema, type GuideEntry } from './guide.js';
+import type { GuideEntry } from './guide.js';
 import { subtitlePreferencesSchema } from './subtitles.js';
 import type { MediaAvailability, SourceAvailability } from './index.js';
 import {
@@ -359,6 +362,7 @@ export const similarityProgramConfigSchema = z.object({
 	hardExclusions: z.array(z.string().trim().min(1).max(100)).max(30)
 		.transform((values) => [...new Map(values.map((value) => [value.toLocaleLowerCase('en-US'), value])).values()]).optional(),
 	graphicsAssignment: graphicsAssignmentSchema.optional(),
+	introCreditSkipping: introCreditSkippingSchema.optional(),
 	subtitlePreferences: subtitlePreferencesSchema.optional(),
 	audioPreferences: audioPreferencesSchema.optional(),
 });
@@ -386,6 +390,7 @@ export const externalMediaProgramConfigSchema = z.object({
 	resolverId: z.uuid().optional(),
 	durationMs: z.number().int().positive().max(MAX_MEDIA_DURATION_MILLISECONDS).optional(),
 	graphicsAssignment: graphicsAssignmentSchema.optional(),
+	introCreditSkipping: z.never().optional(),
 	audioPreferences: z.never().optional(),
 	subtitlePreferences: z.never().optional(),
 }).refine(config => (config.sourceType === 'http-file') === (config.durationMs !== undefined), {
@@ -400,6 +405,7 @@ export const programConfigSchema = z.discriminatedUnion('type', [
 	z.object({
 		type: z.literal('content'),
 		graphicsAssignment: graphicsAssignmentSchema.optional(),
+		introCreditSkipping: introCreditSkippingSchema.optional(),
 		subtitlePreferences: subtitlePreferencesSchema.optional(),
 		audioPreferences: audioPreferencesSchema.optional(),
 		source: contentSourceSchema,
@@ -576,54 +582,6 @@ export interface ProgramItemAdditionResult {
 	alreadySelectedCount: number;
 }
 
-/** Validate the start eligibility contract at runtime. */
-export const startEligibilitySchema = z.discriminatedUnion('type', [
-	z.object({ type: z.literal('require-fit') }),
-	z.object({ type: z.literal('allow-truncate') }),
-	z.object({ type: z.literal('allow-overrun') }),
-	z.object({
-		type: z.literal('within-drift'),
-		maxDriftSeconds: z.number().int().min(0).max(SECONDS_PER_SCHEDULING_DAY),
-	}),
-]);
-/** Shared wire contract for start eligibility. */
-export type StartEligibility = z.infer<typeof startEligibilitySchema>;
-
-/** Validate the schedule slot contract at runtime. */
-export const scheduleSlotSchema = z
-	.object({
-		id: z.uuid(),
-		startSeconds: z
-			.number()
-			.int()
-			.min(0)
-			.max(SECONDS_PER_SCHEDULING_DAY - 1),
-		programId: z.uuid().nullable(),
-		graphicsAssignment: graphicsAssignmentSchema.optional(),
-		stateScope: z.enum(['persistent', 'occurrence']).default('persistent'),
-		guide: slotGuideSchema.optional(),
-		startEligibility: startEligibilitySchema.default({ type: 'require-fit' }),
-		filler: slotFillerSchema.default({ mode: 'inherit' }),
-		midRoll: slotMidRollSchema.optional(),
-		preRoll: slotFillerAssignmentSchema.optional(), postRoll: slotFillerAssignmentSchema.optional(),
-	})
-	.superRefine((slot, context) => {
-		for (const kind of ['preRoll', 'midRoll', 'postRoll'] as const) {
-			if (slot.programId === null && slot[kind]?.mode === 'configured') {
-				context.addIssue({ code: 'custom', path: [kind], message: 'A no-program slot cannot configure item filler' });
-			}
-		}
-		if (slot.programId === null && slot.filler.mode !== 'disabled') {
-			context.addIssue({
-				code: 'custom',
-				path: ['filler'],
-				message: 'A no-program slot must disable slot filler',
-			});
-		}
-	});
-/** Shared wire contract for schedule slot. */
-export type ScheduleSlot = z.infer<typeof scheduleSlotSchema>;
-
 /** Validate the schedule boundary contract at runtime. */
 export const scheduleBoundarySchema = z
 	.object({
@@ -666,6 +624,8 @@ export interface ScheduleBoundary extends Omit<
 /** Validate the schedule template create contract at runtime. */
 export const scheduleTemplateCreateSchema = z.object({
 	graphicsAssignment: graphicsAssignmentSchema.optional(),
+	introCreditSkipping: introCreditSkippingSchema.optional(),
+	fillerTransitions: segmentTransitionsSchema.optional().describe('Inherited filler transitions. Send an empty object to restore inheritance on both sides.'),
 	name: z.string().trim().min(1).max(120),
 	period: z.literal('day').default('day'),
 	defaultFiller: fillerConfigSchema.nullable().default(null),
@@ -929,6 +889,9 @@ export interface ChannelScheduleLayer extends Omit<
 /** Validate the channel schedule config contract at runtime. */
 export const channelScheduleConfigSchema = z.object({
 	graphicsAssignment: graphicsAssignmentSchema.optional(),
+	introCreditSkipping: introCreditSkippingSchema.optional(),
+	fillerTransitions: segmentTransitionsSchema.optional().describe('Default transitions for pre-roll, mid-roll, post-roll, and tail filler.'),
+	fallbackFillerTransitions: segmentTransitionsSchema.optional().describe('Independent transitions for channel fallback filler.'),
 	avoidCrossChannelDuplicates: z.boolean().optional().describe('Prefer non-overlapping items on other channels for non-sequential selections. Enabled when omitted.'),
 	generationSeed: z.uuid().optional().describe('Server-managed randomness for unseeded programs; preserved on schedule saves.'),
 	defaultTemplateId: z.uuid().nullable().default(null),
@@ -1149,6 +1112,8 @@ export interface TimelineSegment {
 	fillerPresetId?: string | undefined;
 	/** Filler stage for generated previews; stored timeline reads may omit it. */
 	fillerStage?: 'pre-roll' | 'mid-roll' | 'post-roll' | 'tail' | 'fallback' | undefined;
+	/** Author decisions attached to the realized boundaries, before physical playout slicing. */
+	transitionEdges?: SegmentTransitionEdges | undefined;
 	channelId: string;
 	scheduleLayerId: string | null;
 	templateId: string;

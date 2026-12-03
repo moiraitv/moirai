@@ -1,0 +1,57 @@
+.background-activity {
+	margin-bottom: 32px;
+
+	h3 {
+		margin: 16px 0 8px;
+		font-size: 0.95rem;
+	}
+
+	.notice {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 12px;
+	}
+}
+
+.background-activity-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.background-activity-row {
+	align-items: center;
+
+	.grow {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	a {
+		text-decoration: underline;
+		text-underline-offset: 0.18em;
+	}
+
+	progress {
+		display: block;
+		width: min(100%, 150px);
+		height: 6px;
+		margin-top: 8px;
+		accent-color: currentColor;
+	}
+
+	time {
+		flex-shrink: 0;
+		font-size: 0.8rem;
+	}
+}
+
+.background-activity-idle {
+	margin: 0;
+	color: var(--muted);
+}
+
+.background-activity-more {
+	margin-top: 10px;
+}

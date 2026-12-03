@@ -68,8 +68,11 @@ function validateScheduleTemplates(sqlite: Database.Database): void {
 		scheduleTemplateCreateSchema.parse({
 			...template,
 			graphicsAssignment: template.graphicsAssignment ?? undefined,
+			introCreditSkipping: template.introCreditSkipping ?? undefined,
+			fillerTransitions: template.fillerTransitions ?? undefined,
 			slots: slots.filter(slot => slot.templateId === template.id)
-				.map(slot => ({ ...slot, graphicsAssignment: slot.graphicsAssignment ?? undefined })),
+				.map(slot => ({ ...slot, graphicsAssignment: slot.graphicsAssignment ?? undefined,
+					introCreditSkipping: slot.introCreditSkipping ?? undefined, fillerTransitions: slot.fillerTransitions ?? undefined })),
 			boundaries: boundaries.filter(boundary => boundary.templateId === template.id),
 		});
 	}

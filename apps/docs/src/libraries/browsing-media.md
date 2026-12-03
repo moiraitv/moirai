@@ -21,6 +21,8 @@ When browsing by title, select a letter above the catalog to jump to that sectio
 
 ![An indexed media library](/screenshots/library-catalog.png)
 
+## Filtering
+
 The filter editor can require a primary genre, include a genre, or exclude a genre and apply facts such as actors, directors, ratings, and dates when those values exist in the source metadata. An empty result means nothing matches the whole active filter; it does not mean the library is empty.
 
 ![Filter media editor showing genre controls](/screenshots/library-filters.png)
@@ -39,6 +41,8 @@ Use **Duration → From** and **To** to filter by playback length. Enter hours, 
 
 Music-video libraries also offer **Artist** and **Album** filters. Artist matches any credited artist or the parent artist; Album matches album metadata or the parent album. Both accept part of a name, ignoring case.
 
+## View Details
+
 Hover over a media card or focus it with the keyboard for a quick preview. On touch-screen devices, use the eye button in the upper-left corner of the card.
 
 Open an item to inspect its artwork, plot, credits, source paths, subtitles, and technical playback details. Missing information usually means it was absent from the NFO file or media probe.
@@ -47,9 +51,21 @@ The subtitle inventory shows each track once, with its recorded title (or **Unti
 
 ![Indexed media details](/screenshots/media-item.png)
 
+## Intro and Credits
+
+Open **Advanced** in a movie or episode’s file details to see cached **Intro** and **Credits** blocks. Below the timeline, each marker type shows its time ranges and the provider or detection method that found them. A gap between credit blocks can mark footage that plays, such as a post-credit scene.
+
+![The Advanced section showing a shared intro and credits timeline, matching methods, timestamps, and the refresh and clear controls](/screenshots/media-item-markers.png)
+
+Choose **Refresh markers** to look up or detect both types again. Choose **Clear cached intro and credit markers** to remove the cached results. Already scheduled airings keep their cuts.
+
+## Used By
+
 Open **Used by** at the right edge of the item page to see programs that select it directly or currently match it through a library query. **Playing at** lists current and upcoming showings on channel schedules, with channel names and start/end times. Content with pre-roll, mid-roll, or post-roll filler appears once for its full airing, including the breaks. Filler items have their own individual showings.
 
 ![Media usage and realized showings](/screenshots/media-item-usage.png)
+
+## Content Selection
 
 Selection mode lets you choose shows, seasons, artists, or albums and add them to a new or existing selected-groups program. For example, open a show, choose **Select groups**, select seasons 1–8, then choose **Add Selected**. Name a new program and leave **Playback order** set to **Sequential** to play only those seasons in episode order. Newly indexed episodes within the selected seasons join automatically.
 

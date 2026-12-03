@@ -63,13 +63,13 @@ Pre-roll, mid-roll, post-roll, tail, and channel fallback retain independent pro
 
 Open **Filler → Mid-Rolls** to create or edit a mid-roll preset. Along with its budget, choose where breaks are allowed. The built-in **Two-minute breaks** preset supplies up to 120 seconds of whole filler clips at each allowed break; **One-item breaks** plays one complete clip. Both leave at least ten minutes before the first break and between allowed breaks, plus at least two minutes of content after a break.
 
-Videos with usable chapter boundaries use those points. Otherwise, **Timed fallback interval (seconds)** sets possible breaks at regular intervals. A rule that excludes every chapter point does not switch to timed breaks.
+Videos with usable chapter boundaries use those points. Otherwise, **Timed fallback interval (seconds)** sets possible breaks at regular intervals in the source video. Moirai omits break points inside or at the edge of a skipped range. A rule that excludes every chapter point does not switch to timed breaks.
 
 ![Break conditions checking elapsed time, spacing, and remaining content](/screenshots/mid-roll-predicate.png)
 
 Choose **All conditions** when every rule must match, or **Any condition** when at least one must match. Use **Condition** to add a rule or **Group** to combine rules. **Exclude** reverses a rule: a point that would match is excluded instead.
 
-- **Numeric comparison** checks content time, progress, or point counts. Time excludes filler, progress uses percentages, and point numbers start at one. **Since Last Accepted Break** measures content time since the previous point that passed all the break rules, or since the video started if none has passed yet.
+- **Numeric comparison** checks content time, progress, or point counts. Time and progress use the footage that will play, excluding filler and skipped intros or credits. Point numbers start at one. **Since Last Accepted Break** measures content time since the previous point that passed all the break rules, or since the video started if none has passed yet.
 - **Every Nth point** picks regularly numbered points. An interval of two with a remainder of zero picks points 2, 4, 6, and so on.
 - **Chapter title** matches the name of the chapter ending at that point, including capitalization. Timed points have no chapter title.
 - **Always** allows every point, unless **Exclude** is checked.

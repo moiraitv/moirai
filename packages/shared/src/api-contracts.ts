@@ -1,4 +1,5 @@
 import { timelineAiringSchema } from './mid-roll.js';
+export * from './background-activity.js';
 import { SEMANTIC_HISTORY_LIMIT, MAX_SIMILARITY_QUANTITY, PROGRAM_PREVIEW_ITEM_LIMIT, semanticProgramConfigSchema } from './scheduling.js';
 import { z } from 'zod';
 import { guideEntrySchema } from './guide.js';

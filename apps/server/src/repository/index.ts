@@ -1,3 +1,4 @@
+import { IntroCreditMarkerRepository } from './intro-credit-markers.js';
 import { GraphicsRepository } from './graphics.js';
 import { FillerPresetRepository } from './filler-presets.js';
 import { MediaServerRepository } from './media-servers.js';
@@ -167,6 +168,7 @@ export class Repository extends LibraryRepository {
 	/** Authentication persistence exposed to the cross-cutting authentication service. */
 	readonly authentication: AuthenticationRepository;
 	private readonly catalog: MediaCatalogRepository;
+	readonly introCreditMarkers: IntroCreditMarkerRepository;
 	private readonly channels: ChannelRepository;
 	private readonly scheduling: SchedulingRepository;
 	private readonly settings: SettingsRepository;
@@ -189,6 +191,7 @@ export class Repository extends LibraryRepository {
 		this.creditTemplates = new CreditTemplateRepository(database);
 		this.guideTemplates = new GuideTemplateRepository(database);
 		this.catalog = new MediaCatalogRepository(database);
+		this.introCreditMarkers = new IntroCreditMarkerRepository(database);
 		this.channels = new ChannelRepository(database);
 		this.scheduling = new SchedulingRepository(database, readOnlyPreferences);
 		this.settings = new SettingsRepository(database);
@@ -319,6 +322,11 @@ export class Repository extends LibraryRepository {
 	/** List channels in channel-number order. */
 	async listChannels(): Promise<Channel[]> {
 		return this.channels.listChannels();
+	}
+
+	/** Read authored marker policies for the scheduled channels together. */
+	listChannelIntroCreditSkipping() {
+		return this.channels.listChannelIntroCreditSkipping();
 	}
 
 	/** Return a channel by identifier. */

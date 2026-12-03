@@ -1,13 +1,23 @@
 ---
 id: settings.data-sources
 title: Data Sources
-description: Connect AI and weather providers for content selection and scheduled graphics.
+description: Connect data providers for content selection, schedule markers, and graphics.
 contextual: true
 ---
 
 # Data Sources
 
-Open **Settings → Data Sources** to configure [AI Providers](/settings/ai#ai-provider) for content selection and weather sources for channel graphics.
+Open **Settings → Data Sources** to configure [AI Providers](/settings/ai#ai-provider) for content selection, intro and credit marker lookups for schedules, and weather sources for channel graphics.
+
+## Intro/Credit Markers {#intro-credit-markers}
+
+When an airing is set to [skip intros or credits](/scheduling/templates#skip-intros-and-credits), Moirai checks IntroDB.app first for missing markers. TheIntroDB.org is enabled as a second source by default and accepts an optional account API key for higher lookup limits. Leave the key blank to keep a saved key, or select **Remove saved API key** to return to anonymous lookups.
+
+For Plex, Jellyfin, and Emby shows, synchronize the library to import the series IDs used for marker lookups. If the series listing fails during a sync, Moirai keeps the saved IDs for shows it already knows and continues syncing episodes. When the marker providers have no match, Moirai can check embedded chapters and analyze files it can read under an on-disk library’s **Scan root** or through a media server’s [folder mapping](/libraries/managing-libraries).
+
+Local visual credit detection requires text spread across the frame. When local analysis finds only subtitle-like text, Moirai keeps that part of the video.
+
+Moirai only sends the identifiers, episode numbers, and runtime needed to find matching timestamps.
 
 ## Weather Sources {#weather-sources}
 

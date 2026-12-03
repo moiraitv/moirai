@@ -12,7 +12,7 @@ const helpId = useId();
 
 <template>
 	<FormDisclosure v-model:open="open" class="channel-scheduling-settings">
-		<template #summary><strong>Advanced scheduling</strong><ChevronDown class="form-disclosure-chevron" :size="20" aria-hidden="true" /></template>
+		<template #summary><strong class="form-disclosure-copy">Advanced scheduling</strong><ChevronDown class="form-disclosure-chevron" :size="20" aria-hidden="true" /></template>
 		<label class="channel-duplicate-toggle">
 			<input type="checkbox" :disabled="disabled" :checked="enabled !== false" :aria-describedby="helpId" @change="enabled = ($event.target as HTMLInputElement).checked" />
 			<span>Avoid simultaneous duplicates on other channels</span>

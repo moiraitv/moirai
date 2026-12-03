@@ -1,3 +1,4 @@
+import type { IntroCreditMarkerSettings, IntroCreditMarkerSettingsUpdate, MediaIntroCreditMarkers, ProgramMarkerClear, ProgramMarkerProgress, ProgramMarkerRefresh } from '@moirai/shared';
 import type { GraphicsPreset } from '@moirai/shared';
 import { loadWorkerGuide, GuideWorkerError, clearWorkerGuide } from './guide-worker';
 import type { AnyFillerPreset, AnyFillerPresetCreate, FillerKind } from '@moirai/shared';
@@ -8,7 +9,7 @@ import type { ExternalResolver, ExternalResolverCreate, ExternalResolverSummary,
 import { aiGenerationSchema, type AiGeneration, type AiGenerationRequest } from '@moirai/shared';
 import type { AiContentSelectionRequest, AiContentSelectionResponse, AiStatus, AiSettingsSave, AiSettingsStatus, AiProvider, SequencePreview } from '@moirai/shared';
 import type { ProgramConfig, SchedulingProgramStatus } from '@moirai/shared';
-import type { ProgramCatalogQuery, ProgramCatalogResult, ProgramInspection } from '@moirai/shared/api-contracts';
+import type { BackgroundActivitySnapshot, ProgramCatalogQuery, ProgramCatalogResult, ProgramInspection } from '@moirai/shared/api-contracts';
 import type { ProgramGroupAddition, ProgramGroupAdditionResult } from '@moirai/shared';
 import type { MediaAirings, ResourceUsage, ResourceUsageKind } from '@moirai/shared';
 import type { EncodingProfile, EncodingProfileCreate } from '@moirai/shared';
@@ -279,6 +280,14 @@ async function uploadFallbackFiller(url: string, file: File): Promise<FallbackFi
 
 /** Module-level api value for api. */
 export const api = {
+	introCreditMarkerSettings: () => request<IntroCreditMarkerSettings>('/api/v1/data-sources/intro-credit-markers'),
+	saveIntroCreditMarkerSettings: (input: IntroCreditMarkerSettingsUpdate) => request<IntroCreditMarkerSettings>('/api/v1/data-sources/intro-credit-markers', { method: 'PUT', body: JSON.stringify(input) }),
+	mediaIntroCreditMarkers: (id: string, signal?: AbortSignal) => request<MediaIntroCreditMarkers>(`/api/v1/media/${encodeURIComponent(id)}/intro-credit-markers`, { ...(signal ? { signal } : {}) }),
+	refreshMediaIntroCreditMarkers: (id: string) => request<{ id: string }>(`/api/v1/media/${encodeURIComponent(id)}/intro-credit-markers/refresh`, { method: 'POST' }),
+	clearMediaIntroCreditMarkers: (id: string) => request<void>(`/api/v1/media/${encodeURIComponent(id)}/intro-credit-markers`, { method: 'DELETE' }),
+	programIntroCreditMarkerCounts: (id: string, signal: AbortSignal) => request<ProgramMarkerProgress>(`/api/v1/programs/${encodeURIComponent(id)}/intro-credit-markers`, { signal }),
+	refreshProgramIntroCreditMarkers: (id: string) => request<ProgramMarkerRefresh>(`/api/v1/programs/${encodeURIComponent(id)}/intro-credit-markers/refresh`, { method: 'POST' }),
+	clearProgramIntroCreditMarkers: (id: string) => request<ProgramMarkerClear>(`/api/v1/programs/${encodeURIComponent(id)}/intro-credit-markers`, { method: 'DELETE' }),
 	graphicsPresets: () => request<GraphicsPreset[]>('/api/v1/graphics/presets'),
 	channelGraphicsIssue: (id: string) => request<{ issue: string | null }>(`/api/v1/channels/${id}/graphics-issue`),
 	mediaAirings: (id: string, page = 1) => request<MediaAirings>(`/api/v1/media/${id}/airings?page=${page}&pageSize=20`),
@@ -357,6 +366,10 @@ export const api = {
 		}),
 	capabilities: () => request<AppCapabilities>('/api/v1/capabilities'),
 	dataConflicts: () => request<DataConflictReport>('/api/v1/status/conflicts'),
+	backgroundActivity: (signal: AbortSignal) => request<BackgroundActivitySnapshot>(
+		'/api/v1/system/background-activity',
+		{ cache: 'no-store', signal },
+	),
 	logs: (query: LogQuery = {}) => {
 		const params = new URLSearchParams();
 		for (const [key, value] of Object.entries(query)) {

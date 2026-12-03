@@ -61,7 +61,7 @@ COPY --from=build --chown=ersatztv:ersatztv /app/apps/web/dist ./apps/web/dist
 COPY --from=build --chown=ersatztv:ersatztv /app/apps/docs/dist ./apps/web/dist/help
 COPY --from=build --chown=ersatztv:ersatztv /app/drizzle ./drizzle
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y fontconfig \
+    && apt-get install --no-install-recommends -y fontconfig libchromaprint-tools \
     && rm -rf /var/lib/apt/lists/* \
     && usermod --shell /bin/bash ersatztv \
     && mkdir -p /data /backups /home/ersatztv \

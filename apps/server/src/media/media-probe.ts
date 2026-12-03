@@ -6,7 +6,7 @@ import { MAX_MEDIA_DURATION_MILLISECONDS, MAX_MID_ROLL_POINTS, type MediaChapter
 import { resourceErrorCode, type ResourcePressureCoordinator } from '../operations/resource-pressure.js';
 import { inspectBlackTail, type BlackTailTarget } from './black-tail.js';
 import { primaryVideoStream } from './video-stream.js';
-import { openSourceFile } from './source-file.js';
+import { openSourceFile, type OpenedSourceFile } from './source-file.js';
 
 /** Probe contract version included in cache identities. */
 export const MEDIA_PROBE_VERSION = 11;
@@ -16,6 +16,24 @@ const MAX_PROBE_OUTPUT_BYTES = 256 * 1024;
 const MAX_PROBE_STREAMS = 64;
 /** Child descriptor reserved for validated media input without colliding with development IPC. */
 const MEDIA_INPUT_DESCRIPTOR = 4;
+
+/** Request measured playback properties on every probe, including fallback attempts. */
+const PLAYBACK_PROBE_FIELDS = [
+	'format=duration,format_name',
+	'stream=index,codec_type,codec_name,width,height,channels,duration,start_time',
+	'stream_disposition=default,forced,hearing_impaired,comment,visual_impaired,attached_pic',
+];
+
+/** Preserve track metadata on the ordinary chapter fallback before dropping arbitrary tags. */
+const METADATA_PROBE_FIELDS = [...PLAYBACK_PROBE_FIELDS,
+	'format_tags=title,artist,album_artist,album,track,disc,date,year,genre', 'stream_tags'].join(':');
+
+/** Retry only output overflow, first dropping chapters and then requesting bounded playback fields. */
+const PROBE_FIELD_ATTEMPTS = [
+	`${METADATA_PROBE_FIELDS}:chapter=start_time,end_time:chapter_tags=title`,
+	METADATA_PROBE_FIELDS,
+	[...PLAYBACK_PROBE_FIELDS, 'stream_tags=language,LANGUAGE,duration,DURATION'].join(':'),
+];
 
 /** Return whether ffprobe reports the seekable descriptor input protocol required by Moirai. */
 function supportsDescriptorInput(output: string): boolean {
@@ -378,46 +396,7 @@ export class MediaProbe {
 			signal?.throwIfAborted();
 			const source = await openSourceFile(scanRoot, file);
 			try {
-				const args = [
-					'-v',
-					'error',
-					'-show_entries',
-					'format=duration,format_name:format_tags=title,artist,album_artist,album,track,disc,date,year,genre:stream=index,codec_type,codec_name,width,height,channels,duration,start_time:stream_tags:stream_disposition=default,forced,hearing_impaired,comment,visual_impaired,attached_pic:chapter=start_time,end_time:chapter_tags=title',
-					'-of',
-					'json',
-					'-fd',
-					String(MEDIA_INPUT_DESCRIPTOR),
-					'fd:',
-				];
-				let output: string;
-				let omittedChapters = false;
-				try {
-					output = await this.run(args, signal, source.handle.fd);
-				}
-				catch (error) {
-					if (!(error instanceof ProbeOutputLimitError)) {
-						throw error;
-					}
-
-					// Keep usable playback facts when optional chapter output exceeds the same hard cap.
-					if (signal?.aborted) {
-						throw new MediaProbeError('cancelled', 'Media probe was cancelled');
-					}
-					const retry = args.map(arg => arg.replace(':chapter=start_time,end_time:chapter_tags=title', ''));
-					// Child reads share the descriptor offset; reopen and revalidate before retrying.
-					const retrySource = await openSourceFile(scanRoot, file);
-					try {
-						if (retrySource.stat.dev !== source.stat.dev || retrySource.stat.ino !== source.stat.ino
-							|| retrySource.stat.size !== source.stat.size || retrySource.stat.mtimeMs !== source.stat.mtimeMs) {
-							throw new MediaProbeError('probe-failed', 'Media file changed between probe attempts');
-						}
-						output = await this.run(retry, signal, retrySource.handle.fd);
-					}
-					finally {
-						await retrySource.handle.close();
-					}
-					omittedChapters = true;
-				}
+				const { output, omittedChapters } = await this.readMediaFacts(scanRoot, file, source, signal);
 				const result = parseMediaProbeOutput(output, source.stat.size);
 				if (omittedChapters) {
 					result.chapters = [];
@@ -445,6 +424,39 @@ export class MediaProbe {
 		finally {
 			this.release();
 		}
+	}
+
+	/** Keep the output cap on every attempt and reopen the same file before reducing requested fields. */
+	private async readMediaFacts(root: string, file: string, source: OpenedSourceFile, signal?: AbortSignal): Promise<{ output: string; omittedChapters: boolean }> {
+		for (const [attempt, fields] of PROBE_FIELD_ATTEMPTS.entries()) {
+			if (signal?.aborted) {
+				throw new MediaProbeError('cancelled', 'Media probe was cancelled');
+			}
+
+			// Child reads share the descriptor offset, so each retry needs a fresh descriptor.
+			const input = attempt === 0 ? source : await openSourceFile(root, file);
+			try {
+				if (input !== source && (input.stat.dev !== source.stat.dev || input.stat.ino !== source.stat.ino
+					|| input.stat.size !== source.stat.size || input.stat.mtimeMs !== source.stat.mtimeMs)) {
+					throw new MediaProbeError('probe-failed', 'Media file changed between probe attempts');
+				}
+
+				const output = await this.run(['-v', 'error', '-show_entries', fields, '-of', 'json',
+					'-fd', String(MEDIA_INPUT_DESCRIPTOR), 'fd:'], signal, input.handle.fd);
+				return { output, omittedChapters: attempt > 0 };
+			}
+			catch (error) {
+				if (!(error instanceof ProbeOutputLimitError)) {
+					throw error;
+				}
+			}
+			finally {
+				if (input !== source) {
+					await input.handle.close();
+				}
+			}
+		}
+		throw new ProbeOutputLimitError();
 	}
 
 	/** Share the bounded probe queue with full-frame tail inspection during background scans. */

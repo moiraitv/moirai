@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { MediaPart, MediaServerPathReplacement, MediaSubtitleTrack } from '@moirai/shared';
+import type { MediaExternalId, MediaPart, MediaServerPathReplacement, MediaSubtitleTrack } from '@moirai/shared';
 import { catalogSortTitle, MAX_MEDIA_DURATION_MILLISECONDS, remotePlaybackReference } from '@moirai/shared';
 import { chapterInputExceedsLimit, normalizeMediaChapters } from '../media/chapters.js';
 import { mediaProbeFingerprint, type MediaProbe, type MediaProbeResult } from '../media/media-probe.js';
@@ -18,6 +18,7 @@ import { assessDurationHealth, type TailInspector } from '../scanner/media-durat
 import { discoverSidecarSubtitles, embeddedSubtitleTracks } from '../scanner/subtitles.js';
 import type { ScanIssue } from '@moirai/shared';
 import { localPathForRemote } from './paths.js';
+import { remoteSeriesConflicts } from './series-conflicts.js';
 import type { RemoteMediaItem, RemotePart, RemoteStream } from './items.js';
 
 /** Provider image path stored in artwork columns and fetched with the server credential. */
@@ -52,7 +53,6 @@ export async function buildRemoteCatalog(input: {
 	const groups = new Map<string, DiscoveredGroup>();
 	const items: DiscoveredItem[] = [];
 	const issues: ScanIssue[] = [];
-	const showIds = new Map<string, string[]>();
 	const seenIds = new Set<string>();
 	for (const remote of input.items) {
 		input.signal?.throwIfAborted();
@@ -76,15 +76,6 @@ export async function buildRemoteCatalog(input: {
 			const show = ensureShow(input.libraryId, groups, remote);
 			const season = ensureSeason(input.libraryId, groups, show, remote);
 			built.groupId = season?.id ?? show.id;
-			const externalId = remote.externalIds.find((entry) => entry.provider === 'tvdb' || entry.provider === 'imdb');
-			if (externalId && remote.kind === 'episode') {
-				const key = `${externalId.provider}:${externalId.value}`;
-				const paths = showIds.get(key) ?? [];
-				if (!paths.includes(show.title)) {
-					paths.push(show.title);
-				}
-				showIds.set(key, paths);
-			}
 		}
 
 		items.push(built);
@@ -95,22 +86,7 @@ export async function buildRemoteCatalog(input: {
 	if (musicVideos.length > 0) {
 		groupLooseMusicVideos(input.libraryId, groups, musicVideos);
 	}
-	const conflicts: CatalogConflictObservation[] = [];
-	for (const [key, paths] of showIds) {
-		if (paths.length < 2) {
-			continue;
-		}
-
-		const [provider, externalId] = key.split(':');
-		conflicts.push({
-			conflictKey: `show-external-id:${key}`,
-			kind: 'show-external-id',
-			provider: provider ?? '',
-			externalId: externalId ?? '',
-			paths,
-			message: `More than one show uses ${provider} id ${externalId}`,
-		});
-	}
+	const conflicts = remoteSeriesConflicts(groups.values());
 
 	// Include every final persisted field so metadata-only changes refresh without a new provider etag.
 	for (const item of items) {
@@ -244,6 +220,7 @@ async function buildItem(
 		technicalMetadata: {
 			...primary,
 			parts: technicalParts,
+			...(!multipart && located[0]?.fileFingerprint ? { mappedFileFingerprint: located[0].fileFingerprint } : {}),
 		},
 		seasonNumber: remote.seasonNumber,
 		episodeNumber: remote.episodeNumber,
@@ -483,7 +460,10 @@ function ensureShow(libraryId: string, groups: Map<string, DiscoveredGroup>, rem
 		sortTitle: catalogSortTitle(show.title),
 		year: show.year,
 		plot: show.plot,
-		metadata: { artworkFingerprint: createHash('sha256').update(`${poster ?? ''}:${fanart ?? ''}`).digest('hex') },
+		metadata: {
+			...(show.externalIds !== undefined && { externalIds: normalizedSeriesIds(show.externalIds) }),
+			artworkFingerprint: createHash('sha256').update(`${poster ?? ''}:${fanart ?? ''}`).digest('hex'),
+		},
 		artworkRelativePath: poster,
 		posterRelativePath: poster,
 		landscapeRelativePath: null,
@@ -491,6 +471,23 @@ function ensureShow(libraryId: string, groups: Map<string, DiscoveredGroup>, rem
 	};
 	groups.set(stableKey, created);
 	return created;
+}
+
+/** Keep canonical series lookup IDs and collapse duplicate values from the provider. */
+function normalizedSeriesIds(entries: RemoteMediaItem['externalIds']): MediaExternalId[] {
+	const ids = new Map<string, MediaExternalId>();
+	for (const { provider, value } of entries) {
+		const canonical = value.trim().toLowerCase();
+		const valid = provider === 'imdb' ? /^tt\d{7,10}$/u.test(canonical)
+			: (provider === 'tmdb' || provider === 'tvdb') && /^[1-9]\d{0,8}$/u.test(canonical);
+		if (valid) {
+			const key = `${provider}:${canonical}`;
+			if (!ids.has(key)) {
+				ids.set(key, { provider, value: canonical, isDefault: ids.size === 0 });
+			}
+		}
+	}
+	return [...ids.values()];
 }
 
 /** Create or reuse the season group under a show. */

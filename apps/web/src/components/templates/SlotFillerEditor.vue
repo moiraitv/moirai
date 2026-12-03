@@ -2,7 +2,7 @@
 import { defaultMidRollConfig, defaultFillerAssignment, type FillerKind, type SlotFillerAssignment, type SchedulingProgram } from '@moirai/shared';
 import FillerAssignmentEditor from '../schedules/FillerAssignmentEditor.vue';
 
-const props = defineProps<{ modelValue: SlotFillerAssignment | undefined; programs: SchedulingProgram[]; kind?: FillerKind; heading?: string }>();
+const props = defineProps<{ modelValue: SlotFillerAssignment | undefined; programs: SchedulingProgram[]; kind?: FillerKind; heading?: string; summary?: string }>();
 const emit = defineEmits<{
 	'update:modelValue': [value: SlotFillerAssignment];
 	'edit-program': [programId: string];
@@ -24,6 +24,7 @@ function mode(value: string): void {
 <template>
 	<fieldset class="mid-roll-slot-mode">
 		<legend>{{ heading ?? 'Slot mid-roll' }}</legend>
+		<p v-if="summary" class="filler-stage-summary" aria-live="polite">{{ summary }}</p>
 		<label><span>Mode</span>
 			<select :value="modelValue?.mode ?? 'inherit'" @change="mode(($event.target as HTMLSelectElement).value)">
 				<option value="inherit">Inherit template/channel</option>

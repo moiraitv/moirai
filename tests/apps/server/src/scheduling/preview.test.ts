@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
 	BUILTIN_GUIDE_TEMPLATE, defaultFillerAssignment, programCreateSchema, channelCreateSchema, channelScheduleDraftPreviewSchema, quickChannelSetupCreateSchema, scheduleTemplateCreateSchema, timelineDraftPreviewSchema,
-	guideTemplatePreviewResultSchema, mergeProgramMetadata, SECONDS_PER_SCHEDULING_DAY, type ScheduleGuide,
+	guideTemplatePreviewResultSchema, mergeProgramMetadata, SECONDS_PER_SCHEDULING_DAY, segmentFadePresetIds, type ScheduleGuide,
 } from '@moirai/shared';
 import { timelinePreviewSchema, quickChannelSetupPreviewResultSchema } from '@moirai/shared/api-contracts';
 import { createDatabase } from '@server/db/index.js';
@@ -162,6 +162,83 @@ it('rejects a draft with a missing base program even when a conditional program 
 		channelId: f.channel.id, startDate: '2026-09-19', days: 1, schedule,
 	} })).rejects.toThrow('Direct schedule program');
 }, 20_000);
+
+it('uses cached markers in channel and template previews with the appropriate inheritance', async () => {
+	const f = await setup();
+	const [item] = f.repository.introCreditMarkers.media([f.ids[0]!]);
+	f.repository.introCreditMarkers.store(item!, 'intro', 'introdb.app', [{ start: 0, end: 25 }]);
+	f.repository.introCreditMarkers.store(item!, 'credits', 'introdb.app', [{ start: 21550, end: 21600 }]);
+	await f.repository.updateChannel(f.channel.id, { introCreditSkipping: { intro: 'skip' } });
+	const request = await channel(f);
+	const draft = (await f.repository.getScheduleTemplate(request.input.schedule.defaultTemplateId!))!;
+	const saved = await f.repository.setChannelSchedule(f.channel.id, { ...request.input.schedule, introCreditSkipping: { credits: 'skip' } });
+	request.input = channelScheduleDraftPreviewSchema.parse({ ...request.input, schedule: saved });
+	const firstPrimary = (preview: { segments: Array<{ role: string; sourceStartSeconds: number; sourceFinishSeconds: number | null }> }) => {
+		const segment = preview.segments.find(item => item.role === 'primary')!;
+		return [segment.sourceStartSeconds, segment.sourceFinishSeconds];
+	};
+	const templateRequest = timelineDraftPreviewSchema.parse({ startDate: request.input.startDate, days: 1, template: draft });
+	const scoped = await schedulingRead(f.repository, { kind: 'template', timeZone: 'UTC',
+		input: { ...templateRequest, channelId: f.channel.id } });
+	const standalone = await schedulingRead(f.repository, { kind: 'template', timeZone: 'UTC', input: templateRequest });
+	const persisted = await schedulingRead(f.repository, { kind: 'persisted', timeZone: 'UTC',
+		id: f.channel.id, input: { startDate: request.input.startDate, days: 1 } });
+	expect(firstPrimary(await f.workers.preview(request))).toEqual([25, 21550]);
+	expect(firstPrimary(JSON.parse(scoped.body))).toEqual([25, 21550]);
+	expect(firstPrimary(JSON.parse(persisted.body))).toEqual([25, 21550]);
+	expect(firstPrimary(JSON.parse(standalone.body))).toEqual([0, 21600]);
+
+	request.input.schedule = { ...request.input.schedule, defaultTemplateId: null, defaultProgramId: f.source.id };
+	expect(firstPrimary(await f.workers.preview(request))).toEqual([25, 21550]);
+
+	const special = await template(f, f.source.id, 'Conditional');
+	await f.repository.updateScheduleTemplate(special.id, { introCreditSkipping: { intro: 'play' } });
+	const layerId = randomUUID();
+	request.input.schedule = channelScheduleDraftPreviewSchema.parse({ ...request.input, schedule: {
+		...saved, layers: [{ id: layerId, templateId: special.id,
+			predicate: { type: 'time-range', startSeconds: 21600, endSeconds: 43200, negated: false } }],
+	} }).schedule;
+	const layered = await f.workers.preview(request);
+	expect(firstPrimary({ segments: layered.segments.filter(segment => segment.scheduleLayerId === layerId) })).toEqual([0, 21550]);
+}, 20_000);
+
+it('keeps explicit slot choices on legacy saves and lets newer clients restore inheritance', async () => {
+	const f = await setup();
+	const daily = await template(f, f.source.id);
+	const [slot] = daily.slots;
+	const update = (fields: Partial<typeof slot>) => f.repository.updateScheduleTemplate(daily.id, { slots: [{ ...slot!, ...fields }] });
+	expect((await update({ introCreditSkipping: { intro: 'play', credits: 'skip' } }))?.slots[0]).toMatchObject({
+		introCreditSkipping: { intro: 'play', credits: 'skip' }, skipIntro: false, skipCredits: true,
+	});
+	expect((await update({ skipIntro: false, skipCredits: true }))?.slots[0]?.introCreditSkipping)
+		.toEqual({ intro: 'play', credits: 'skip' });
+	expect((await update({ skipIntro: false, skipCredits: false }))?.slots[0]?.introCreditSkipping).toEqual({ intro: 'play' });
+	expect((await update({ introCreditSkipping: { intro: 'inherit' } }))?.slots[0]?.introCreditSkipping).toBeUndefined();
+});
+
+it('retains both saved slot transition pairs when omitted and clears explicitly empty pairs', async () => {
+	const f = await setup();
+	const daily = await template(f, f.source.id);
+	const [slot] = daily.slots;
+	const update = async (fields: Partial<typeof slot>) => (await f.repository.updateScheduleTemplate(daily.id, { slots: [{ ...slot!, ...fields }] }))?.slots[0];
+	const transitions = { ...segmentFadePresetIds };
+	await update({ introCreditSkipping: { intro: 'skip', transitions }, fillerTransitions: transitions });
+
+	const legacy = await update({ skipIntro: true, startEligibility: { type: 'allow-truncate' } });
+	expect(legacy).toMatchObject({ introCreditSkipping: { intro: 'skip', transitions }, fillerTransitions: transitions,
+		startEligibility: { type: 'allow-truncate' } });
+
+	const withoutPairs = await update({ introCreditSkipping: { intro: 'play' } });
+	expect(withoutPairs).toMatchObject({ introCreditSkipping: { intro: 'play', transitions }, fillerTransitions: transitions });
+
+	const oneEdge = await update({ introCreditSkipping: { intro: 'skip', transitions: { enter: null } }, fillerTransitions: { leave: transitions.leave } });
+	expect(oneEdge?.introCreditSkipping).toEqual({ intro: 'skip', transitions: { enter: null } });
+	expect(oneEdge?.fillerTransitions).toEqual({ leave: transitions.leave });
+
+	const cleared = await update({ introCreditSkipping: { intro: 'skip', transitions: {} }, fillerTransitions: {} });
+	expect(cleared?.introCreditSkipping).toEqual({ intro: 'skip' });
+	expect(cleared?.fillerTransitions).toBeUndefined();
+});
 
 it('rejects a draft with a missing conditional program rather than previewing the base', async () => {
 	const f = await setup();

@@ -4,6 +4,7 @@ import { test } from './documentation/fixture';
 import { seedLibrary, seedSchedule } from './documentation/seed';
 import { authenticateAdministrator } from './authentication';
 import { randomUUID } from 'node:crypto';
+import { segmentFadePresetIds } from '@moirai/shared';
 
 test('creates libraries in a protected modal with reset, error recovery, and contextual help', async ({ page, documentationServer }) => {
 	await authenticateAdministrator(page);
@@ -221,10 +222,9 @@ test('fits the External Media label and extends the Program type divider through
 	const editor = resourceEditor(page, 'program');
 	const types = editor.getByRole('radiogroup', { name: 'Program type' });
 	const external = types.getByText('External Media', { exact: true });
-	const name = editor.getByRole('textbox', { name: /^Name\b/u });
-	await expect(name).toHaveAttribute('placeholder', 'e.g. Primetime Movies');
+	await expect(types.getByRole('radio', { name: /^Content\b/u })).toBeChecked();
 	await external.click();
-	await expect(name).toHaveAttribute('placeholder', 'e.g., Driveway Camera');
+	await expect(types.getByRole('radio', { name: /^External Media\b/u })).toBeChecked();
 	await page.evaluate(() => document.fonts.ready.then(() => undefined));
 
 	const header = editor.locator('.resource-editor-header');
@@ -255,7 +255,7 @@ test('fits the External Media label and extends the Program type divider through
 		return element.scrollTop;
 	});
 	expect(scrollTop).toBeGreaterThan(0);
-	await expect(editor.getByRole('button', { name: /Guide and graphics metadata/u })).toBeInViewport();
+	await expect(editor.getByRole('button', { name: /Guide and Graphics — optional/iu })).toBeInViewport();
 	await expect(actions).toBeInViewport({ ratio: 1 });
 
 	await page.setViewportSize({ width: 390, height: 844 });
@@ -343,6 +343,56 @@ for (const nested of [false, true]) {
 		}
 	});
 }
+
+test('compares inherited template and slot choices without losing saved resets', async ({ page, documentationServer }) => {
+	const { template } = await seedSchedule(page, documentationServer.directory);
+	await page.goto(`/schedules/templates/${template.id}`);
+	const editor = resourceEditor(page, 'template');
+	const save = editor.getByRole('button', { name: 'Save', exact: true });
+	const close = editor.getByRole('button', { name: 'Close', exact: true });
+	const reset = editor.getByRole('button', { name: 'Reset', exact: true });
+	await expect(close).toBeEnabled();
+	await editor.getByRole('button', { name: 'Advanced scheduling behavior' }).click();
+	const sections = ['Template defaults', 'Selected slot'].map(name =>
+		editor.getByRole('region', { name }).locator('.intro-credit-skipping'));
+	for (const section of sections) {
+		await section.getByRole('button', { name: 'Intro and credits' }).click();
+		const intro = section.getByRole('combobox', { name: 'Intro', exact: true });
+		const leave = section.getByRole('combobox', { name: 'Segment Leave' });
+		await intro.selectOption('skip');
+		await expect(save).toBeEnabled();
+		await intro.selectOption('inherit');
+		await expect(close).toBeEnabled();
+		await expect(reset).toBeDisabled();
+		await leave.selectOption(segmentFadePresetIds.leave);
+		await expect(save).toBeEnabled();
+		await leave.selectOption('inherit');
+		await expect(close).toBeEnabled();
+		await expect(reset).toBeDisabled();
+	}
+
+	const slot = sections[1]!;
+	const slotIntro = slot.getByRole('combobox', { name: 'Intro', exact: true });
+	const slotLeave = slot.getByRole('combobox', { name: 'Segment Leave' });
+	const waitForSave = () => page.waitForResponse(response => response.request().method() === 'PATCH'
+		&& new URL(response.url()).pathname === `/api/v1/schedule-templates/${template.id}`);
+	await slotIntro.selectOption('skip');
+	await slotLeave.selectOption(segmentFadePresetIds.leave);
+	const added = waitForSave();
+	await save.click();
+	expect((await (await added).json()).slots[0].introCreditSkipping).toEqual({ intro: 'skip', transitions: { leave: segmentFadePresetIds.leave } });
+	await expect(close).toBeEnabled();
+	await slotIntro.selectOption('inherit');
+	await slotLeave.selectOption('inherit');
+	await expect(save).toBeEnabled();
+	const cleared = waitForSave();
+	await save.click();
+	expect((await (await cleared).json()).slots[0].introCreditSkipping).toBeUndefined();
+	await expect(close).toBeEnabled();
+	await close.click();
+	await expect(editor).toBeHidden();
+	await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
 
 test('keeps template start time within its tablet row', async ({ page, documentationServer }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });

@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import { ChevronDown } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import { computed, ref, useId, watch } from 'vue';
 import type { GraphicsAssignment, GraphicsPreset } from '@moirai/shared';
 import { api } from '../../api';
 import FormDisclosure from '../FormDisclosure.vue';
 
-defineProps<{ description: string; disabled?: boolean }>();
+const props = defineProps<{ description: string; disabled?: boolean; unframed?: boolean; active?: boolean }>();
 const model = defineModel<GraphicsAssignment | undefined>();
 const open = ref(false);
+const headingId = useId();
 const presets = ref<GraphicsPreset[] | null>(null);
 const loading = ref(false);
 const failed = ref(false);
 const selectedPreset = computed(() => model.value && 'presetId' in model.value ? model.value.presetId : undefined);
 
-/** Load the shared preset list only when this disclosure is opened. */
+/** Load the shared preset list when the assignment controls become available. */
 async function load(expanded: boolean): Promise<void> {
 	if (!expanded || presets.value || loading.value) {
 		return;
@@ -51,13 +52,18 @@ function changePreset(event: Event): void {
 		model.value = { ...model.value, presetId: (event.target as HTMLSelectElement).value };
 	}
 }
+
+watch(() => props.unframed ? props.active : open.value, load, { immediate: true });
 </script>
 
 <template>
-	<FormDisclosure v-model:open="open" class="graphics-assignment" @update:open="load">
+	<component
+		:is="unframed ? 'section' : FormDisclosure" :open="unframed ? undefined : open" :aria-labelledby="unframed ? headingId : undefined"
+		class="graphics-assignment" :class="{ 'is-unframed': unframed }" @update:open="open = $event">
 		<template #summary>
-			<strong>On-screen graphics</strong><ChevronDown class="form-disclosure-chevron" :size="20" aria-hidden="true" />
+			<strong class="form-disclosure-copy">On-screen graphics</strong><ChevronDown class="form-disclosure-chevron" :size="20" aria-hidden="true" />
 		</template>
+		<h3 v-if="unframed" :id="headingId">On-screen graphics</h3>
 		<div class="graphics-assignment-fields">
 			<label>
 				<span>Graphics assignment</span>
@@ -79,6 +85,10 @@ function changePreset(event: Event): void {
 		</div>
 		<p class="field-hint">{{ description }}</p>
 		<p v-if="loading" class="sr-only" role="status">Loading graphics presets…</p>
-		<p v-else-if="failed" class="notice error" role="alert">Could not load graphics presets. Reopen this section to retry.</p>
-	</FormDisclosure>
+		<p v-else-if="failed" class="notice error" role="alert">
+			Could not load graphics presets.
+			<button v-if="unframed" class="button secondary" type="button" @click="load(true)">Retry</button>
+			<template v-else> Reopen this section to retry.</template>
+		</p>
+	</component>
 </template>

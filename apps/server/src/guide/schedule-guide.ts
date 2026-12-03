@@ -10,6 +10,8 @@ import { generateTimeline } from '../scheduling/engine.js';
 import { timelineIssuesInRange } from '../scheduling/timeline-issues.js';
 import { schedulingRootProgramIds } from '../scheduling/catalog.js';
 import { resolveProgramSchedule } from '../scheduling/direct-program-templates.js';
+import { markerEligible, type ScheduleMarkers } from '../scheduling/marker-spans.js';
+import { scheduleUsesMarkers } from '../scheduling/skipping-policy.js';
 
 import { boundedProjectedWindow, GuideMaterializationLimitError } from './window.js';
 
@@ -149,11 +151,12 @@ export async function materializeScheduleGuide(
 	days: number,
 ): Promise<MaterializedGuide> {
 	const programsPromise = repository.listPrograms();
-	const [schedules, templates, programs, statesByChannel] = await Promise.all([
+	const [schedules, templates, programs, statesByChannel, channelSkipping] = await Promise.all([
 		repository.listChannelSchedules(),
 		repository.listScheduleTemplates(),
 		programsPromise,
 		repository.getSelectionStatesByChannel(),
+		repository.listChannelIntroCreditSkipping(),
 	]);
 	const baseCatalog = await repository.getSchedulingCatalog(
 		programs,
@@ -161,6 +164,7 @@ export async function materializeScheduleGuide(
 	);
 	const catalog = await repository.withSchedulingCursorAliases(baseCatalog, [...statesByChannel.values()].flat());
 	let segmentCount = 0;
+	let cachedMarkers: ScheduleMarkers | undefined;
 	const channels: ScheduleGuide['channels'] = [];
 	for (const schedule of schedules) {
 		const resolved = resolveProgramSchedule(schedule.channelId, schedule, templates, programs);
@@ -169,6 +173,10 @@ export async function materializeScheduleGuide(
 			continue;
 		}
 
+		const channelIntroCreditSkipping = channelSkipping.get(schedule.channelId);
+		const markers = scheduleUsesMarkers(resolved.schedule, resolved.templates, programs, channelIntroCreditSkipping)
+			? cachedMarkers ??= repository.introCreditMarkers.snapshot(catalog.media.filter(markerEligible).map(item => item.id))
+			: undefined;
 		const preview: TimelinePreview = generateTimeline({
 			channelId: schedule.channelId,
 			timeZone,
@@ -179,6 +187,8 @@ export async function materializeScheduleGuide(
 			templates: resolved.templates,
 			programs,
 			catalog,
+			markers,
+			channelIntroCreditSkipping,
 			state: statesByChannel.get(schedule.channelId) ?? [],
 		});
 		segmentCount += preview.segments.length;
@@ -459,12 +469,17 @@ export async function readCommittedChannelScheduleSnapshot(
 		throw new CommittedGuideRangeError(today.toString(), committedEndDate.toString());
 	}
 
-	const rangeStart = requestedStart.toZonedDateTime(timeZone).toInstant().toString();
-	const rangeEnd = requestedEnd.toZonedDateTime(timeZone).toInstant().toString();
+	const start = requestedStart.toZonedDateTime(timeZone).toInstant();
+	const end = requestedEnd.toZonedDateTime(timeZone).toInstant();
+	const rangeStart = start.toString();
+	const rangeEnd = end.toString();
+	// Include adjacent items that can own a transition at a calendar boundary.
+	const readStart = playoutRange ? start.subtract({ milliseconds: 1 }).toString() : rangeStart;
+	const readEnd = playoutRange ? end.add({ milliseconds: 1 }).toString() : rangeEnd;
 	const [schedule, status, rows] = await Promise.all([
 		repository.getChannelSchedule(channelId),
 		repository.getTimelineMaterialization(channelId),
-		repository.listMaterializedTimelineSegments(rangeStart, rangeEnd, channelId, false),
+		repository.listMaterializedTimelineSegments(readStart, readEnd, channelId, false),
 	]);
 	const occurrenceStatus = status && {
 		continuationAt: status.continuationAt, pendingSince: status.pendingSince,

@@ -3,7 +3,7 @@ import { validateGraphicsTemplate } from '../graphics/render.js';
 import { isGraphicsEligible } from '../graphics/segments.js';
 import { randomUUID } from 'node:crypto';
 import { asc, eq, sql } from 'drizzle-orm';
-import { graphicsAssignmentSchema, MOCK_WEATHER_SOURCE, type GraphicsAssignment, type GraphicsAsset, type GraphicsDocument, type GraphicsPreset, type TimelineSegment } from '@moirai/shared';
+import { graphicsAssignmentSchema, MOCK_WEATHER_SOURCE, SEGMENT_TRANSITION_MS, segmentFadePresetIds, segmentTransitionsSchema, type GraphicsAssignment, type GraphicsAsset, type GraphicsDocument, type GraphicsPreset, type SegmentTransitions, type TimelineSegment } from '@moirai/shared';
 import type { MoiraiDatabase } from '../db/index.js';
 import { channels, customGraphicsLayers, graphicsAssets, graphicsPresets, weatherSources } from '../db/schema.js';
 import { parseGraphics } from '../graphics/document.js';
@@ -275,7 +275,48 @@ export class GraphicsRepository {
 		}
 	}
 
-	/** Remove an unassigned custom preset. */
+	/** Check both sides of an authored cut together with the bundled direction rules. */
+	validateTransitions(assignments: Iterable<SegmentTransitions | undefined>): void {
+		const ids = new Set<string>();
+		for (const transition of assignments) {
+			if (transition?.leave === segmentFadePresetIds.enter || transition?.enter === segmentFadePresetIds.leave) {
+				throw new GraphicsError(400, 'The bundled fade must be assigned to its matching segment edge');
+			}
+			for (const id of [transition?.leave, transition?.enter]) {
+				if (id) {
+					ids.add(id);
+				}
+			}
+		}
+		if (ids.size && this.getMany(ids).size !== ids.size) {
+			throw new GraphicsError(400, 'Selected segment transition preset does not exist');
+		}
+	}
+
+	/** Read saved cut assignments during maintenance, including unmaterialized scopes. */
+	transitionAssignments(): SegmentTransitions[] {
+		const rows = this.db.all<{ value: string }>(sql`
+			SELECT json_extract(config, '$.introCreditSkipping.transitions') AS value FROM channels WHERE value IS NOT NULL
+			UNION ALL SELECT json_extract(config, '$.introCreditSkipping.transitions') AS value FROM channel_schedules WHERE value IS NOT NULL
+			UNION ALL SELECT json_extract(config, '$.fillerTransitions') AS value FROM channel_schedules WHERE value IS NOT NULL
+			UNION ALL SELECT json_extract(config, '$.fallbackFillerTransitions') AS value FROM channel_schedules WHERE value IS NOT NULL
+			UNION ALL SELECT json_extract(config, '$.introCreditSkipping.transitions') AS value FROM scheduling_programs WHERE value IS NOT NULL
+			UNION ALL SELECT json_extract(intro_credit_skipping, '$.transitions') AS value FROM schedule_templates WHERE value IS NOT NULL
+			UNION ALL SELECT filler_transitions AS value FROM schedule_templates WHERE value IS NOT NULL
+			UNION ALL SELECT json_extract(intro_credit_skipping, '$.transitions') AS value FROM schedule_slots WHERE value IS NOT NULL
+			UNION ALL SELECT filler_transitions AS value FROM schedule_slots WHERE value IS NOT NULL`);
+		return rows.map(({ value }) => segmentTransitionsSchema.parse(JSON.parse(value)));
+	}
+
+	/** Find live or upcoming committed uses, including fades that outlast their owning segment. */
+	channelsUsingTransition(id: string): string[] {
+		return this.db.all<{ id: string }>(sql`
+			SELECT DISTINCT channel_id AS id FROM materialized_timeline_segments
+			WHERE transition_edges IS NOT NULL AND ${instantMilliseconds(sql`finishes_at`)} > ${Date.now() - SEGMENT_TRANSITION_MS}
+			AND EXISTS (SELECT 1 FROM json_tree(transition_edges) WHERE value = ${id})`).map(row => row.id);
+	}
+
+	/** Remove a custom preset after its authored and committed uses have cleared. */
 	delete(id: string): void {
 		const preset = this.get(id);
 		if (!preset) {
@@ -284,8 +325,13 @@ export class GraphicsRepository {
 		this.db.transaction(tx => {
 			const assigned = tx.select({ id: channels.id }).from(channels)
 				.where(sql`json_extract(${channels.config}, '$.graphicsPresetId') = ${id}`).get();
-			if (assigned || preset.protected || [...new GraphicsRepository(tx).assignments().values()].some(assignment => 'presetId' in assignment && assignment.presetId === id)) {
+			const references = new GraphicsRepository(tx);
+			if (assigned || preset.protected || [...references.assignments().values()].some(assignment => 'presetId' in assignment && assignment.presetId === id)
+				|| references.transitionAssignments().some(transition => transition.enter === id || transition.leave === id)) {
 				throw new GraphicsError(409, 'Assigned and protected graphics presets cannot be deleted');
+			}
+			if (references.channelsUsingTransition(id).length) {
+				throw new GraphicsError(409, 'This graphics preset is still used by committed transitions');
 			}
 			tx.delete(graphicsPresets).where(eq(graphicsPresets.id, id)).run();
 		});

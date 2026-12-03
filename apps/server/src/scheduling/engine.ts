@@ -1,13 +1,16 @@
+import { applyIntroCreditSkipping, DEFAULT_INTRO_CREDIT_SKIPPING } from './skipping-policy.js';
+import type { IntroCreditSkipping } from '@moirai/shared';
 import { planFiller } from './filler-plan.js';
 import { legacyTailPresetId, type FillerSettings } from '@moirai/shared';
 import { TimelineMaterializationLimitError } from './limits.js';
 export { TimelineMaterializationLimitError } from './limits.js';
+import { MAX_MARKER_DEMAND, type MarkerDemand, type MarkerKind, type ScheduleMarkers } from './marker-spans.js';
 import { proposePrimaryAiring } from './primary-airing.js';
 import { scheduleExternalAirings } from './external-airing.js';
 import { commitStandaloneFiller, planSlotRoll, reportSlotRoll, reserveSlotOutro } from './slot-rolls.js';
 import { durationBetween, plusSeconds, segment } from './timeline-segment.js';
 import { commitAiring } from './airing-commit.js';
-import { resolveAiringFiller, resolveTailFiller } from './filler-assignment.js';
+import { resolveAiringFiller, resolveFillerTransitions, resolveTailFiller } from './filler-assignment.js';
 import { Temporal } from '@js-temporal/polyfill';
 import type {
 	ChannelSchedule,
@@ -37,6 +40,9 @@ import {
 export interface GenerateTimelineInput {
 	/** Roll budget warning tolerance; omitted values use the shared default. */
 	fillerShortfallWarningThresholdPercent?: number;
+	markers?: ScheduleMarkers | undefined;
+	channelIntroCreditSkipping?: IntroCreditSkipping | undefined;
+	collectMarkerDemand?: boolean | undefined;
 	channelId: string;
 	timeZone: string;
 	startDate: string;
@@ -66,6 +72,7 @@ export interface TimelineStateTransition {
 
 /** Concrete timeline plus issues and proposed state changes from generation. */
 export interface TimelineGeneration extends TimelinePreview {
+	markerDemand?: MarkerDemand[];
 	guideOccurrences: GuideOccurrence[];
 	issues: RecordedTimelineIssue[];
 	continuationAt: string;
@@ -103,6 +110,9 @@ function generationProgram(program: SchedulingProgram, seed?: string): Schedulin
 export function generateTimelineDetailed(input: GenerateTimelineInput): TimelineGeneration {
 	// Initialize reusable indexes, selection state, issue tracking, and output limits.
 	const programs = new Map(input.programs.map((program) => [program.id, generationProgram(program, input.schedule.generationSeed)]));
+	const channelScheduleSkipping = input.markers || input.collectMarkerDemand
+		? applyIntroCreditSkipping(applyIntroCreditSkipping(DEFAULT_INTRO_CREDIT_SKIPPING, input.channelIntroCreditSkipping), input.schedule.introCreditSkipping)
+		: undefined;
 	const state = new Map(input.state.map((record) => [record.consumerKey, structuredClone(record)]));
 	const issues: RecordedTimelineIssue[] = [];
 	const issueKeys = new Set<string>();
@@ -114,6 +124,12 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 	const occupiedMediaIndex = indexOccupiedMedia(input.occupiedMedia ?? []);
 	const blockedPrograms = new Set<string>();
 	const segments: TimelineSegment[] = [];
+	const markerDemand = new Map<string, MarkerDemand>();
+	const requestMarker = input.collectMarkerDemand ? (id: string, kind: MarkerKind): void => {
+		if (markerDemand.size < MAX_MARKER_DEMAND) {
+			markerDemand.set(id + ':' + kind, { id, kind });
+		}
+	} : undefined;
 	const guideOccurrences: GuideOccurrence[] = [];
 	let activeOccurrence: GuideOccurrence | null = null;
 	const stateTransitions: TimelineStateTransition[] = [];
@@ -258,6 +274,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 			// Resolve the interval's bookends before selecting primary items. Only emit the intro
 			// after finding a primary airing that can start behind it.
 			const commitContext = { channelId: input.channelId, state, appendSegment };
+			const fillerTransitions = resolveFillerTransitions(slot, template, input.schedule);
 			const program = slot.programId ? programs.get(slot.programId) : undefined;
 			const external = program?.config.type === 'external-media' ? { ...program, config: program.config } : null;
 			if (!resumingFiller && external) {
@@ -322,7 +339,8 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 			const primaryKey = slot.programId ? consumerKey('primary', input, template, slot, slot.programId, date) : '';
 			const itemRolls = rolls && { ...rolls, pre: slotPre ? undefined : rolls.pre, post: slotPost ? undefined : rolls.post };
 			const rules = itemRolls && { slot, boundary, boundaryLayerId, primaryConsumerKey: primaryKey,
-				rolls: itemRolls, timeZone: input.timeZone, seed: input.schedule.generationSeed };
+				rolls: itemRolls, timeZone: input.timeZone, seed: input.schedule.generationSeed, markers: input.markers, requestMarker,
+				markerBase: channelScheduleSkipping && applyIntroCreditSkipping(channelScheduleSkipping, template.introCreditSkipping) };
 			let first = true;
 			while (!resumingFiller && rules && (first || Temporal.Instant.compare(cursor, reserved ?? nominalEnd) < 0)
 				&& Temporal.Instant.compare(cursor, windowEnd) < 0) {
@@ -368,7 +386,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 				if (first) {
 					if (intro && slotPre) {
 						reportSlotRoll(context, intro, slotPre, 'pre-roll', cursor);
-						cursor = commitStandaloneFiller(commitContext, activeContinuation, 'intro', slotPre.presetId, intro, cursor, windowEnd);
+						cursor = commitStandaloneFiller(commitContext, activeContinuation, 'intro', slotPre.presetId, intro, cursor, windowEnd, fillerTransitions);
 						intro = undefined;
 						if (Temporal.Instant.compare(cursor, windowEnd) >= 0) {
 							carriedStart = cursor;
@@ -384,7 +402,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 						addIssue(context, { ...issue, occurrence });
 					}
 				}
-				commitAiring(commitContext, airing.selected, airing.plan, cursor, airing.finish, template, slot, layerId);
+				commitAiring(commitContext, airing.selected, airing.plan, cursor, airing.finish, template, slot, layerId, fillerTransitions);
 				cursor = airing.finish;
 				primaryCount += 1;
 				if (airing.endsPrimary) {
@@ -463,6 +481,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 					result,
 					cursor,
 					windowEnd,
+					stage.phase === 'tail' ? fillerTransitions : input.schedule.fallbackFillerTransitions,
 				);
 			}
 
@@ -487,7 +506,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 			if (reserved && outro && slotPost) {
 				const start = nominalEnd.subtract({ milliseconds: durationMilliseconds(outro.plan.durationSeconds) });
 				appendGap(start);
-				cursor = commitStandaloneFiller(commitContext, activeContinuation, 'outro', slotPost.presetId, outro.plan, cursor, windowEnd);
+				cursor = commitStandaloneFiller(commitContext, activeContinuation, 'outro', slotPost.presetId, outro.plan, cursor, windowEnd, fillerTransitions);
 			}
 			if (activeOccurrence) {
 				activeOccurrence.playbackComplete = Temporal.Instant.compare(cursor, reserved && outro ? nominalEnd : resolvedEnd) >= 0;
@@ -512,6 +531,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 			carriedStart ?? instantFor(firstDate.add({ days: input.days }), 0, input.timeZone)
 		).toString(),
 		stateTransitions,
+		...(markerDemand.size ? { markerDemand: [...markerDemand.values()] } : {}),
 		guideOccurrences,
 		continuation,
 	};

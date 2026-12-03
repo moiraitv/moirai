@@ -4,6 +4,7 @@ import { ETV_CONTRACT_REVISION } from '@moirai/ersatztv-contract';
 import { LIBRARY_TYPE_KEYS, MEDIA_EXTENSIONS } from '@moirai/shared';
 import {
 	appCapabilitiesSchema,
+	backgroundActivitySchema,
 	dataConflictReportSchema,
 	livenessSchema,
 	logFileSchema,
@@ -17,6 +18,7 @@ import { publicUrlStatus } from '../config.js';
 import type { LiveEventHub } from '../operations/live-events.js';
 import type { LogService } from '../operations/log-service.js';
 import type { HealthService } from '../operations/health-service.js';
+import type { BackgroundActivity } from '../operations/background-activity.js';
 import type { Repository } from '../repository/index.js';
 import type { ScannerManager } from '../scanner/manager.js';
 import {
@@ -39,6 +41,7 @@ const logFileParamsSchema = z.object({ name: z.string().min(1).max(180) });
 
 /** Services required by health, status, event, and log routes. */
 interface SystemRouteDependencies {
+	backgroundActivity: BackgroundActivity;
 	config: AppConfig;
 	events: LiveEventHub;
 	logs: LogService;
@@ -50,7 +53,7 @@ interface SystemRouteDependencies {
 /** Register health, capability, live-event, and operational-log endpoints. */
 export function registerSystemRoutes(
 	app: FastifyInstance,
-	{ config, events, logs, health, repository, scanner }: SystemRouteDependencies,
+	{ backgroundActivity, config, events, logs, health, repository, scanner }: SystemRouteDependencies,
 ): void {
 	app.route({
 		method: 'GET',
@@ -153,6 +156,16 @@ export function registerSystemRoutes(
 			errors: [500, 503],
 		}),
 	}, async () => repository.listDataConflicts());
+
+	app.get('/api/v1/system/background-activity', {
+		schema: apiOperation({
+			operationId: 'getBackgroundActivity',
+			tags: ['System'],
+			summary: 'Read current and recent background activity',
+			response: { 200: responseContent('Background activity snapshot', 'application/json', backgroundActivitySchema) },
+			errors: [401, 500],
+		}),
+	}, async () => backgroundActivity.snapshot());
 
 	app.get('/api/v1/logs', {
 		schema: apiOperation({

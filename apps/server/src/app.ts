@@ -1,3 +1,4 @@
+import { IntroCreditMarkerService } from './media/intro-credit-markers/service.js';
 import { openGraphicsWeather } from './graphics/weather.js';
 import { openCustomGraphicsCanvas } from './graphics/custom-canvas.js';
 import { CustomGraphicsRuntime } from './graphics/custom-runtime.js';
@@ -36,6 +37,7 @@ import { EpgService } from './guide/epg.js';
 import { FirstDayGuideSnapshot } from './guide/first-day-snapshot.js';
 import { invalidateCommittedGuideCache } from './guide/schedule-guide.js';
 import { HealthService } from './operations/health-service.js';
+import { BackgroundActivity } from './operations/background-activity.js';
 import { LiveEventHub } from './operations/live-events.js';
 import { LogService } from './operations/log-service.js';
 import { MaintenanceService } from './operations/maintenance.js';
@@ -136,6 +138,7 @@ export async function buildApp(
 		config.logto ? new LogtoAuthenticationProvider(config.logto) : null,
 	);
 	const events = new LiveEventHub((tokenHash) => authentication.sessionExpiry(tokenHash));
+	const backgroundActivity = new BackgroundActivity(events);
 	const unsubscribeSessionRevocations = authentication.subscribeSessionRevocations(
 		(tokenHashes, reason) => reason === 'replaced'
 			? events.replaceSessions(tokenHashes)
@@ -192,9 +195,17 @@ export async function buildApp(
 		logs.logger,
 		resourcePressure,
 		responsiveness,
+		backgroundActivity,
 	);
 
 	// Construct scheduling, playout, and integrated playback services.
+	const introCreditMarkers = new IntroCreditMarkerService(
+		repository.introCreditMarkers,
+		ids => repository.getLibrarySubtitleRoots(ids),
+		'ffmpeg',
+		undefined,
+		backgroundActivity,
+	);
 	const schedulingWorkers = new SchedulingWorkerPool(
 		config.schedulingWorkerCount,
 		config.schedulingWorkerQueueLimit,
@@ -207,6 +218,8 @@ export async function buildApp(
 		schedulingWorkers,
 		undefined,
 		config.guideDays,
+		(demand, waitMs, signal) => introCreditMarkers.request(demand, schedulingWorkers.databaseBacked ? waitMs : 0, signal),
+		update => backgroundActivity.observeSchedule(update),
 	);
 	const playout = new PlayoutSynchronizer(
 		repository,
@@ -232,6 +245,7 @@ export async function buildApp(
 	};
 	externalMedia.rtspGraphics = (itemId, startedAt, revision, finishedAt) => playout.externalRtspGraphics(itemId, startedAt, revision, finishedAt);
 	playout.externalGraphicsGeometry = (programId, type) => externalMedia.graphicsGeometry(programId, type);
+	playout.requestGraphicsMarkers = demand => introCreditMarkers.request(demand, 0);
 	const hardwareAcceleration = new HardwareAccelerationResolver(
 		logs.logger as FastifyBaseLogger,
 		undefined,
@@ -440,10 +454,12 @@ export async function buildApp(
 		await playout.customGraphics?.close();
 		customGraphics.close();
 		await mediaStreams.close();
+		await introCreditMarkers.close();
 		await timelineMaterializer.close();
 		await schedulingWorkers.close();
 		await maintenance.close();
 		await scanner.close();
+		backgroundActivity.close();
 		await mediaProbe.close();
 		unregisterPressureShedders.forEach((unregister) => unregister());
 		await resourcePressure.close();
@@ -464,6 +480,8 @@ export async function buildApp(
 
 	// Register API domains after their shared dependencies are ready.
 	registerHttpRoutes(app, {
+		backgroundActivity,
+		introCreditMarkers,
 		externalMedia,
 		backups,
 		...(restartAfterRestore ? { restartAfterRestore } : {}),

@@ -21,6 +21,8 @@ import { indexedContentMatches, withoutContentExclusions } from './content-sourc
 import { orderedLibraryQueryMatches } from './content-query.js';
 import { libraryTypeMediaKind } from './quick-setup-resources.js';
 import { generateTimelineDetailed } from './engine.js';
+import { markerEligible } from './marker-spans.js';
+import { scheduleUsesMarkers } from './skipping-policy.js';
 import { validateTemplate } from './validation.js';
 import { guideTimelinePreview } from '../guide/preview.js';
 import { semanticSource } from '../semantic/source.js';
@@ -28,12 +30,14 @@ import { similarityProgramStatus } from '../semantic/status.js';
 import { refinementTexts } from '../semantic/refinement.js';
 import { publicSchedulingProgram } from './ai-cursor.js';
 import { readProgramCatalog, readProgramInspection } from './program-catalog-read.js';
+import { readProgramMarkerScope, type ProgramMarkerScope } from './program-markers.js';
 
 /** Read jobs keep catalog data on their executing thread and return only public results. */
 export type SchedulingReadRequest
 	= | { kind: 'overview'; includeProgramStatuses?: false }
 		| { kind: 'program-catalog'; query: ProgramCatalogQuery }
 		| { kind: 'program-inspection'; id: string }
+		| { kind: 'program-markers'; id: string; action: ProgramMarkerScope['action'] }
 		| { kind: 'semantic-matches'; input: SemanticMatchesRequest }
 		| { kind: 'query'; input: QuickChannelQueryPreviewRequest }
 		| { kind: 'program-content'; input: ProgramContentBrowseRequest }
@@ -77,6 +81,13 @@ export async function schedulingRead(repository: Repository, request: Scheduling
 			throw app.httpErrors.notFound('Program not found');
 		}
 		return { body: serialize(value, programInspectionSchema) };
+	}
+	if (request.kind === 'program-markers') {
+		const scope = await readProgramMarkerScope(repository, request.id, request.action, completeRead);
+		if (!scope) {
+			throw app.httpErrors.notFound('Program not found');
+		}
+		return { body: JSON.stringify(scope) };
 	}
 	if (request.kind === 'query') {
 		const value = await queryPreview(repository, request.input, completeRead);
@@ -211,7 +222,8 @@ async function queryPreview(repository: Repository, input: QuickChannelQueryPrev
 /** Resolve an existing channel without advancing its persistent cursor. */
 async function persisted(repository: Repository, request: Extract<SchedulingReadRequest, { kind: 'persisted' }>, readComplete: () => void) {
 	const id = request.id;
-	if (!(await repository.getChannel(id))) {
+	const channel = await repository.getChannel(id);
+	if (!channel) {
 		throw app.httpErrors.notFound('Channel not found');
 	}
 
@@ -239,6 +251,8 @@ async function persisted(repository: Repository, request: Extract<SchedulingRead
 		throw app.httpErrors.notFound('Schedule template not found');
 	}
 
+	const markers = scheduleUsesMarkers(resolved.schedule, resolved.templates, programs, channel.introCreditSkipping)
+		? repository.introCreditMarkers.snapshot(catalog.media.filter(markerEligible).map(item => item.id)) : undefined;
 	readComplete();
 	const generated = timePhase('compute', () => generateTimelineDetailed({
 		channelId: id,
@@ -251,6 +265,8 @@ async function persisted(repository: Repository, request: Extract<SchedulingRead
 		programs,
 		catalog,
 		state,
+		markers,
+		channelIntroCreditSkipping: channel.introCreditSkipping,
 	}));
 	return guideTimelinePreview(generated, resolved.templates, programs);
 }
@@ -258,7 +274,8 @@ async function persisted(repository: Repository, request: Extract<SchedulingRead
 /** Apply the authored template to the same schedule context used by the editor. */
 async function templateDraft(repository: Repository, request: Extract<SchedulingReadRequest, { kind: 'template' }>, readComplete: () => void) {
 	const input = request.input;
-	if (input.channelId && !(await repository.getChannel(input.channelId))) {
+	const channel = input.channelId ? await repository.getChannel(input.channelId) : null;
+	if (input.channelId && !channel) {
 		throw app.httpErrors.notFound('Channel not found');
 	}
 
@@ -288,6 +305,9 @@ async function templateDraft(repository: Repository, request: Extract<Scheduling
 			: {
 				channelId,
 				avoidCrossChannelDuplicates: currentSchedule?.avoidCrossChannelDuplicates,
+				introCreditSkipping: currentSchedule?.introCreditSkipping,
+				fillerTransitions: currentSchedule?.fillerTransitions,
+				fallbackFillerTransitions: currentSchedule?.fallbackFillerTransitions,
 				defaultTemplateId: input.template.id,
 				defaultProgramId: null,
 				layers: [],
@@ -317,6 +337,8 @@ async function templateDraft(repository: Repository, request: Extract<Scheduling
 		referencedMidRollPresetIds(previewTemplates, [previewSchedule]),
 	);
 	const catalog = await repository.withSchedulingCursorAliases(baseCatalog, state);
+	const markers = scheduleUsesMarkers(resolved.schedule, resolved.templates, programs, channel?.introCreditSkipping)
+		? repository.introCreditMarkers.snapshot(catalog.media.filter(markerEligible).map(item => item.id)) : undefined;
 	readComplete();
 	const generated = timePhase('compute', () => generateTimelineDetailed({
 		channelId,
@@ -329,6 +351,8 @@ async function templateDraft(repository: Repository, request: Extract<Scheduling
 		programs,
 		catalog,
 		state,
+		markers,
+		channelIntroCreditSkipping: channel?.introCreditSkipping,
 	}));
 	return guideTimelinePreview(generated, resolved.templates, programs);
 }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { weatherPresentationSchema } from './weather.js';
 import { programTemplateContextSchema } from './program-metadata.js';
 import { MAX_MEDIA_DURATION_MILLISECONDS, SECONDS_PER_SCHEDULING_DAY } from './time.js';
+import { graphicsMarkerAnchors, graphicsMarkerStart, graphicsMarkerTimingSchema, isGraphicsMarkerAnchor, type GraphicsMarkerAnchor } from './graphics-marker-timing.js';
 
 /** How a scheduling scope modifies its inherited graphics stack. */
 export const graphicsAssignmentSchema = z.discriminatedUnion('mode', [
@@ -13,6 +14,33 @@ export const graphicsAssignmentSchema = z.discriminatedUnion('mode', [
 
 /** A scheduling scope's optional override of inherited graphics. */
 export type GraphicsAssignment = z.infer<typeof graphicsAssignmentSchema>;
+
+/** Optional graphics on either side of a cut. Omission inherits and null clears. */
+export const segmentTransitionsSchema = z.object({ leave: z.uuid().nullable().optional(), enter: z.uuid().nullable().optional() }).strict();
+
+/** Independently assigned presets on the outgoing and incoming footage. */
+export type SegmentTransitions = z.infer<typeof segmentTransitionsSchema>;
+
+/** Preserve explicit None choices and omit a pair whose sides both inherit. */
+export function normalizeSegmentTransitions(transitions?: SegmentTransitions | null): SegmentTransitions | undefined {
+	const { leave, enter } = transitions ?? {};
+	return leave !== undefined || enter !== undefined ? { ...(leave !== undefined && { leave }), ...(enter !== undefined && { enter }) } : undefined;
+}
+
+/** A committed edge can belong to a media skip, an authored filler block, or both. */
+export interface SegmentTransitionEdges {
+	start?: { skip?: SegmentTransitions | undefined; filler?: SegmentTransitions | undefined } | undefined;
+	finish?: { skip?: SegmentTransitions | undefined; filler?: SegmentTransitions | undefined } | undefined;
+}
+
+/** Fixed window on either side of a scheduled cut. */
+export const SEGMENT_TRANSITION_MS = 250;
+
+/** Stable IDs for the direction-specific bundled transitions. */
+export const segmentFadePresetIds = {
+	leave: '2cd52ff4-16dc-4349-9000-166b643d1009',
+	enter: '2cd52ff4-16dc-4349-9000-166b643d1010',
+} as const;
 
 /** Anchors accepted by the pinned playout engine. */
 export const graphicsAnchors = ['top_left', 'top_center', 'top_right', 'center_left', 'center', 'center_right', 'bottom_left', 'bottom_center', 'bottom_right'] as const;
@@ -30,6 +58,8 @@ export const graphicsExampleIds = [
 	'2cd52ff4-16dc-4349-9000-166b643d1006',
 	'2cd52ff4-16dc-4349-9000-166b643d1007',
 	'2cd52ff4-16dc-4349-9000-166b643d1008',
+	segmentFadePresetIds.leave,
+	segmentFadePresetIds.enter,
 ] as const;
 
 /** The visual editor's percentage domain. */
@@ -84,7 +114,7 @@ const common = {
 	timing: z.discriminatedUnion('mode', [
 		z.object({ mode: z.literal('always') }).strict(),
 		z.object({
-			mode: z.literal('once'), anchor: z.enum(['item-end', 'slot-start', 'slot-end']).optional(),
+			mode: z.literal('once'), anchor: z.enum(['item-end', 'slot-start', 'slot-end', ...graphicsMarkerAnchors]).optional(),
 			phase: milliseconds, fade: milliseconds.min(MIN_GRAPHICS_FADE_MS), hold: milliseconds,
 		}).strict(),
 		z.object({
@@ -404,6 +434,7 @@ export const graphicsPreviewSchema = z.object({
 export const graphicsPreviewContextQuerySchema = z.object({
 	channelId: z.uuid(), elapsedMs: z.coerce.number().pipe(previewMilliseconds),
 	timing: z.literal('true').optional(),
+	markers: z.literal('true').optional(),
 }).strict();
 
 /** Tell the editor whether item fields are available for the selected position. */
@@ -416,6 +447,7 @@ export const graphicsPreviewContextSchema = z.object({
 			start: z.number().int().optional(), finish: z.number().int().optional(),
 			observedStart: z.number().int().optional(),
 		}).optional(),
+		markers: graphicsMarkerTimingSchema.optional(),
 		seekThroughMs: previewMilliseconds,
 	}).optional(),
 });
@@ -423,8 +455,14 @@ export const graphicsPreviewContextSchema = z.object({
 /** Public response for the editable graphics preview. */
 export type GraphicsPreviewContext = z.infer<typeof graphicsPreviewContextSchema>;
 
-/** Timing coordinates for the current media and slot on a common clock. */
-export type GraphicsTimingBounds = Pick<NonNullable<GraphicsPreviewContext['timing']>, 'item' | 'slot'>;
+/** Timing coordinates for the current media, detected markers, and slot. */
+export type GraphicsTimingBounds = Omit<NonNullable<GraphicsPreviewContext['timing']>, 'seekThroughMs'>;
+
+/** Read a visible layer's marker reference when it needs detected source timing. */
+export function graphicsLayerMarkerAnchor(layer: GraphicsLayer): GraphicsMarkerAnchor | undefined {
+	return !layer.hidden && layer.opacity > 0 && layer.timing.mode === 'once' && isGraphicsMarkerAnchor(layer.timing.anchor)
+		? layer.timing.anchor : undefined;
+}
 
 /** The sample slot contains two equally long videos. */
 export const GRAPHICS_SAMPLE_SLOT_MS = 60_000;
@@ -432,14 +470,20 @@ export const GRAPHICS_SAMPLE_SLOT_MS = 60_000;
 /** Resolve the sample video and slot on the editor's elapsed clock. */
 export function graphicsSampleTiming(at: number): GraphicsTimingBounds {
 	const part = GRAPHICS_SAMPLE_SLOT_MS / 2;
+	const start = at < part ? 0 : part;
+	const finish = start + part;
 	return at >= 0 && at < GRAPHICS_SAMPLE_SLOT_MS ? {
-		item: { start: at < part ? 0 : part, finish: at < part ? part : GRAPHICS_SAMPLE_SLOT_MS },
+		item: { start, finish },
 		slot: { start: 0, finish: GRAPHICS_SAMPLE_SLOT_MS },
+		markers: { intro: { start: 3_000, end: 10_000 }, credits: { start: 18_000, end: 24_000 }, spans: [{ sourceStart: 0, start, finish }] },
 	} : {};
 }
 
 /** Count once from a reference boundary and reject offsets outside the known interval. */
 export function graphicsAnchoredStart(timing: Extract<GraphicsLayer['timing'], { mode: 'once' }>, bounds: GraphicsTimingBounds): number | undefined {
+	if (isGraphicsMarkerAnchor(timing.anchor)) {
+		return graphicsMarkerStart(timing.anchor, timing.phase, bounds.markers);
+	}
 	const range = timing.anchor === 'item-end' ? bounds.item : bounds.slot;
 	const lower = range?.start ?? range?.observedStart;
 	if (!timing.anchor || !range || lower === undefined) {
@@ -458,8 +502,17 @@ export function graphicsAppearanceOpacity(timing: { fade: number; hold: number }
 /** Sample an anchored appearance and clip it at the reference ending. */
 export function graphicsAnchoredOpacity(timing: Extract<GraphicsLayer['timing'], { mode: 'once' }>, bounds: GraphicsTimingBounds, at: number): number {
 	const origin = graphicsAnchoredStart(timing, bounds);
-	const finish = (timing.anchor === 'item-end' ? bounds.item : bounds.slot)?.finish ?? Infinity;
+	if (isGraphicsMarkerAnchor(timing.anchor) && !bounds.markers?.spans.some(span => span.start <= at && at < span.finish)) {
+		return 0;
+	}
+	const finish = graphicsAnchoredFinish(timing.anchor, bounds) ?? Infinity;
 	return origin === undefined || at >= finish ? 0 : graphicsAppearanceOpacity(timing, at - origin);
+}
+
+/** Clip a shared appearance at its scheduled media or slot ending. */
+function graphicsAnchoredFinish(anchor: Extract<GraphicsLayer['timing'], { mode: 'once' }>['anchor'], bounds: GraphicsTimingBounds): number | undefined {
+	return isGraphicsMarkerAnchor(anchor) ? bounds.markers?.spans.at(-1)?.finish
+		: anchor === 'item-end' ? bounds.item?.finish : anchor ? bounds.slot?.finish : undefined;
 }
 
 /** Choose the first valid occurrence on the sample timeline for gallery previews. */
@@ -469,7 +522,7 @@ export function graphicsSampleAppearance(timing: Extract<GraphicsLayer['timing']
 	if (start === undefined) {
 		return undefined;
 	}
-	const end = timing.anchor === 'item-end' ? bounds.item?.finish : timing.anchor ? bounds.slot?.finish : undefined;
+	const end = graphicsAnchoredFinish(timing.anchor, bounds);
 	return { start, finish: Math.min(end ?? Infinity, start + 2 * timing.fade + timing.hold) };
 }
 

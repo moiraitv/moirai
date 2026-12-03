@@ -58,6 +58,7 @@ function programName(id: string): string {
 				<span>Configure channel filler</span>
 			</label>
 			<template v-if="modelValue">
+				<slot name="transitions" />
 				<label><span>Program</span>
 					<span class="channel-filler-program-control">
 						<select

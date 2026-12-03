@@ -1,0 +1,68 @@
+.status-metrics {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 10px;
+	margin-bottom: 24px;
+}
+
+.status-metric {
+	display: grid;
+	grid-template:
+		'icon label value' auto
+		'icon detail value' auto / auto minmax(0, 1fr) auto;
+	gap: 2px 8px;
+	align-items: center;
+	align-content: center;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-panel);
+	background: var(--surface-gradient), #09131d;
+	line-height: 1.25;
+
+	small {
+		grid-area: detail;
+		color: var(--muted);
+		font-size: 0.75rem;
+	}
+}
+
+.status-metric-label {
+	grid-area: label;
+	color: var(--muted-strong);
+	font-size: 0.75rem;
+	font-weight: 700;
+}
+
+.status-metric-value {
+	grid-area: value;
+	font-size: 1.25rem;
+}
+
+.status-metric-service {
+	font-size: 1rem;
+	text-transform: capitalize;
+}
+
+.status-metric-icon {
+	grid-area: icon;
+	display: grid;
+	width: 30px;
+	height: 30px;
+	place-items: center;
+	border-radius: var(--radius-control);
+
+	&.green {
+		color: var(--accent);
+		background: rgba(8, 74, 61, 0.58);
+	}
+
+	&.blue {
+		color: var(--blue);
+		background: rgba(20, 72, 117, 0.45);
+	}
+
+	&.purple {
+		color: var(--purple);
+		background: rgba(88, 27, 114, 0.46);
+	}
+}

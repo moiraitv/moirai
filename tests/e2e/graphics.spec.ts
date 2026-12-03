@@ -2,7 +2,7 @@ import { resourceEditor } from './resource-editor';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Locator } from '@playwright/test';
-import { emptyGraphicsContext, emptyGraphicsMedia, graphicsExampleIds, MAX_GRAPHICS_TEXT_LENGTH, sampleGraphicsContext } from '@moirai/shared';
+import { emptyGraphicsContext, emptyGraphicsMedia, graphicsExampleIds, graphicsSampleFrame, MAX_GRAPHICS_TEXT_LENGTH, sampleGraphicsContext } from '@moirai/shared';
 import { parse } from 'yaml';
 import { authenticateAdministrator } from './authentication';
 
@@ -491,6 +491,47 @@ test('round trips slot and media end timing and shows their distinct sample appe
 	await reference.selectOption('start');
 	await editor.getByRole('button', { name: 'YAML', exact: true }).click();
 	expect(parse(await yaml.inputValue()).layers[0].timing).toEqual({ mode: 'once', phase: 5000, fade: 1000, hold: 6000 });
+});
+
+test('edits and previews all four detected timing references', async ({ page }) => {
+	await authenticateAdministrator(page);
+	await page.goto('/graphics/new');
+	const editor = page.getByRole('dialog');
+	await addLayer(editor, 'shape');
+	const visibility = editor.getByRole('combobox', { name: /^Visibility\b/ });
+	const reference = editor.getByRole('combobox', { name: 'Reference point' });
+	await visibility.selectOption('slot');
+	await expect(reference.locator('option')).toHaveText(['Start', 'End']);
+	await visibility.selectOption('once');
+	await expect(reference.locator('option')).toHaveText(['Media Start', 'Media End', 'Intro Start', 'Intro End', 'Credits Start', 'Credits End']);
+
+	const slider = editor.getByRole('slider', { name: /Elapsed time/ });
+	const artwork = editor.getByRole('button', { name: 'Select layer 1' }).locator('img');
+	const options = [['Intro Start', 'intro-start'], ['Intro End', 'intro-end'], ['Credits Start', 'credits-start'], ['Credits End', 'credits-end']] as const;
+	for (const [label, anchor] of options) {
+		await reference.selectOption({ label });
+		const offset = editor.getByLabel(anchor.endsWith('-end') ? 'Start before end (ms)' : 'Delay (ms)', { exact: true });
+		if (anchor === 'intro-end') {
+			await expect(offset).toHaveValue('1000');
+		}
+		const phase = Number(await offset.inputValue());
+		const fade = Number(await editor.getByLabel('Each fade (ms)').inputValue());
+		const hold = Number(await editor.getByLabel('Hold (ms)').inputValue());
+		const timing = { mode: 'once', anchor, phase, fade, hold } as const;
+		await slider.press('Home');
+		await expect(artwork).toHaveCSS('opacity', '0');
+		await slider.evaluate((input: HTMLInputElement, at) => {
+			input.value = String(at);
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+		}, graphicsSampleFrame(timing)!);
+		await expect(artwork).toHaveCSS('opacity', '1');
+
+		await editor.getByRole('button', { name: 'YAML', exact: true }).click();
+		const yaml = editor.getByRole('textbox', { name: 'Graphics YAML' });
+		expect(parse(await yaml.inputValue()).layers[0].timing).toEqual(timing);
+		await editor.getByRole('button', { name: 'Visual', exact: true }).click();
+		await expect(reference).toHaveValue(anchor);
+	}
 });
 
 test('repositions attached artwork when an uploaded font loads or is deleted', async ({ page }) => {

@@ -1487,10 +1487,10 @@
 	}
 }
 
-.graphics-assignment > .form-disclosure-content {
+.graphics-assignment > .form-disclosure-content,
+.graphics-assignment.is-unframed {
 	display: grid;
 	gap: var(--space-3);
-	padding: var(--space-4);
 
 	> p {
 		margin: 0;
@@ -1501,6 +1501,10 @@
 		font-size: 0.8rem;
 		line-height: 1.5;
 	}
+}
+
+.graphics-assignment > .form-disclosure-content {
+	padding: var(--space-4);
 }
 
 .graphics-assignment-fields {

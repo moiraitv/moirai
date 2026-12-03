@@ -9,6 +9,7 @@ import type { GenerateTimelineInput } from './engine.js';
 import { generateTimelineDetailed, TimelineMaterializationLimitError } from './engine.js';
 import { indexSchedulingCatalog } from './catalog.js';
 import { openReadOnlyDatabase } from '../db/read-only.js';
+import { MaterializationWorkerRequests } from './materialization-worker-requests.js';
 import { PreviewExecutor, type PreviewJob } from './preview.js';
 
 if (!parentPort) {
@@ -20,8 +21,7 @@ let cachedCatalogKey: string | null = null;
 
 let preview: PreviewExecutor | null = null;
 let reader: DatabaseJobReader | null = null;
-let nextWriteId = 0;
-const writes = new Map<number, { resolve: () => void; reject: (error: Error) => void }>();
+let materializationRequests: MaterializationWorkerRequests | undefined;
 
 /** Open the worker's database once, sharing it across serial jobs without startup side effects. */
 function databaseReader(): DatabaseJobReader {
@@ -42,17 +42,17 @@ parentPort.on('message', async (message: {
 | { id: number; kind: 'read'; input: { request: DatabaseReadRequest; revision: string } }
 | { id: number; kind: 'playout-read'; input: { request: PlayoutReadRequest; revision: string } }
 | { id: number; kind: 'playout'; input: Parameters<typeof buildEtvPlayoutFiles> }
-| { id: number; kind: 'materialize'; input: { timeZone: string; revision: string; guideDays: number; excluded: string[] } }
-| { kind: 'write-result'; writeId: number; error?: SchedulingWorkerErrorPayload }) => {
+| { id: number; kind: 'materialize'; input: {
+	timeZone: string; revision: string; guideDays: number; excluded: string[]; resolveMarkers: boolean; observeActivity: boolean;
+} }
+| { id: number; kind: 'marker-result'; requestId: number; changed: boolean }
+| { id: number; kind: 'write-result'; writeId: number; error?: SchedulingWorkerErrorPayload }) => {
+	if (message.kind === 'marker-result') {
+		materializationRequests?.markerResult(message.id, message.requestId, message.changed);
+		return;
+	}
 	if (message.kind === 'write-result') {
-		const pending = writes.get(message.writeId);
-		writes.delete(message.writeId);
-		if (message.error) {
-			pending?.reject(schedulingWorkerError(message.error));
-		}
-		else {
-			pending?.resolve();
-		}
+		materializationRequests?.writeResult(message.id, message.writeId, message.error ? schedulingWorkerError(message.error) : undefined);
 		return;
 	}
 	try {
@@ -74,19 +74,29 @@ parentPort.on('message', async (message: {
 		if (message.kind === 'materialize') {
 			const owner = databaseReader();
 			owner.invalidate(message.input.revision);
+			const requests = new MaterializationWorkerRequests(message.id, request => parentPort!.postMessage(request));
 			const materializer = new TimelineMaterializer(
 				owner.repository,
 				{ publish: event => parentPort!.postMessage({ id: message.id, event }) },
 				message.input.timeZone,
 				undefined,
-				write => new Promise<void>((resolve, reject) => {
-					const writeId = nextWriteId++;
-					writes.set(writeId, { resolve, reject });
-					parentPort!.postMessage({ id: message.id, writeId, write });
-				}),
+				write => requests.write(write),
 				message.input.guideDays,
+				message.input.resolveMarkers ? (demand, waitMs) => requests.requestMarkers(demand, waitMs) : undefined,
+				message.input.observeActivity ? activity => {
+					if ('channelId' in activity) {
+						parentPort!.postMessage({ id: message.id, activity });
+					}
+				} : undefined,
 			);
-			await materializer.runNow(true, new Set(message.input.excluded));
+			materializationRequests = requests;
+			try {
+				await materializer.runNow(true, new Set(message.input.excluded));
+			}
+			finally {
+				materializationRequests = undefined;
+				requests.close();
+			}
 			parentPort!.postMessage({ id: message.id, result: materializer.needsRefresh });
 			return;
 		}

@@ -21,6 +21,7 @@ export interface GraphicsContextReadRequest {
 	render?: boolean;
 	includeContext?: boolean;
 	timing?: 'true' | undefined;
+	markers?: 'true' | undefined;
 }
 
 /** Compact interactive queries executed through the scheduling worker pool. */
@@ -107,6 +108,7 @@ export class DatabaseJobReader {
 					request.includeContext,
 					request.guideDays,
 					request.timing === 'true',
+					request.markers === 'true',
 				);
 				return { body: JSON.stringify(request.render ? position : position.preview) };
 			}

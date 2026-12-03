@@ -219,7 +219,11 @@ and available original titles, certifications, writers, studios, countries, and 
 catalog metadata. Plex editions populate the existing edition field; audience rating falls back to
 the general Plex rating, and personal ratings are retained only when provided on the 0–10 scale.
 Metadata labels and credits use existing catalog bounds and normalization. Jellyfin/Emby item-level
-paths and streams fill missing media-source values. Remote fingerprints include the final normalized
+paths and streams fill missing media-source values. TV library scans page through series metadata
+and join provider IDs to show groups by the server's series ID. Episode IDs remain on the item.
+The playable-item scan retains saved series IDs for shows from the same source when the series
+listing is unavailable or omits the show. An observed series row with no IDs clears the saved IDs.
+Remote fingerprints include the final normalized
 item, so metadata, duration, subtitle, artwork, and hierarchy changes refresh the catalog even when
 the provider modification timestamp stays unchanged. The metadata version refreshes older imports
 on the next scan without changing item identities or saved Program definitions. Remote multipart
@@ -230,9 +234,9 @@ version has invalid or repeated IDs, the scan fails and preserves the previous c
 Provider listing envelopes must identify a valid item array or a Plex page explicitly marked
 empty. A listing that stops reporting a previously declared total fails without committing partial
 results. Jellyfin and Emby presence checks require an explicit empty item array for absence.
-JSON is limited to 8 MiB per response; a library listing is limited to 100,000 items,
-1,000 pages, and 128 MiB of decoded metadata. Nonfinite or changing totals and duplicate item
-identifiers fail the scan without confirming removals. Artwork downloads enforce the configured
+JSON is limited to 8 MiB per response. Each scan shares 100,000 records, 1,000 pages, and 128 MiB
+of decoded metadata across playable-item and series listings. Nonfinite or changing totals and
+duplicate item identifiers invalidate the affected listing. Artwork downloads enforce the configured
 source-byte limit while streaming to private temporary files, keep active work within the
 artwork concurrency setting, and admit at most 32 waiting downloads. Cancellation and failure
 remove partial files and release admission; saturated admission returns 503. Provider artwork
@@ -266,7 +270,7 @@ Kodi-compatible movie, episode, show, and music video NFO files provide descript
 
 The parser accepts the compatible title, sort-title, actor-order, provider-ID, nested-rating, and
 poster-reference forms emitted by maintained Kodi-style metadata exporters while preserving each
-field's distinct meaning.
+field's distinct meaning. Provider IDs include the `imdb_id`, `tmdb_id`, and `tvdb_id` spellings.
 
 Portable filename parsing fills gaps when NFO metadata is absent. It recognizes the documented
 movie year, provider-ID, edition, multipart, episode-coordinate, and music video track forms. Show
@@ -1575,11 +1579,13 @@ loaded together for reachable scheduling inputs, with no per-item database queri
 Mid-roll is opt-in and independent of tail filler. Channel and template defaults inherit into
 programmed slots unless a slot disables or overrides them. Breaks use bounded, millisecond-normalized
 embedded chapters, offset across multipart files, with a timed fallback only when usable interior
-chapter points are absent. A probe-version bump refreshes chapters during ordinary rescans.
-If chapter output exceeds the 256 KiB ffprobe cap, one retry omits chapters while preserving playback
-facts and flags the chapter limit. Both attempts retain the output cap, process timeout, and cancellation;
-The retry opens a fresh validated descriptor and requires the same file identity and facts;
-metadata that still exceeds the cap fails rather than retrying again.
+chapter points are absent. Break conditions measure elapsed, remaining, and total playable content
+after intro and credit skips. Accepted points retain their source offsets for splitting media.
+A probe-version bump refreshes chapters during ordinary rescans.
+If output exceeds the 256 KiB ffprobe cap, the first retry omits chapters. If output still exceeds
+the cap, a final retry requests only playback facts and stream language and duration tags. A
+successful retry flags that chapters were omitted. All attempts retain the output cap, process
+timeout, and cancellation. Each retry opens a fresh validated descriptor for the same file identity.
 
 Per-break count budgets consume full Program items; duration budgets reuse tail filler policies.
 The default Two-minute breaks preset uses next-fit-only: it follows the Program cursor and ends
@@ -1620,6 +1626,68 @@ identities, while names and descriptions do not affect playback. Catalog and gui
 batched reads; preset settings require one scoped read only for jobs with assignments, and grouped
 details read their airing's spans on demand. The authenticated CRUD API and usage disclosure expose
 custom preset management without adding queries to ordinary playback reads.
+
+### Intro and credit markers
+
+Primary library episodes and movies resolve independent Intro and Credits choices from Channel,
+Channel Schedule, active Template, selected Program ancestry from outer Sequence to child, and
+slot. Inherit keeps the preceding choice, Skip requests markers, and Play keeps the full section.
+Both sections play by default. Direct Program assignments omit Template and slot overrides.
+Legacy true slot flags migrate to Skip and false flags inherit. Legacy saves retain unchanged
+explicit choices, with the old flags mirroring explicit Skip. Omitted skip and filler transition
+pairs preserve saved slot choices. An explicit empty pair clears the slot’s choices for both edges.
+
+The scheduler subtracts cached markers at millisecond precision before airing fit, drift,
+overlap checks, and filler expansion. Retained spans share an airing and cursor advancement.
+Playout uses its existing source offsets, including across multipart items. Previews read cached
+markers. Actual generation queues unresolved fit-tested or selected media after a provisional
+pass. The background pass can wait up to one second in total for markers and repeat generation
+once per affected channel. The pass shares one cache snapshot and refreshes only requested IDs
+after successful marker work. Live preparation releases active waits, and a coverage repair that
+playout is waiting for admits optional lookups without waiting for results. An ended worker pass
+releases its outstanding requests and acknowledgements. Policy edits follow the standard
+schedule cutover and preserve the active airing and selection progress.
+
+Segment Leave and Segment Enter preset choices inherit independently through the same scopes.
+Explicit None clears the inherited choice. Committed retained spans record the actual skip edges,
+including a skip at the start or end of an item. Playout applies each preset only at a realized cut.
+Native-resolution rendering uses the indexed geometry for remote media parts and keeps rendered
+overlays for different geometries separate.
+
+A private, media-versioned cache resolves each type through IntroDB.app, TheIntroDB.org, and
+local evidence. Explicit mid- and post-credit scene chapters and provider scene ranges are excluded
+from credit cuts at every tier. Part-relative chapters are offset onto the full media timeline for
+multipart items. Cached misses expire after seven days and transient failures have
+shorter retry windows. Files and lookup identities invalidate prior results. Clearing an item
+cancels its pending work. Provider calls use canonical lookup IDs, fixed hosts, bounded responses
+and timeouts, and rate limit backoff. TheIntroDB.org settings keep the optional account key
+write-only. Credentials and marker caches are excluded from backups. Local detection uses named
+chapters, Chromaprint fingerprints from distinct numbered episodes, and visual credit cues from
+descriptor-safe FFmpeg samples. Visual credit cuts require text spread vertically and above the
+subtitle region. The cache rechecks older credit cuts and local audio intro cuts that predate these
+evidence checks, along with affected multipart results and mapped intro misses.
+Local analysis resolves the indexed relative path under the on-disk library's scan root or uses
+the saved folder mapping for remote media. It verifies the indexed file fingerprint. Audio peer
+selection excludes remote-only episodes before choosing one locally indexed copy per episode. An
+intro analysis with fewer than two usable fingerprints from its indexed comparison
+cohort is inconclusive when decoding fails and uses the shorter retry window.
+For non-container installs, install `fpcalc` on the server PATH to enable audio fingerprinting.
+
+Media details read cached ranges, sources, and manual refresh status on demand. One timeline shows
+intro and credits blocks in distinct colors. The cache records the upstream provider or local
+evidence used for each result, including embedded chapters, audio fingerprints, and visual credits.
+Older generic local intro results retain their source until refreshed. Manual refreshes
+share the bounded lookup queue, bypass resolved cache entries, and respect provider backoff.
+Successful types publish together against the indexed media version, while inconclusive types
+retain their cached results. Refresh status is process-local and recent outcomes are bounded.
+
+Program marker actions resolve saved membership on the scheduling reader, respecting content
+exclusions and query limits, eligible Sequence steps, and ready semantic matches. Refresh queues
+only marker types without a valid cache entry. A process-local backlog of up to 50,000 items
+feeds the existing lookup worker behind scheduling and per-item demand. Clearing a Program
+cancels admitted lookups for its items and removes their shared cache rows in one write.
+The Program editor counts its items with queued or running lookups and rereads marker counts as
+work advances. Unchanged activity uses only the lightweight background activity snapshot.
 
 ### Materialization and determinism
 
@@ -2110,6 +2178,20 @@ and can render text from filler-specific assignments. Indexed schedule fallback 
 graphics assignments as other filler media. New committed windows retain filler provenance;
 older windows gain it at their normal scheduling refresh boundary.
 
+Segment Leave and Segment Enter presets apply at the outer edges of pre-roll, mid-roll, post-roll,
+and tail blocks. Each side inherits from the Channel Schedule through the active Template to the slot,
+independently of the filler assignment. Channel fallback has a separate pair. Template and slot
+pairs that inherit on both sides are omitted from scheduling fingerprints, preserving existing
+committed timelines on upgrade. At a shared cut the skip preset takes priority on each side where
+one is selected. If both segments have a choice for the same kind of cut, the segment's own choice
+takes priority on its side, including explicit None.
+Deletion checks current and upcoming committed cuts as well as authored assignments, so playout
+retains the preset through schedule cutover. If a preset is deleted during generation, scheduling
+rejects the stale proposal at commit and retries with current settings. The protected black fade
+presets cover the output canvas and use the last or first 250 ms of footage, shortened when
+needed. Next composites them with its graphics path and can retain hardware processing where that path supports alpha
+blending. Source offsets, schedule times, and audio are unchanged.
+
 Graphics presets store versioned YAML with ordered media, shape, text, clock, and weather layers.
 An optional `hidden: true` on any layer suppresses its artwork in the editor, rendered previews, and
 playout. Hidden attachment targets retain their bounds for visible dependents. Hidden weather and
@@ -2177,6 +2259,13 @@ primary frame of a resolved slot occurrence. Committed airing and occurrence rec
 bounds across window changes, with recovery from covered rows for older commits. Each physical
 playout piece receives the relevant part of the same appearance, and slot-timed layers appear only
 on primary content. The editor and frame preview apply the same reference and clipping rules.
+Intro- and credits-timed graphics batch-read current detection results for effective presets in the
+playout window. They use the first start or last end of each kind. Offsets follow retained source
+coordinates across scheduled splits and inserted filler. A cut that removes the reference edge or
+the requested appearance start suppresses the layer for that airing. The publisher submits bounded
+missing-marker demand after publishing playable output, even when skipping is disabled. The regular
+playout retry incorporates new results. Channel previews use cached markers and the sample preview
+uses fixed marker ranges.
 Image and video overlays also apply during authored filler rolls. Missing
 or over-budget graphics produce a preparation warning while the underlying content remains
 playable. Scaled overlays must fit the configured output frame, and video and APNG uploads must pass bounded
@@ -2909,6 +2998,7 @@ intact and can be retried from the completion screen.
 - connection readiness;
 - library, watcher, and scan changes;
 - scheduling and committed timeline changes;
+- background activity snapshot changes;
 - playback changes.
 
 Events are hints, not the source of truth. The SPA reconnects transient failures with backoff and
@@ -2927,6 +3017,16 @@ an unbounded reconnect cycle.
 Guide consumers coalesce refreshes for reconnects, channel presentation, scheduling, committed
 timeline, and programming-affecting scan events. Watcher-status and playback-session noise does not
 invalidate guide data.
+
+### Background activity
+
+The Status dashboard reads an authenticated, in-memory snapshot of library scans, schedule
+materialization, and intro and credit marker work. Scan rows reuse throttled scanner progress.
+Schedule rows follow actual worker admission and generation and are marked complete after the
+materialization write is acknowledged. Marker work shows the active phase and the queue size.
+The ten-minute history keeps up to 100 individual outcomes and groups automatic marker checks in
+bounded time buckets. It starts fresh when the process restarts. Coalesced WebSocket invalidations
+and periodic reads refresh the panel without making it a dependency of playback or job execution.
 
 ## Configuration backup and restore
 

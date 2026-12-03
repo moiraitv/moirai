@@ -1,0 +1,26 @@
+.intro-credit-skipping > .form-disclosure-content,
+.intro-credit-skipping.is-unframed {
+	display: grid;
+	gap: var(--space-3);
+
+	> .field-hint {
+		margin: 0;
+		color: var(--muted);
+		font-size: 0.8rem;
+		line-height: 1.5;
+	}
+}
+
+.intro-credit-skipping > .form-disclosure-content {
+	padding: var(--space-4);
+}
+
+.intro-credit-skipping-fields {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+	gap: 12px;
+}
+
+.filler-assignments > .segment-transition-selectors {
+	margin-block: var(--space-4);
+}

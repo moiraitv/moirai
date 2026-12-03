@@ -204,6 +204,10 @@ After saving, check the ![](/icons/calendar-days.svg) Guide and test live playba
 
 ## Add a graphics preset
 
-Open **On-screen graphics** in the channel editor, choose a **Graphics preset**, and save the channel to show its watermarks or other overlays. Choose **No graphics** to remove the assignment. **Manage Graphics** opens the presets and examples. See [Channel graphics](/playback/graphics) to create your own preset.
+Open **On-screen graphics** near the bottom of the channel editor, choose a **Graphics preset**, and save the channel to show its watermarks or other overlays. Choose **No graphics** to remove the assignment. **Manage Graphics** opens the presets and examples. See [Channel graphics](/playback/graphics) to create your own preset.
 
-![Channel Graphics setting with the preset selector and Manage Graphics link](/screenshots/channel-editor-graphics.png)
+![On-screen graphics expanded above the Intro and credits and Advanced sections](/screenshots/channel-editor-graphics.png)
+
+## Set default intro and credits behavior
+
+Open **Intro and credits** just above **Advanced** in the channel editor. Choose **Skip** to omit marked intros or credits by default, or **Play** to keep those sections. At the Channel level, **Inherit** also plays the full sections. A Channel Schedule, Template, Program, or slot can override either choice independently. See [Skip intros and credits](/scheduling/templates#skip-intros-and-credits).

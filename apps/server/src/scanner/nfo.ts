@@ -375,9 +375,9 @@ export function parseKodiNfo(xml: string): ParsedNfo {
 		}),
 		uniqueId: limitedScalar('uniqueId', root.uniqueid),
 		externalIds: externalIds(root.uniqueid, {
-			imdb: root.imdbid,
-			tmdb: root.tmdbid,
-			tvdb: root.tvdbid,
+			imdb: boundedText(root.imdbid) ?? root.imdb_id,
+			tmdb: boundedText(root.tmdbid) ?? root.tmdb_id,
+			tvdb: boundedText(root.tvdbid) ?? root.tvdb_id,
 		}),
 		primaryArtworkPaths: primaryArtworkPaths(root.thumb, art?.poster),
 		genres,

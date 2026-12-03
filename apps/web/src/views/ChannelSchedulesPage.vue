@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import GraphicsAssignmentEditor from '../components/graphics/GraphicsAssignmentEditor.vue';
+import IntroCreditSkippingEditor from '../components/IntroCreditSkippingEditor.vue';
 import { z } from 'zod';
 import { useResourceDraft } from '../composables/useResourceDraft';
 import { useCatalogWorkspaceStyle } from '../composables/useCatalogWorkspaceStyle';
 import TailFillerEditor from '../components/schedules/TailFillerEditor.vue';
 import FillerAssignmentsEditor from '../components/schedules/FillerAssignmentsEditor.vue';
+import SegmentTransitionSelectors from '../components/graphics/SegmentTransitionSelectors.vue';
 import FillerAssignmentEditor from '../components/schedules/FillerAssignmentEditor.vue';
 import { useDraftProtection } from '../draft-protection';
 import PageHelpButton from '../components/PageHelpButton.vue';
@@ -1157,14 +1159,21 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 											></span>
 										</div>
 										<FillerAssignmentsEditor heading="Channel default filler" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultTailFiller }">
-											<template #pre-roll><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="fillerPrograms" heading="Channel default pre-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
-											<template #mid-roll><FillerAssignmentEditor v-model="draft.defaultMidRoll" :programs="fillerPrograms" heading="Channel default mid-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
-											<template #post-roll><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="fillerPrograms" heading="Channel default post-roll" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
-											<template #tail><TailFillerEditor v-model="draft.defaultTailFiller" :programs="fillerPrograms" heading="Channel default tail filler" eyebrow="Channel behavior" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #pre-roll="{ summary }"><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="fillerPrograms" heading="Channel default pre-roll" :summary="summary" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #mid-roll="{ summary }"><FillerAssignmentEditor v-model="draft.defaultMidRoll" :programs="fillerPrograms" heading="Channel default mid-roll" :summary="summary" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #post-roll="{ summary }"><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="fillerPrograms" heading="Channel default post-roll" :summary="summary" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #tail="{ summary }"><TailFillerEditor v-model="draft.defaultTailFiller" :programs="fillerPrograms" heading="Channel default tail filler" :summary="summary" @edit-program="quickEditingProgramId = $event" /></template>
+											<template #shared-settings>
+												<strong>Transitions for all filler types</strong>
+												<SegmentTransitionSelectors v-model="draft.fillerTransitions" role="group" aria-label="Filler transitions" />
+											</template>
 										</FillerAssignmentsEditor>
 										<GraphicsAssignmentEditor v-model="draft.graphicsAssignment" description="Sets the graphics for this schedule, including its conditional assignments." />
+										<IntroCreditSkippingEditor v-model="draft.introCreditSkipping" description="Applies to the default and conditional assignments in this Channel Schedule." />
 										<ChannelSchedulingSettings v-model="draft.avoidCrossChannelDuplicates" :disabled="saving || deleting" />
-										<ChannelFillerEditor v-model="draft.defaultFiller" :programs="fillerPrograms" @edit-program="quickEditingProgramId = $event" />
+										<ChannelFillerEditor v-model="draft.defaultFiller" :programs="fillerPrograms" @edit-program="quickEditingProgramId = $event">
+											<template #transitions><SegmentTransitionSelectors v-model="draft.fallbackFillerTransitions" role="group" aria-label="Filler transitions" /></template>
+										</ChannelFillerEditor>
 									</section>
 								</div>
 
@@ -1301,6 +1310,7 @@ useDraftProtection(() => editing.value && scheduleNeedsSave.value && retained.un
 				v-if="quickEditingTemplateId"
 				embedded
 				:template-id="quickEditingTemplateId"
+				:channel-id="channel?.id ?? null"
 				@close="quickEditingTemplateId = null"
 				@saved="finishTemplateEdit"
 			/>

@@ -7,11 +7,13 @@ import { channelCreateSchema } from '@moirai/shared';
 import { MediaProbe } from '@server/media/media-probe.js';
 import { buildEtvPlayoutFiles } from '@server/playback/playout-output.js';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_MID_ROLL_PRESETS, defaultMidRollConfig, MAX_MID_ROLL_POINTS, SECONDS_PER_SCHEDULING_DAY, type MidRollSettings, type ChannelSchedule, type ProgramConfig,
+import { BUILTIN_MID_ROLL_PRESETS, DEFAULT_MID_ROLL_PREDICATE, defaultMidRollConfig, MAX_MID_ROLL_POINTS, SECONDS_PER_SCHEDULING_DAY, type MidRollSettings, type ChannelSchedule, type ProgramConfig,
 	type ScheduleBoundary, type ScheduleSlot, type ScheduleTemplate, type SchedulableMedia,
 	type SchedulingProgram } from '@moirai/shared';
 import { TimelineMaterializationLimitError, generateTimelineDetailed, type GenerateTimelineInput } from '@server/scheduling/engine.js';
 import { projectGuideEntries } from '@server/guide/projection.js';
+import { indexSegmentTransitions } from '@server/graphics/segment-transitions.js';
+import { segmentFadePresetIds } from '@moirai/shared';
 import { Temporal } from '@js-temporal/polyfill';
 
 const uuid = (value: number): string =>
@@ -569,10 +571,18 @@ it('runs a bounded whole-item tail before independently truncating channel fallb
 	options.template.defaultFiller = { programId: uuid(11), presetId: uuid(401), policy: 'best-fit-only' };
 	options.catalog.fillerPresets = { [uuid(401)]: { budget: { type: 'duration', seconds: 100, policy: 'best-fit-only' } } };
 	options.schedule.defaultFiller = { programId: uuid(11), policy: 'next-truncate' };
+	options.schedule.fillerTransitions = segmentFadePresetIds;
+	options.template.fillerTransitions = { enter: null };
+	options.schedule.fallbackFillerTransitions = { enter: uuid(705), leave: uuid(706) };
 	const result = generateTimelineDetailed(options);
 	const fills = result.segments.filter(segment => segment.role === 'filler' && Date.parse(segment.start) < Date.parse('2026-01-05T00:22:30Z'));
 	expect(fills.map(segment => Date.parse(segment.finish) - Date.parse(segment.start))).toEqual([30_000, 30_000, 30_000, 30_000, 30_000]);
 	expect(fills.map(segment => segment.fillerStage)).toEqual(['tail', 'tail', 'tail', 'fallback', 'fallback']);
+	const tail = { filler: { leave: segmentFadePresetIds.leave, enter: null } };
+	const fallback = { filler: options.schedule.fallbackFillerTransitions };
+	expect(fills.map(segment => segment.transitionEdges)).toEqual([
+		{ start: tail }, undefined, { finish: tail }, { start: fallback }, { finish: fallback },
+	]);
 	expect(result.proposedState.some(record => record.consumerKey.startsWith('fallback:'))).toBe(true);
 	options.template.slots[0]!.filler = { mode: 'disabled' };
 	const disabled = generateTimelineDetailed(options);
@@ -603,15 +613,17 @@ it('does not consume primary selection when truncation would show only pre-roll'
 	expect(result.segments[0]?.role).toBe('dead-air');
 	expect(result.proposedState).toEqual([]);
 });
-it('does not mark complete primary content truncated when only post-roll is cut', () => {
+it('ends the filler transition at a hard cut and still marks the primary content complete', () => {
 	const options = fixture(1_210);
 	options.template.defaultMidRoll = null;
 	options.template.slots[0]!.startEligibility = { type: 'allow-truncate' };
+	options.template.slots[0]!.fillerTransitions = segmentFadePresetIds;
 	options.template.defaultPostRoll = { presetId: uuid(401), programId: uuid(11) };
-	options.catalog.fillerPresets = { [uuid(401)]: { budget: { type: 'count', count: 1 } } };
+	options.catalog.fillerPresets = { [uuid(401)]: { budget: { type: 'count', count: 2 } } };
 	const result = generateTimelineDetailed(options);
 	expect(result.segments[0]).toMatchObject({ role: 'primary', truncated: false, airing: { truncated: false } });
-	expect(result.segments[1]).toMatchObject({ role: 'filler', fillerStage: 'post-roll', truncated: true });
+	expect(result.segments[1]).toMatchObject({ role: 'filler', fillerStage: 'post-roll', truncated: true,
+		transitionEdges: { start: { filler: segmentFadePresetIds }, finish: { filler: segmentFadePresetIds } } });
 });
 
 it('enforces the shared speculative span ceiling before accepting another filler item', () => {
@@ -756,4 +768,177 @@ it.each([{ type: 'count', count: 1 }, { type: 'random-count', minimum: 1, maximu
 	options.fillerShortfallWarningThresholdPercent = 100;
 	settings(options).budget = { type: 'random-count', minimum: 0, maximum: 0 };
 	expect(generateTimelineDetailed(options).issues.some(issue => issue.code === 'mid-roll-shortfall')).toBe(false);
+});
+
+it('fits a marked item using retained spans and advances its cursor once', () => {
+	const primary = contentProgram(10, 1);
+	const daily = template([{ programId: primary.id, startSeconds: 0 },
+		{ programId: null, startSeconds: 70, filler: { mode: 'disabled' } }]);
+	daily.slots[0]!.skipIntro = true;
+	daily.slots[0]!.skipCredits = true;
+	const item = media(1, 100);
+	const fixture = input([primary], [item], daily, {
+		collectMarkerDemand: true,
+		markers: { [item.id]: { intro: [{ start: 5, end: 20 }], credits: [{ start: 75, end: 85 }, { start: 95, end: 100 }] } },
+	});
+
+	const generated = generateTimelineDetailed(fixture);
+	const airing = generated.segments.filter(segment => segment.role === 'primary');
+	expect(airing.map(segment => [segment.sourceStartSeconds, segment.sourceFinishSeconds])).toEqual([[0, 5], [20, 75], [85, 95]]);
+	expect(new Set(airing.map(segment => segment.airing?.id))).toEqual(new Set([airing[0]!.id]));
+	expect(airing[0]!.airing).toMatchObject({ start: '2026-01-05T00:00:00Z', finish: '2026-01-05T00:01:10Z', truncated: false });
+	expect(generated.stateTransitions.filter(transition => transition.stateDelta.length)).toHaveLength(1);
+	expect(generated.markerDemand).toBeUndefined();
+
+	const sourcePath = item.playbackPath;
+	const guide = projectGuideEntries(
+		fixture.channelId,
+		generated.segments,
+		generated.guideOccurrences,
+		[daily],
+		airing[0]!.start,
+		airing.at(-1)!.finish,
+	);
+	expect(guide.filter(entry => entry.role === 'primary')).toHaveLength(1);
+	const configured = { ...channelCreateSchema.parse({ number: '1', name: 'Marked video' }), id: fixture.channelId,
+		createdAt: fixture.schedule.createdAt, updatedAt: fixture.schedule.updatedAt };
+	const playout = buildEtvPlayoutFiles([configured], { timeZone: 'UTC', startDate: fixture.startDate, requestedDays: 1,
+		days: 1, segmentLimitApplied: false, channels: [{ channelId: fixture.channelId, preview: generated }] });
+	const sources = [...playout.values()].flatMap(document => JSON.parse(document).items)
+		.filter(item => item.source.path === sourcePath).map(item => [item.source.in_point_ms ?? 0, item.source.out_point_ms]);
+	expect(sources).toEqual([[0, 5000], [20000, 75000], [85000, 95000]]);
+
+	daily.slots[0]!.skipCredits = false;
+	expect(generateTimelineDetailed(fixture).segments.some(segment => segment.role === 'primary')).toBe(false);
+	delete fixture.markers;
+	expect(generateTimelineDetailed(fixture).markerDemand).toEqual([{ id: item.id, kind: 'intro' }]);
+});
+
+it('excludes filler points in omitted intervals and maps retained footage across physical parts', () => {
+	const options = fixture();
+	const item = options.catalog.media[0]!;
+	item.playbackParts = [{ playbackPath: '/media/part1.mkv', durationSeconds: 800 },
+		{ playbackPath: '/media/part2.mkv', durationSeconds: 400 }];
+	options.template.slots[0]!.skipIntro = true;
+	options.template.slots[0]!.skipCredits = true;
+	options.markers = { [item.id]: { intro: [{ start: 100, end: 200 }], credits: [{ start: 900, end: 1_000 }] } };
+	settings(options).fallbackIntervalSeconds = 300;
+
+	const { result, spans } = primaryAiring(options);
+	expect(spans.filter(span => span.fillerStage === 'mid-roll')).toHaveLength(2);
+	const channel = { ...channelCreateSchema.parse({ number: '1', name: 'Multipart' }), id: options.channelId,
+		createdAt: options.schedule.createdAt, updatedAt: options.schedule.updatedAt };
+	const files = buildEtvPlayoutFiles([channel], { timeZone: 'UTC', startDate: options.startDate, requestedDays: 1,
+		days: 1, segmentLimitApplied: false, channels: [{ channelId: options.channelId, preview: result }] });
+	const clips = [...files.values()].flatMap(document => JSON.parse(document).items)
+		.filter(clip => clip.source.path === '/media/part2.mkv' && Date.parse(clip.start) < Date.parse(spans[0]!.airing!.finish));
+	expect(clips.map(clip => [clip.source.in_point_ms ?? 0, clip.source.out_point_ms ?? 400_000]))
+		.toEqual([[0, 100_000], [200_000, 400_000]]);
+});
+
+it('evaluates break conditions on retained content while keeping chapter names and source cut offsets', () => {
+	const options = fixture(1_800);
+	const item = options.catalog.media[0]!;
+	item.durationSeconds = 1_800;
+	const boundaries = [600, 720, 1_320, 1_610];
+	item.chapters = boundaries.map((finishSeconds, index) => ({
+		startSeconds: boundaries[index - 1] ?? 0, finishSeconds, title: `Chapter ${index + 1}`,
+	}));
+	options.template.slots[0]!.skipIntro = true;
+	options.template.slots[0]!.skipCredits = true;
+	options.markers = { [item.id]: {
+		intro: [{ start: 0, end: 120 }, { start: 900, end: 1_030 }],
+		credits: [{ start: 1_670, end: item.durationSeconds }],
+	} };
+	settings(options).predicate = DEFAULT_MID_ROLL_PREDICATE;
+	const primaryCuts = () => primaryAiring(options).spans
+		.filter(span => span.role === 'primary').map(span => [span.sourceStartSeconds, span.sourceFinishSeconds]);
+	const expectedCuts = [[120, 720], [720, 900], [1_030, 1_670]];
+
+	// The other chapter points fail the opening, spacing, and closing conditions respectively.
+	expect(primaryCuts()).toEqual(expectedCuts);
+
+	settings(options).predicate = { type: 'all', children: [
+		{ type: 'title', value: 'Chapter 2', negated: false },
+		{ type: 'number', field: 'total_duration', operator: 'eq', value: 1_420, negated: false },
+		{ type: 'number', field: 'total_progress', operator: 'eq', value: 600 / 1_420, negated: false },
+	] };
+	expect(primaryCuts()).toEqual(expectedCuts);
+});
+
+it('marks real skip cuts and inherits each edge of a multi-clip filler break independently', () => {
+	const options = fixture();
+	const item = options.catalog.media[0]!;
+	const slot = options.template.slots[0]!;
+	options.channelIntroCreditSkipping = { intro: 'skip', transitions: segmentFadePresetIds };
+	slot.introCreditSkipping = { transitions: { enter: null } };
+	options.schedule.fillerTransitions = { leave: uuid(703), enter: uuid(702) };
+	options.template.fillerTransitions = { leave: uuid(701) };
+	options.markers = { [item.id]: { intro: [{ start: 100, end: 200 }] } };
+	settings(options).budget = { type: 'count', count: 2 };
+	const { spans } = primaryAiring(options);
+	const transitionFor = indexSegmentTransitions(spans);
+	expect(spans.map(span => [span.role, span.sourceStartSeconds, span.sourceFinishSeconds, transitionFor(span)])).toEqual([
+		['primary', 0, 100, { leave: segmentFadePresetIds.leave }],
+		['primary', 200, 600, { leave: uuid(701) }],
+		['filler', 0, 30, { enter: uuid(702) }],
+		['filler', 0, 30, { leave: uuid(701) }],
+		['primary', 600, 1200, { enter: uuid(702) }],
+	]);
+	expect(Date.parse(spans.at(-1)!.finish) - Date.parse(spans[0]!.start)).toBe(1_160_000);
+
+	slot.fillerTransitions = { leave: null, enter: uuid(704) };
+	const overridden = primaryAiring(options).spans;
+	const resolveOverride = indexSegmentTransitions(overridden);
+	expect(overridden.map(segment => resolveOverride(segment))).toEqual([
+		{ leave: segmentFadePresetIds.leave }, undefined, { enter: uuid(704) }, undefined, { enter: uuid(704) },
+	]);
+});
+
+it('fits the same media differently through nested Program paths and lets the slot win', () => {
+	const item = media(1, 100);
+	const leaf = contentProgram(10, 1);
+	const play = program(11, { type: 'sequence', introCreditSkipping: { intro: 'play' },
+		repeat: false, entries: [{ id: uuid(501), programId: leaf.id, count: 1 }] });
+	const skip = program(12, { type: 'sequence', introCreditSkipping: { intro: 'skip' },
+		repeat: false, entries: [{ id: uuid(502), programId: leaf.id, count: 1 }] });
+	const root = program(13, { type: 'sequence', introCreditSkipping: { credits: 'skip' }, repeat: false,
+		entries: [{ id: uuid(503), programId: play.id, count: 1 }, { id: uuid(504), programId: skip.id, count: 1 }] });
+	const daily = template([
+		{ programId: root.id, startSeconds: 0, boundary: { policy: 'finish-left', maxDriftSeconds: 0, fallback: 'favor-right' } },
+		{ programId: null, startSeconds: 160 },
+	]);
+	daily.introCreditSkipping = { credits: 'play' };
+	const fixture = input([leaf, play, skip, root], [item], daily, {
+		channelIntroCreditSkipping: { intro: 'skip', credits: 'skip' },
+		markers: { [item.id]: { intro: [{ start: 0, end: 20 }], credits: [{ start: 90, end: 100 }] } },
+		collectMarkerDemand: true,
+	});
+	fixture.schedule.introCreditSkipping = { intro: 'play' };
+	const primary = () => generateTimelineDetailed(fixture).segments.filter(segment => segment.role === 'primary');
+
+	expect(primary().map(airing => [airing.sourceStartSeconds, airing.sourceFinishSeconds, airing.programAncestry]))
+		.toEqual([[0, 90, [root.id, play.id, leaf.id]], [20, 90, [root.id, skip.id, leaf.id]]]);
+	daily.slots[0]!.introCreditSkipping = { credits: 'play' };
+	expect(primary().map(airing => [airing.sourceStartSeconds, airing.sourceFinishSeconds])).toEqual([[0, 100]]);
+	daily.slots[0]!.introCreditSkipping = { intro: 'play', credits: 'play' };
+	delete fixture.markers;
+	expect(generateTimelineDetailed(fixture).markerDemand).toBeUndefined();
+});
+
+it('keeps Sequence and content cursors when Program skipping changes', () => {
+	const items = [media(1, 100), media(2, 100)];
+	const content = contentProgram(10, [1, 2]);
+	const root = program(11, { type: 'sequence', repeat: false, entries: [{ id: uuid(501), programId: content.id, count: 2 }] });
+	const daily = template([{ programId: root.id, startSeconds: 0 }, { programId: null, startSeconds: 100 }]);
+	const fixture = input([content, root], items, daily);
+	const initial = generateTimelineDetailed(fixture);
+	expect(initial.segments.find(segment => segment.role === 'primary')?.mediaItemId).toBe(items[0]!.id);
+
+	root.config.introCreditSkipping = { intro: 'skip' };
+	content.config.introCreditSkipping = { credits: 'play' };
+	const resumed = generateTimelineDetailed({ ...fixture, startDate: '2026-01-06', state: initial.proposedState,
+		markers: { [items[1]!.id]: { intro: [{ start: 0, end: 20 }] } } });
+	expect(resumed.segments.filter(segment => segment.role === 'primary').map(segment => [segment.mediaItemId, segment.sourceStartSeconds]))
+		.toEqual([[items[1]!.id, 20]]);
 });

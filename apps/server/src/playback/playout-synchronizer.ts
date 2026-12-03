@@ -15,6 +15,7 @@ import { playoutSubtitleMode, prepareExternalFileRevisions, type PlayoutPreparat
 import { PlayoutPublisher, PLAYOUT_FILENAME, type PlayoutPublication } from './playout-publisher.js';
 import { guideForPlayout, PLAYOUT_READER_GRACE_MS, PLAYOUT_REFILL_MS, PLAYOUT_RUNWAY_MS, PLAYOUT_TUNE_RUNWAY_MS, type PlayoutWindow } from './playout-window.js';
 import type { SchedulingWorkerPool } from '../scheduling/worker-pool.js';
+import type { MarkerDemand } from '../scheduling/marker-spans.js';
 import { prepareMediaStreams, type PreparedMediaStreams } from './audio-selection.js';
 import { SubtitleAssets, type PreparedSubtitles } from './subtitle-assets.js';
 import { subtitleSnapshotFiles } from './subtitle-snapshots.js';
@@ -150,6 +151,8 @@ export class PlayoutSynchronizer {
 	customGraphics: CustomGraphicsCanvas | undefined;
 	/** Look up already measured external dimensions without waiting for upstream. */
 	externalGraphicsGeometry: ExternalMediaService['graphicsGeometry'] | undefined;
+	/** Submit optional graphics lookups after playable output is committed. */
+	requestGraphicsMarkers?: (demand: MarkerDemand[]) => Promise<unknown>;
 	/** Schedule-driven cache shared by all channels. */
 	weatherDemand?: WeatherDemandCoordinator;
 	/** Graphics preparation warnings by channel. */
@@ -773,6 +776,7 @@ export class PlayoutSynchronizer {
 		const streams = preparation ? undefined : await Promise.all([sourcePrograms!, this.repository.getPlaybackSettings()])
 			.then(([items, settings]) => prepareMediaStreams(this.repository, channel, activeGuide, items, settings.audioPreferences, window)).catch(() => undefined);
 		const graphics = preparation ? preparation.graphics : await this.localGraphics(channel, snapshot!, window);
+		const markerDemand = this.requestGraphicsMarkers ? graphics?.markerDemand : undefined;
 		const subtitleMode = selections.subtitleMode ?? mode ?? this.subtitleMode(channel);
 		/** Resolve source availability from the cached registry. */
 		const weatherAvailable: (source: string) => boolean = source => this.weatherDemand?.available(source) ?? source === MOCK_WEATHER_SOURCE;
@@ -866,7 +870,7 @@ export class PlayoutSynchronizer {
 			if (externalCutover && this.externalCutovers.get(channelId) === externalCutover) {
 				this.externalCutovers.delete(channelId);
 			}
-			const retry = selections.retry || retryGraphics || documents?.retryStreams || streams?.retry || (!preparation && !streams);
+			const retry = selections.retry || retryGraphics || markerDemand?.length || documents?.retryStreams || streams?.retry || (!preparation && !streams);
 			const next: PublishedChannel = { publication: published, revision, channelUpdatedAt: channel.updatedAt, day: startDate,
 				labelRevision: graphics?.contexts ? labelRevision : undefined, weatherRevision: graphics ? weatherRevision : undefined,
 				geometry, graphics: usedGraphics, subtitleFiles: subtitleFiles(selections),
@@ -882,6 +886,9 @@ export class PlayoutSynchronizer {
 		if (!state) {
 			this.pending.add(channelId);
 			return stable;
+		}
+		if (markerDemand?.length) {
+			setImmediate(() => void this.requestGraphicsMarkers?.(markerDemand).catch(() => undefined));
 		}
 
 		// Cleanup can wait while a worker opens the newly committed generation.

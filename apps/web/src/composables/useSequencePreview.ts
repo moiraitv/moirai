@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from 'vue';
-import { sequencePreviewSchema, type ProgramConfig, type SequencePreview, type TimelinePreview } from '@moirai/shared';
+import { normalizeIntroCreditSkipping, sequencePreviewSchema, type ProgramConfig, type SequencePreview, type TimelinePreview } from '@moirai/shared';
 import { api } from '../api';
 import { errorMessage } from '../error-message';
 
@@ -16,6 +16,7 @@ export function sequencePreviewSettings(config: ProgramConfig): SequencePreview[
 		type: 'sequence',
 		entries: config.entries.map(({ id, programId, count }) => ({ id, programId, count })),
 		repeat: config.repeat,
+		introCreditSkipping: normalizeIntroCreditSkipping(config.introCreditSkipping),
 		ordering: ordering?.type === 'shuffled-blocks' || ordering?.type === 'shuffled-allocations' || ordering?.type === 'chance'
 			? { type: ordering.type, seed: ordering.seed.trim() }
 			: { type: ordering?.type ?? 'ordered' },

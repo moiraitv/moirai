@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Temporal } from '@js-temporal/polyfill';
-import { channelCreateSchema, graphicsAnchoredOpacity, graphicsAppearanceOpacity, graphicsRenderLayers, graphicsSampleAppearance, graphicsSampleStart, graphicsSampleTiming, hasGraphicsTransform, type Channel, type GraphicsDocument, type GraphicsLayer, type GraphicsTimingBounds } from '@moirai/shared';
+import { SEGMENT_TRANSITION_MS, channelCreateSchema, graphicsAnchoredOpacity, graphicsAppearanceOpacity, graphicsLayerMarkerAnchor, graphicsRenderLayers, graphicsSampleAppearance, graphicsSampleStart, graphicsSampleTiming, hasGraphicsTransform, type Channel, type GraphicsDocument, type GraphicsLayer, type GraphicsTimingBounds } from '@moirai/shared';
 import { toEtvChannelConfig, toEtvPlayout, type EtvLocalPlayoutItem, validateEtvDocument } from '@moirai/ersatztv-contract';
 import type { AppConfig } from '../config.js';
 import type { Repository } from '../repository/index.js';
@@ -19,7 +19,8 @@ import { selectVideo } from '../playback/audio-selection.js';
 import { playoutItems } from '../playback/playout-output.js';
 import { graphicsFolder, runGraphicsProcess } from './assets.js';
 import { GraphicsSnapshots } from './snapshots.js';
-import { needsCustomGraphicsContext, needsGraphicsContext, prepareGraphicsLayer, sampleGraphicsContext } from './render.js';
+import { graphicsTiming, needsCustomGraphicsContext, needsGraphicsContext, prepareGraphicsLayer, sampleGraphicsContext } from './render.js';
+import { segmentTransitionTiming } from './segment-transitions.js';
 import { GraphicsAttachmentBoundsUnavailable, outputGeometry, transformedGraphics } from './transforms.js';
 
 /** Allow a single disposable engine so preview work cannot saturate playback. */
@@ -101,7 +102,7 @@ export async function renderGraphicsPreview(config: AppConfig, repository: Repos
 }
 
 /** Render a six-second sample using native fades and animated media. */
-export async function renderGraphicsSampleClip(config: AppConfig, repository: Repository, document: GraphicsDocument): Promise<Buffer> {
+export async function renderGraphicsSampleClip(config: AppConfig, repository: Repository, document: GraphicsDocument, edge?: 'enter' | 'leave'): Promise<Buffer> {
 	if (previewActive || sampleActive) {
 		throw new GraphicsPreviewBusyError();
 	}
@@ -133,7 +134,7 @@ export async function renderGraphicsSampleClip(config: AppConfig, repository: Re
 			...(timing.cutoff === undefined ? {} : { cutoff: Math.max(1, timing.cutoff - leadIn) }),
 		} };
 	});
-	sampleActive = renderPreview(config, repository, { ...document, layers }, null, 0, false, true);
+	sampleActive = renderPreview(config, repository, { ...document, layers }, null, 0, false, { edge });
 	try {
 		return await sampleActive;
 	}
@@ -143,7 +144,7 @@ export async function renderGraphicsSampleClip(config: AppConfig, repository: Re
 }
 
 /** Run an admitted preview in an isolated Next process. */
-async function renderPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers: boolean, clip: boolean, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }, custom?: CustomGraphicsRuntime): Promise<Buffer> {
+async function renderPreview(config: AppConfig, repository: Repository, document: GraphicsDocument, channel: Channel | null, elapsedMs: number, showWallClockLayers: boolean, clip: false | { edge: 'enter' | 'leave' | undefined }, onWarning?: (message: string) => void, position?: GraphicsPreviewPosition, external?: { service: GraphicsExternalPreview; signal: AbortSignal }, custom?: CustomGraphicsRuntime): Promise<Buffer> {
 	let folder: string | undefined;
 	let clock: GraphicsClock | undefined;
 	let renderWeatherSample: Awaited<ReturnType<typeof createWeatherSampleRenderer>> | undefined;
@@ -173,6 +174,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				needsLabels,
 				config.guideDays,
 				visibleLayers.some(layer => layer.timing.mode === 'once' && layer.timing.anchor),
+				visibleLayers.some(graphicsLayerMarkerAnchor),
 			);
 			const { segment } = selected;
 			virtualStart = selected.at;
@@ -222,6 +224,21 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 		}
 
 		const finishMs = virtualStart + renderDuration;
+		const edge = clip ? clip.edge : undefined;
+		// Hold the sample's black endpoint long enough to survive preview downsampling.
+		const sampleHold = edge === 'leave' ? 2 * SEGMENT_TRANSITION_MS : 0;
+		const transition = edge && segmentTransitionTiming(
+			{ start: new Date(virtualStart).toISOString(), finish: new Date(finishMs - sampleHold).toISOString() },
+			edge,
+			false,
+			virtualStart,
+			finishMs,
+		);
+		const nativeTransition = transition && graphicsTiming(
+			{ ...transition.timing, hold: Math.max(sampleHold, transition.timing.hold) },
+			renderDuration,
+			{ start: virtualStart, origin: transition.origin },
+		);
 		folder ??= await mkdtemp(path.join(os.tmpdir(), 'moirai-graphics-'));
 		const snapshots = await GraphicsSnapshots.open(path.join(folder, 'graphics'));
 		const normalization = channelCreateSchema.parse({ number: '1', name: context.channel.name });
@@ -320,12 +337,12 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				}
 				continue;
 			}
-			const sampled = clip ? layer : { ...layer, opacity, timing: { mode: 'always' } as const };
+			const sampled = clip && !nativeTransition ? layer : { ...layer, opacity: clip ? layer.opacity : opacity, timing: { mode: 'always' } as const };
 			try {
 				const prepared = (hasGraphicsTransform(sampled) || (nativeSize && sampled.width !== undefined)) ? await transformed(sampled, renderDuration)
 					: await prepareGraphicsLayer(graphicsFolder(config.dataDir), sampled, assets, context, renderDuration, snapshots, { width, height }, ffprobe, ffmpeg);
 				if (prepared) {
-					graphics.push(prepared);
+					graphics.push(nativeTransition ? { ...prepared, timing: nativeTransition } : prepared);
 				}
 			}
 			catch (error) {

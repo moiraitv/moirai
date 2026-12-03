@@ -1,4 +1,4 @@
-import type { ChannelSchedule, FillerConfig, FillerAssignment, FillerSettings, ResolvedMidRollConfig, RollFrequency, ScheduleSlot, ScheduleTemplate, SchedulingCatalog } from '@moirai/shared';
+import { normalizeSegmentTransitions, type ChannelSchedule, type FillerConfig, type FillerAssignment, type FillerSettings, type ResolvedMidRollConfig, type RollFrequency, type ScheduleSlot, type ScheduleTemplate, type SchedulingCatalog, type SegmentTransitions } from '@moirai/shared';
 
 /** One resolved introduction or closing with an independently scoped source cursor. */
 export type AiringFillerStage = FillerSettings & { programId: string; consumerKey: string; presetId: string; frequency: RollFrequency };
@@ -9,6 +9,13 @@ export interface ResolvedAiringFiller {
 	midRollConsumerKey: string;
 	pre: AiringFillerStage | undefined;
 	post: AiringFillerStage | undefined;
+}
+
+/** Inherit each side independently of the origin of the selected filler assignment. */
+export function resolveFillerTransitions(slot: ScheduleSlot, template: ScheduleTemplate, schedule: ChannelSchedule): SegmentTransitions | undefined {
+	const { leave: templateLeave = schedule.fillerTransitions?.leave, enter: templateEnter = schedule.fillerTransitions?.enter } = template.fillerTransitions ?? {};
+	const { leave = templateLeave, enter = templateEnter } = slot.fillerTransitions ?? {};
+	return normalizeSegmentTransitions({ leave, enter });
 }
 
 /** Resolve slot overrides before template and channel defaults, rejecting missing presets. */

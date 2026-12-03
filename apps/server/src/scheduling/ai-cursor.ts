@@ -20,11 +20,12 @@ export function aiCursorFingerprints(config: ProgramConfig): { fingerprint: stri
 		return undefined;
 	}
 
-	const { audioPreferences: _audio, subtitlePreferences: _subtitles, graphicsAssignment: _graphics, ...rest } = config;
+	const { audioPreferences: _audio, subtitlePreferences: _subtitles, graphicsAssignment: _graphics, introCreditSkipping: _skipping, ...rest } = config;
 	const { exclusions: _exclusions, excludedItemIds, ...source } = config.source;
 	void _audio;
 	void _subtitles;
 	void _graphics;
+	void _skipping;
 	void _exclusions;
 	return {
 		fingerprint: stableJsonFingerprint({ ...rest, source }),

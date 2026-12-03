@@ -386,6 +386,34 @@
       "when": 1795057800000,
       "tag": "0054_custom_graphics_thumbnails",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1795057900000,
+      "tag": "0055_intro_credit_markers",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1795058000000,
+      "tag": "0056_inherited_intro_credit_skipping",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "6",
+      "when": 1795058100000,
+      "tag": "0057_segment_transitions",
+      "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1795058200000,
+      "tag": "0058_filler_transition_defaults",
+      "breakpoints": true
     }
   ]
 }

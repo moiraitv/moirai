@@ -4,6 +4,7 @@ import './documentation/management-navigation';
 import './documentation/settings-help';
 import './documentation/backups';
 import './documentation/playback-progress';
+import './documentation/background-activity';
 import './documentation/subtitle-preview';
 import './documentation/subtitle-language';
 import './documentation/mid-roll';
@@ -19,17 +20,40 @@ import './documentation/weekend-schedule';
 import { randomUUID } from 'node:crypto';
 import { rename, mkdir, writeFile, copyFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { expect } from '@playwright/test';
-import { CAMERA_PASSTHROUGH_ENCODING_PROFILE, CHANNEL_STARTUP_SEGMENTS, SECONDS_PER_SCHEDULING_DAY, type ScheduleTemplate, type TimelinePreview } from '@moirai/shared';
+import { expect, type Locator, type Page } from '@playwright/test';
+import { CAMERA_PASSTHROUGH_ENCODING_PROFILE, CHANNEL_STARTUP_SEGMENTS, SECONDS_PER_SCHEDULING_DAY, segmentFadePresetIds, type ScheduleTemplate, type TimelinePreview } from '@moirai/shared';
 import { authenticateAdministrator, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD } from './authentication';
 import { test } from './documentation/fixture';
 import { serveReviewFixture } from './documentation/review-fixture';
 import { captureThrough, capture, captureSection, assertProgramColors } from './documentation/capture';
 import { seedLibrary, seedSchedule, normalizeFixtureLogs } from './documentation/seed';
 import { seedSemanticCache } from './documentation/semantic';
+import { createDatabase } from '../../apps/server/src/db/index';
+import { IntroCreditMarkerRepository } from '../../apps/server/src/repository/intro-credit-markers';
 import { helpReviewLabel, type HelpReviewReason } from '../../apps/web/src/help-review';
 import MarkdownIt from 'markdown-it';
 import { userDocsTermBadges } from '../../scripts/user-docs-term-badges';
+
+/** Compare each indicator with the trigger's actual trailing inset at both editor widths. */
+async function expectTrailingChevrons(page: Page, ...triggers: Locator[]): Promise<void> {
+	const viewport = page.viewportSize()!;
+	try {
+		for (const width of [viewport.width, 390]) {
+			await page.setViewportSize({ ...viewport, width });
+			for (const trigger of triggers) {
+				await expect(trigger).toBeVisible();
+				await expect.poll(() => trigger.evaluate(button => {
+					const indicator = button.querySelector('.form-disclosure-chevron')!;
+					const padding = parseFloat(getComputedStyle(button).paddingRight);
+					return Math.abs(button.getBoundingClientRect().right - indicator.getBoundingClientRect().right - padding);
+				})).toBeLessThan(2);
+			}
+		}
+	}
+	finally {
+		await page.setViewportSize(viewport);
+	}
+}
 
 test('captures setup and authentication', { tag: '@docs-screenshot' }, async ({ page }) => {
 	await page.goto('/setup');
@@ -43,6 +67,8 @@ test('captures setup and authentication', { tag: '@docs-screenshot' }, async ({ 
 	await expect(page.getByRole('heading', { name: 'Create user', exact: true })).toBeHidden();
 	await page.goto('/');
 	await expect(page.getByRole('heading', { name: 'Status' })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Active channels', exact: true })).toBeVisible();
+	await expect(page.getByText('No background work in progress.')).toBeVisible();
 	await capture(page, 'dashboard.png');
 
 	await page.goto('/libraries');
@@ -169,6 +195,22 @@ test('captures Programs', { tag: '@docs-screenshot' }, async ({ page, documentat
 	await page.getByRole('combobox', { name: 'Library', exact: true }).selectOption(libraryId);
 	await expect(page.locator('.quick-query-carousel-item').first()).toBeVisible();
 	await capture(page, 'program-content-create.png');
+	const guideGraphics = resourceEditor(page, 'program').locator('.program-guide-graphics');
+	const guideGraphicsTrigger = guideGraphics.getByRole('button', { name: /Guide and Graphics — optional/iu });
+	const programGraphics = guideGraphics.getByRole('region', { name: 'On-screen graphics', exact: true });
+	const programSkipping = guideGraphics.getByRole('region', { name: 'Intro and credits', exact: true });
+	await expect(programGraphics).toBeHidden();
+	await expect(programSkipping).toBeHidden();
+	await guideGraphicsTrigger.click();
+	await expect(guideGraphics.getByRole('heading')).toHaveText(['On-screen graphics', 'Intro and credits', 'Metadata']);
+	await expect(guideGraphics.getByRole('button', { name: /^(On-screen graphics|Intro and credits)$/u })).toHaveCount(0);
+	await expect(programGraphics.getByRole('combobox', { name: 'Graphics assignment' })).toBeEnabled();
+	await expect(programSkipping.getByRole('combobox', { name: 'Intro', exact: true })).toHaveValue('inherit');
+	await expect(programSkipping.getByRole('combobox', { name: 'Segment Leave', exact: true })).toBeEnabled();
+	await expectTrailingChevrons(page, guideGraphicsTrigger);
+	await guideGraphicsTrigger.press('Space');
+	await expect(programSkipping).toBeHidden();
+	await expect(guideGraphicsTrigger).toBeFocused();
 	const subtitles = page.locator('.program-subtitle-disclosure');
 	await subtitles.getByRole('button', { name: /Audio and subtitles/ }).click();
 	await expect(subtitles.getByLabel('Music video credits', { exact: true })).toBeEnabled();
@@ -184,8 +226,13 @@ test('captures Programs', { tag: '@docs-screenshot' }, async ({ page, documentat
 	await page.getByRole('combobox', { name: 'Source type', exact: true }).selectOption('rtsp-live');
 	await expect(page.getByLabel('Source URL', { exact: true })).toBeVisible();
 	await expect(page.locator('.program-section-heading').filter({ hasText: 'External source' })).toHaveText(/^\s*1\s*External source/u);
-	await expect(page.getByRole('button', { name: /^2\s+Guide and graphics metadata/iu })).toBeVisible();
+	await expect(guideGraphicsTrigger).toHaveAccessibleName(/^2\s+Guide and Graphics — optional/iu);
 	await capture(page, 'program-external-media-create.png');
+	await guideGraphicsTrigger.click();
+	await expect(programGraphics).toBeVisible();
+	await expect(programSkipping).toHaveCount(0);
+	await expect(guideGraphics.getByRole('region', { name: 'Metadata', exact: true })).toBeVisible();
+	await guideGraphicsTrigger.click();
 	await programTypes.getByText('Sequence', { exact: true }).click();
 	await expect(resourceEditor(page, 'program')).toBeVisible();
 	await resourceEditor(page, 'program').getByRole('textbox', { name: 'Name', exact: true }).fill('Evening Cinema Sequence');
@@ -351,17 +398,73 @@ test('saves new template defaults with unlimited finish-left boundaries', async 
 });
 
 test('captures Program metadata and verifies save and reset', { tag: '@docs-screenshot' }, async ({ page, documentationServer }) => {
-	const { sequenceProgramIds } = await seedSchedule(page, documentationServer.directory);
+	const { sequenceProgramIds, mediaIds } = await seedSchedule(page, documentationServer.directory);
 	const programId = sequenceProgramIds[0]!;
+	const database = createDatabase(path.join(documentationServer.directory, 'data/moirai.sqlite'), path.resolve('drizzle'));
+	try {
+		const markers = new IntroCreditMarkerRepository(database.db);
+		for (const media of markers.media(mediaIds)) {
+			markers.store(media, 'intro', 'introdb.app', [{ start: 0, end: 1 }]);
+			markers.store(media, 'credits', 'introdb.app', [{ start: 2, end: 3 }]);
+		}
+	}
+	finally {
+		database.close();
+	}
+	// Keep marker progress deterministic without contacting the external marker providers.
+	const markerUrl = `**/api/v1/programs/${programId}/intro-credit-markers`;
+	const activityUrl = '**/api/v1/system/background-activity';
+	let workingItems = 2;
+	await page.route(markerUrl, route => workingItems && route.request().method() === 'GET'
+		? route.fulfill({ json: { populatedItems: mediaIds.length - workingItems, missingItems: workingItems, workingItems } })
+		: route.continue());
+	await page.route(activityUrl, route => route.fulfill({
+		json: { scans: [], schedules: [], markers: { queuedCount: workingItems || 3, active: null }, recent: [] },
+	}));
 	await page.goto(`/schedules/programs/${programId}`);
 	const editor = resourceEditor(page, 'program');
-	const fields = editor.locator('.program-metadata-disclosure');
-	await fields.getByRole('button', { name: /Guide and graphics metadata/ }).click();
+	const guideGraphics = editor.locator('.program-guide-graphics');
+	await guideGraphics.getByRole('button', { name: /Guide and Graphics — optional/iu }).click();
+	const fields = guideGraphics.getByRole('region', { name: 'Metadata', exact: true });
 	await fields.getByRole('button', { name: 'Add field' }).click();
 	await fields.getByRole('textbox', { name: 'Key' }).fill('showcase_actor');
 	await fields.getByRole('textbox', { name: 'Value' }).fill('Sigourney Weaver');
 	await fields.getByRole('textbox', { name: 'Value' }).blur();
-	await captureSection(page, fields, 'program-guide-metadata.png');
+	const markers = guideGraphics.getByRole('region', { name: 'Intro and credits' });
+	const populated = `${mediaIds.length.toLocaleString()} populated · 0 missing`;
+	const spinner = markers.locator('.program-marker-counts .loading-spinner');
+	await expect(markers.getByText(`${mediaIds.length - 2} populated · 2 missing`, { exact: true })).toBeVisible();
+	await expect(spinner).toBeVisible();
+	await expect(markers.getByText('2 items queued or running.', { exact: true })).toBeAttached();
+	const viewport = page.viewportSize()!;
+	await page.setViewportSize({ ...viewport, height: 1100 });
+	await captureSection(page, guideGraphics, 'program-guide-metadata.png');
+	await page.setViewportSize(viewport);
+
+	workingItems = 1;
+	await expect(markers.getByText(`${mediaIds.length - 1} populated · 1 missing`, { exact: true })).toBeVisible({ timeout: 15_000 });
+	await expect(spinner).toBeVisible();
+	workingItems = 0;
+	await expect(markers.getByText(populated, { exact: true })).toBeVisible({ timeout: 15_000 });
+	await expect(spinner).toBeHidden();
+	await page.unroute(markerUrl);
+	await page.unroute(activityUrl);
+
+	await markers.getByRole('button', { name: 'Update Missing', exact: true }).click();
+	await expect(page.getByRole('status').getByText('All eligible items have current marker results.')).toBeVisible();
+	await markers.getByRole('button', { name: 'Clear Cache', exact: true }).click();
+	const confirmation = page.getByRole('alertdialog', { name: 'Clear Marker Cache?' });
+	await expect(confirmation).toContainText('shared with other Programs');
+	const clearResponse = page.waitForResponse(response => response.request().method() === 'DELETE'
+		&& response.url().endsWith(`/api/v1/programs/${programId}/intro-credit-markers`));
+	await confirmation.getByRole('button', { name: 'Clear Cache', exact: true }).click();
+	const cleared = await clearResponse;
+	expect(cleared.ok(), await cleared.text()).toBe(true);
+	expect(await cleared.json()).toEqual({ clearedItems: mediaIds.length, populatedItems: 0, missingItems: mediaIds.length });
+	await expect(markers.getByText(`0 populated · ${mediaIds.length.toLocaleString()} missing`, { exact: true })).toBeVisible();
+	await expect(page.getByRole('status').getByText(/^Cleared cached markers for /u)).toBeVisible();
+	const markerResponse = await page.request.get(`/api/v1/media/${mediaIds[0]}/intro-credit-markers`);
+	expect(await markerResponse.json()).toMatchObject({ intro: null, credits: null });
 
 	const saved = page.waitForResponse(response => response.request().method() === 'PATCH'
 		&& response.url().endsWith(`/api/v1/programs/${programId}`));
@@ -374,6 +477,15 @@ test('captures Program metadata and verifies save and reset', { tag: '@docs-scre
 	await editor.getByRole('button', { name: 'Reset', exact: true }).click();
 	await editor.getByRole('button', { name: 'Confirm Reset', exact: true }).click();
 	await expect(fields.getByRole('textbox', { name: 'Value' })).toHaveValue('Sigourney Weaver');
+
+	await guideGraphics.getByRole('combobox', { name: 'Graphics assignment' }).selectOption('off');
+	await guideGraphics.getByRole('combobox', { name: 'Intro', exact: true }).selectOption('skip');
+	const settingsSaved = page.waitForResponse(result => result.request().method() === 'PATCH'
+		&& result.url().endsWith(`/api/v1/programs/${programId}`));
+	await editor.getByRole('button', { name: 'Save', exact: true }).click();
+	const settings = await settingsSaved;
+	expect(settings.ok()).toBe(true);
+	expect((await settings.json()).config).toMatchObject({ graphicsAssignment: { mode: 'off' }, introCreditSkipping: { intro: 'skip' } });
 });
 
 test('recovers blank Sequence quantities and preserves newer independent Program edits', async ({ page, documentationServer }) => {
@@ -401,7 +513,7 @@ test('recovers blank Sequence quantities and preserves newer independent Program
 	await expect(name).toHaveValue('Recovered showcase rotation');
 	await expect(count).toHaveValue('');
 	await expect(save).toBeDisabled();
-	await editor.getByRole('button', { name: /Guide and graphics metadata/ }).click();
+	await editor.getByRole('button', { name: /Guide and Graphics — optional/iu }).click();
 	await expect(editor.getByRole('textbox', { name: 'Value' })).toHaveValue('New actor');
 
 	const saved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith(url));
@@ -418,7 +530,7 @@ test('recovers blank Sequence quantities and preserves newer independent Program
 	expect(renamed.ok()).toBe(true);
 	await page.reload();
 	await expect(name).toHaveValue('Newer rotation name');
-	await editor.getByRole('button', { name: /Guide and graphics metadata/ }).click();
+	await editor.getByRole('button', { name: /Guide and Graphics — optional/iu }).click();
 	await expect(editor.getByRole('textbox', { name: 'Value' })).toHaveValue('Draft actor');
 
 	const metadataSaved = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().endsWith(url));
@@ -430,7 +542,13 @@ test('recovers blank Sequence quantities and preserves newer independent Program
 });
 
 test('captures Templates', { tag: '@docs-screenshot' }, async ({ page, documentationServer }) => {
-	const { sequenceProgramIds } = await seedSchedule(page, documentationServer.directory);
+	const { sequenceProgramIds, requestHeaders } = await seedSchedule(page, documentationServer.directory);
+	const external = await page.request.post('/api/v1/programs', {
+		headers: requestHeaders,
+		data: { name: 'External slot source', sourceUrl: 'https://media.example.test/feature.mp4', config: { type: 'external-media', sourceType: 'http-file', durationMs: 60_000 } },
+	});
+	expect(external.ok(), await external.text()).toBe(true);
+	const externalId = (await external.json()).id as string;
 	await page.goto('/schedules/templates');
 	await expect(page.getByRole('heading', { name: 'Templates', exact: true })).toBeVisible();
 	await expect(page.getByRole('navigation', { name: 'Templates pagination' })).toBeVisible();
@@ -467,25 +585,189 @@ test('captures Templates', { tag: '@docs-screenshot' }, async ({ page, documenta
 	await captureSection(page, templateEditor.locator('.resolved-preview'), 'template-preview.png');
 
 	await templateEditor.getByRole('button', { name: 'Advanced scheduling behavior' }).click();
-	const advanced = templateEditor.locator('.slot-advanced');
+	const selectedSlot = templateEditor.getByRole('region', { name: 'Selected slot' });
+	const defaults = templateEditor.getByRole('region', { name: 'Template defaults' });
+	const advanced = selectedSlot.locator('.slot-advanced');
+	const playbackFields = advanced.getByTestId('slot-playback-fields');
 	await expect(advanced.getByRole('combobox', { name: 'Playback progress', exact: true })).toBeVisible();
-	await captureSection(page, advanced.getByTestId('slot-playback-fields'), 'template-slot-playback.png');
+	await expectTrailingChevrons(
+		page,
+		advanced.getByRole('button', { name: 'On-screen graphics', exact: true }),
+		defaults.getByRole('button', { name: 'On-screen graphics', exact: true }),
+		defaults.getByRole('button', { name: 'Intro and credits', exact: true }),
+	);
+	await expect.poll(() => defaults.evaluate(section => {
+		const previous = section.previousElementSibling!;
+		const bounds = [...section.children].slice(1).map(child =>
+			(child.querySelector(':scope > .form-disclosure-surface') ?? child).getBoundingClientRect());
+		const styles = getComputedStyle(section);
+		const majorGap = section.getBoundingClientRect().top - previous.getBoundingClientRect().bottom;
+		const childGaps = bounds.slice(1).map((child, index) => child.top - bounds[index]!.bottom);
+		return Math.abs(majorGap - parseFloat(styles.getPropertyValue('--space-6'))) < 1
+			&& childGaps.every(gap => Math.abs(gap - parseFloat(styles.getPropertyValue('--space-4'))) < 1);
+	})).toBe(true);
+	await expect.poll(() => playbackFields.evaluate(section => {
+		const graphics = section.querySelector('.graphics-assignment')!;
+		const graphicsBounds = graphics.querySelector('.form-disclosure-surface')!.getBoundingClientRect();
+		const creditsBounds = section.querySelector('.intro-credit-skipping > .form-disclosure-surface')!.getBoundingClientRect();
+		const expectedGap = parseFloat(getComputedStyle(section).getPropertyValue('--space-4'));
+		const gaps = [graphicsBounds.top - graphics.previousElementSibling!.getBoundingClientRect().bottom, creditsBounds.top - graphicsBounds.bottom];
+		return gaps.every(gap => Math.abs(gap - expectedGap) < 1);
+	})).toBe(true);
+	const slotSkipping = advanced.locator('.intro-credit-skipping');
+	await slotSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
+	await expect(slotSkipping.getByRole('combobox', { name: 'Intro', exact: true })).toHaveValue('inherit');
+	await expect(slotSkipping.getByRole('combobox', { name: 'Credits', exact: true })).toHaveValue('inherit');
+	const skipLeave = slotSkipping.getByRole('combobox', { name: 'Segment Leave' });
+	const skipEnter = slotSkipping.getByRole('combobox', { name: 'Segment Enter' });
+	await expect(skipLeave.getByRole('option', { name: 'Fade out to black' })).toBeAttached();
+	await expect(skipLeave).toHaveValue('inherit');
+	await expect(skipEnter).toHaveValue('inherit');
+	await captureSection(page, playbackFields, 'template-slot-playback.png');
+	await skipLeave.selectOption(segmentFadePresetIds.leave);
+	await skipEnter.selectOption('');
+	await expect(skipLeave).toHaveValue(segmentFadePresetIds.leave);
+	await expect(skipEnter).toHaveValue('');
+	await slotSkipping.getByRole('combobox', { name: 'Intro', exact: true }).selectOption('play');
+	await slotSkipping.getByRole('combobox', { name: 'Credits', exact: true }).selectOption('skip');
+	await expect(slotSkipping.getByRole('combobox', { name: 'Intro', exact: true })).toHaveValue('play');
+	await slotSkipping.getByRole('combobox', { name: 'Intro', exact: true }).selectOption('inherit');
+	await slotSkipping.getByRole('combobox', { name: 'Credits', exact: true }).selectOption('inherit');
+	await slotSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
+	const templateSkipping = defaults.locator('.intro-credit-skipping');
+	await templateSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
+	await expect(templateSkipping.getByRole('combobox', { name: 'Credits', exact: true })).toHaveValue('inherit');
+	await templateSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
 	await captureSection(page, advanced.getByRole('group', { name: /^Outgoing boundary/u }), 'template-slot-boundary.png');
 	const slotFiller = advanced.getByRole('group', { name: 'Slot filler', exact: true });
+	const preRollRadio = slotFiller.getByRole('radio', { name: /^Pre-Roll\b/u });
+	await slotFiller.getByRole('button', { name: /^Pre-Roll ·/u }).click();
+	await expect(preRollRadio).toBeChecked();
+	await expect(slotFiller.getByRole('group', { name: 'Slot pre-roll', exact: true })).toBeVisible();
+	await preRollRadio.press('ArrowRight');
+	await expect(slotFiller.getByRole('radio', { name: /^Mid-Roll\b/u })).toBeChecked();
+	await expect(slotFiller.getByRole('group', { name: 'Slot mid-roll', exact: true })).toBeVisible();
+	const fillerTransitions = slotFiller.getByRole('group', { name: 'Filler transitions' });
+	const fillerLeave = fillerTransitions.getByRole('combobox', { name: 'Segment Leave' });
+	const fillerEnter = fillerTransitions.getByRole('combobox', { name: 'Segment Enter' });
+	await expect(fillerEnter.getByRole('option', { name: 'Fade in from black' })).toBeAttached();
+	await expect(fillerLeave).toHaveValue('inherit');
+	await expect(fillerEnter).toHaveValue('inherit');
+	await fillerLeave.selectOption(segmentFadePresetIds.leave);
+	await fillerEnter.selectOption(segmentFadePresetIds.enter);
 	await slotFiller.getByRole('radio', { name: /^Tail Filler / }).check();
-	const filler = advanced.getByRole('group', { name: 'Tail filler', exact: true });
+	await expect(fillerLeave).toHaveValue(segmentFadePresetIds.leave);
+	await expect(fillerEnter).toHaveValue(segmentFadePresetIds.enter);
+	const filler = slotFiller.getByRole('group', { name: 'Tail filler', exact: true });
 	await filler.getByRole('combobox', { name: 'Mode', exact: true }).selectOption('configured');
+	const tailBounds = (await filler.boundingBox())!;
+	expect((await fillerTransitions.boundingBox())!.y).toBeGreaterThan(tailBounds.y + tailBounds.height);
 	// Keep the complete override above the sticky preview dock in this section capture.
 	const viewport = page.viewportSize()!;
 	await page.setViewportSize({ ...viewport, height: 1200 });
 	await captureSection(page, slotFiller, 'template-slot-filler.png');
-	await page.setViewportSize(viewport);
-	const midRoll = templateEditor.getByRole('group', { name: 'Template default mid-roll', exact: true });
+	const midRoll = defaults.getByRole('group', { name: 'Template default mid-roll', exact: true });
 	await midRoll.getByRole('checkbox').check();
 	await midRoll.getByRole('combobox', { name: 'Preset', exact: true }).selectOption({ label: 'Two-minute breaks' });
-	await captureSection(page, templateEditor.getByRole('group', { name: 'Template default filler', exact: true }), 'template-mid-roll.png');
+	await expect(midRoll.getByText(/matching timed breaks/u)).toBeVisible();
+	const defaultTransitions = defaults.getByRole('group', { name: 'Filler transitions' });
+	const defaultLeave = defaultTransitions.getByRole('combobox', { name: 'Segment Leave' });
+	const defaultEnter = defaultTransitions.getByRole('combobox', { name: 'Segment Enter' });
+	await expect(defaultLeave).toHaveValue('inherit');
+	await expect(defaultEnter).toHaveValue('inherit');
+	const midRollBounds = (await midRoll.boundingBox())!;
+	expect((await defaultTransitions.boundingBox())!.y).toBeGreaterThan(midRollBounds.y + midRollBounds.height);
+	await defaultLeave.selectOption(segmentFadePresetIds.leave);
+	await defaultEnter.selectOption(segmentFadePresetIds.enter);
+	await defaults.getByRole('radio', { name: /^Pre-Roll\b/u }).check();
+	await expect(defaults.getByRole('group', { name: 'Template default pre-roll', exact: true })).toBeVisible();
+	await expect(defaultLeave).toHaveValue(segmentFadePresetIds.leave);
+	await expect(defaultEnter).toHaveValue(segmentFadePresetIds.enter);
+	await defaults.getByRole('radio', { name: /^Mid-Roll\b/u }).check();
+	await captureSection(page, defaults.getByRole('group', { name: 'Template default filler', exact: true }), 'template-mid-roll.png');
+
+	await page.setViewportSize({ ...viewport, width: 390 });
+	const defaultMidRollRadio = defaults.getByRole('radio', { name: /^Mid-Roll\b/u });
+	await defaultMidRollRadio.press('ArrowRight');
+	await expect(defaults.getByRole('group', { name: 'Template default post-roll', exact: true })).toBeVisible();
+	await defaults.getByRole('radio', { name: /^Post-Roll\b/u }).press('ArrowLeft');
+	await expect(midRoll).toBeVisible();
+	await page.setViewportSize(viewport);
+
+	await fillerEnter.selectOption('');
+	await templateEditor.getByRole('textbox', { name: 'Template name', exact: true }).fill('Evening Cinema Transition Settings');
+	const saveResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/schedule-templates'
+		&& response.request().method() === 'POST');
+	await templateEditor.getByRole('button', { name: 'Add', exact: true }).click();
+	const savedResponse = await saveResponse;
+	expect(savedResponse.ok(), await savedResponse.text()).toBe(true);
+	const saved: ScheduleTemplate = await savedResponse.json();
+	const programmedSlot = saved.slots.find(slot => slot.programId === sequenceProgramIds.at(-1));
+	expect(saved.fillerTransitions).toEqual(segmentFadePresetIds);
+	expect(programmedSlot?.fillerTransitions).toEqual({ leave: segmentFadePresetIds.leave, enter: null });
+	expect(saved.slots.filter(slot => slot.fillerTransitions)).toHaveLength(1);
+	await expect(page).toHaveURL(new RegExp(`/schedules/templates/${saved.id}$`, 'u'));
+	await page.reload();
+	await templateEditor.locator(`.template-slot[data-program-id="${programmedSlot!.programId}"]`).click();
+	const advancedTrigger = selectedSlot.getByRole('button', { name: 'Advanced scheduling behavior' });
+	if (await advancedTrigger.getAttribute('aria-expanded') === 'false') {
+		await advancedTrigger.click();
+	}
+	await expect(fillerLeave).toHaveValue(segmentFadePresetIds.leave);
+	await expect(fillerEnter).toHaveValue('');
+	await expect(defaultLeave).toHaveValue(segmentFadePresetIds.leave);
+	await expect(defaultEnter).toHaveValue(segmentFadePresetIds.enter);
+	await templateEditor.locator(`.template-slot[data-program-id="${sequenceProgramIds[0]}"]`).click();
+	await expect(fillerLeave).toHaveValue('inherit');
+	await fillerLeave.selectOption(segmentFadePresetIds.leave);
+	await fillerLeave.selectOption('inherit');
+	await expect(templateEditor.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
+	await templateEditor.locator(`.template-slot[data-program-id="${programmedSlot!.programId}"]`).click();
+	await selectedSlot.locator('.template-slot-fields').getByRole('combobox', { name: /^Program\b/u }).selectOption(externalId);
+	await expect(filler).toBeVisible();
+	await expect(slotFiller.getByRole('radiogroup', { name: 'Filler type' })).toHaveCount(0);
+	await expect(slotFiller.getByText('Tail filler transitions', { exact: true })).toBeVisible();
+	const externalTailBounds = (await filler.boundingBox())!;
+	expect((await fillerTransitions.boundingBox())!.y).toBeGreaterThan(externalTailBounds.y + externalTailBounds.height);
+	await expect(fillerLeave).toHaveValue(segmentFadePresetIds.leave);
+	await expect(fillerEnter).toHaveValue('');
 
 });
+
+test('saves independent Channel Schedule defaults and fallback filler transitions', async ({ page, documentationServer }) => {
+	const { channel, template, requestHeaders } = await seedSchedule(page, documentationServer.directory);
+	const response = await page.request.put(`/api/v1/channels/${channel.id}/schedule`, { headers: requestHeaders, data: { defaultTemplateId: template.id } });
+	expect(response.ok(), await response.text()).toBe(true);
+	await page.goto(`/schedules/channels/${channel.id}`);
+	const defaults = page.getByRole('group', { name: 'Channel default filler', exact: true });
+	const transitions = defaults.getByRole('group', { name: 'Filler transitions', exact: true });
+	const left = transitions.getByRole('combobox', { name: 'Segment Leave' });
+	const fallback = page.getByRole('group', { name: 'Channel fallback filler', exact: true });
+	const right = fallback.getByRole('combobox', { name: 'Segment Enter' });
+	const midRoll = defaults.getByRole('group', { name: 'Channel default mid-roll', exact: true });
+	await expect(midRoll).toBeVisible();
+	await expect(transitions).toBeVisible();
+	const settingsBounds = (await midRoll.boundingBox())!;
+	const transitionBounds = (await transitions.boundingBox())!;
+	expect(transitionBounds.y).toBeGreaterThan(settingsBounds.y + settingsBounds.height);
+	await left.selectOption(segmentFadePresetIds.leave);
+	await defaults.getByRole('radio', { name: /^Pre-Roll\b/u }).check();
+	await expect(defaults.getByRole('group', { name: 'Channel default pre-roll', exact: true })).toBeVisible();
+	await expect(left).toHaveValue(segmentFadePresetIds.leave);
+	await fallback.getByRole('checkbox', { name: 'Configure channel filler' }).check();
+	await right.selectOption(segmentFadePresetIds.enter);
+	const saving = page.waitForResponse(result => new URL(result.url()).pathname === `/api/v1/channels/${channel.id}/schedule`
+		&& result.request().method() === 'PUT');
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	const saved = await saving;
+	expect(saved.ok(), await saved.text()).toBe(true);
+	expect(await saved.json()).toMatchObject({ fillerTransitions: { leave: segmentFadePresetIds.leave },
+		fallbackFillerTransitions: { enter: segmentFadePresetIds.enter } });
+	await page.reload();
+	await expect(left).toHaveValue(segmentFadePresetIds.leave);
+	await expect(right).toHaveValue(segmentFadePresetIds.enter);
+});
+
 test('suggests a matching first channel template and preserves a saved override', async ({ page, documentationServer }) => {
 	const { channel, program, template, requestHeaders } = await seedSchedule(page, documentationServer.directory);
 	const slotId = randomUUID();
@@ -577,6 +859,16 @@ test('captures Channel Schedules and Guide', { tag: '@docs-screenshot' }, async 
 		element.scrollTop = 0;
 	});
 	await capture(page, 'channel-schedules.png');
+	const scheduleSkipping = page.locator('.intro-credit-skipping');
+	await expectTrailingChevrons(
+		page,
+		page.getByRole('button', { name: 'On-screen graphics', exact: true }),
+		scheduleSkipping.getByRole('button', { name: 'Intro and credits', exact: true }),
+		page.getByRole('button', { name: 'Advanced scheduling', exact: true }),
+	);
+	await scheduleSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
+	await scheduleSkipping.getByRole('combobox', { name: 'Credits', exact: true }).selectOption('play');
+	await scheduleSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
 	await page.getByRole('button', { name: 'Advanced scheduling', exact: true }).click();
 	const duplicates = page.getByRole('checkbox', { name: 'Avoid simultaneous duplicates on other channels' });
 	await expect(duplicates).toBeChecked();
@@ -585,6 +877,9 @@ test('captures Channel Schedules and Guide', { tag: '@docs-screenshot' }, async 
 	await page.getByRole('button', { name: /^(?:Add|Save)$/u, exact: true }).click();
 	await expect.poll(async () => (await (await page.request.get(`/api/v1/channels/${channel.id}/schedule`)).json()).avoidCrossChannelDuplicates).toBe(false);
 	await page.goto(`/schedules/channels/${channel.id}`);
+	await scheduleSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
+	await expect(scheduleSkipping.getByRole('combobox', { name: 'Credits', exact: true })).toHaveValue('play');
+	await scheduleSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
 	await page.getByRole('button', { name: 'Advanced scheduling', exact: true }).click();
 	await expect(duplicates).not.toBeChecked();
 	await duplicates.check();
@@ -821,10 +1116,20 @@ test('captures channel settings and operations', { tag: '@docs-screenshot' }, as
 	await page.mouse.move(0, 0);
 	await expect(enabledSwitch).not.toBeFocused();
 	await capture(page, 'channel-editor.png');
+	const channelSkipping = broadcastEditor.locator('.intro-credit-skipping');
+	const graphics = broadcastEditor.locator('.channel-graphics-disclosure');
+	const advanced = broadcastEditor.locator('.channel-advanced-disclosure');
+	await expect(broadcastEditor.locator(':is(.channel-graphics-disclosure, .intro-credit-skipping, .channel-advanced-disclosure) > .form-disclosure-trigger'))
+		.toHaveText([/On-screen graphics/, 'Intro and credits', 'Advanced']);
+	await expect(channelSkipping.locator('.form-disclosure-icon')).toBeVisible();
+	await channelSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
+	await expect(channelSkipping.getByRole('combobox', { name: 'Intro', exact: true })).toHaveValue('inherit');
+	await channelSkipping.getByRole('button', { name: 'Intro and credits', exact: true }).click();
 	await captureSection(page, broadcastEditor.locator('.channel-logo-editor'), 'channel-editor-logo.png');
 	await broadcastEditor.getByRole('button', { name: /On-screen graphics Show watermarks/ }).click();
 	await expect(broadcastEditor.getByRole('combobox', { name: 'Graphics preset' })).toBeEnabled();
-	await captureSection(page, broadcastEditor.locator('.channel-graphics-disclosure'), 'channel-editor-graphics.png');
+	await advanced.scrollIntoViewIfNeeded();
+	await captureThrough(page, graphics, advanced, 'channel-editor-graphics.png');
 	await broadcastEditor.getByRole('button', { name: /On-screen graphics Show watermarks/ }).click();
 	await broadcastEditor.getByRole('button', { name: /Channel fallback override/ }).click();
 	await captureSection(page, broadcastEditor.locator('.channel-fallback-disclosure'), 'channel-editor-fallback.png');
@@ -1949,6 +2254,90 @@ test('keeps alphabet navigation reachable with touch targets', async ({ page, br
 	}
 });
 
+test('captures the media marker timeline and refreshes or clears its blocks', { tag: '@docs-screenshot' }, async ({ page, documentationServer }) => {
+	const { libraryId, mediaIds } = await seedLibrary(page, documentationServer.directory);
+	const itemId = mediaIds[0]!;
+	const endpoint = `**/api/v1/media/${itemId}/intro-credit-markers`;
+	let id = randomUUID();
+	let phase: 'initial' | 'queued' | 'running' | 'complete' | 'failed' | 'empty' = 'initial';
+	let reads = 0;
+	let refreshes = 0;
+	await page.route(endpoint + '/refresh', async route => {
+		refreshes++;
+		id = randomUUID();
+		phase = refreshes === 1 ? 'queued' : 'running';
+		await route.fulfill({ status: 202, json: { id } });
+	});
+	await page.route(endpoint, async route => {
+		if (route.request().method() === 'DELETE') {
+			phase = 'empty';
+			await route.fulfill({ status: 204 });
+			return;
+		}
+		reads++;
+		const refresh = phase === 'initial' || phase === 'empty' ? null : { id, status: phase };
+		const replaced = phase === 'complete' || refreshes > 1;
+		await route.fulfill({ json: { durationSeconds: 1440, canRefresh: true, refresh,
+			intro: phase === 'empty' ? null : [{ start: replaced ? 40 : 25, end: 95 }],
+			introSource: phase === 'empty' ? null : replaced ? 'local-chapter' : 'local-audio',
+			credits: phase === 'empty' ? null : [{ start: 1230, end: 1305 }, { start: 1350, end: 1440 }],
+			creditsSource: phase === 'empty' ? null : 'theintrodb.org' } });
+	});
+	await page.goto(`/libraries/${libraryId}/items/${itemId}`);
+	const advanced = page.locator('.media-marker-cache');
+	await expect(advanced.getByText('Advanced', { exact: true })).toBeVisible();
+	expect(reads).toBe(0);
+	await advanced.getByText('Advanced', { exact: true }).click();
+	const timeline = advanced.getByRole('region', { name: 'Intro and credits timeline' });
+	const track = timeline.locator('.media-marker-track');
+	await expect(track).toHaveCount(1);
+	await expect(track.locator('.media-marker-block.is-intro')).toHaveCount(1);
+	await expect(track.locator('.media-marker-block.is-credits')).toHaveCount(2);
+	const blockFill = await track.evaluate(element => Array.from(element.querySelectorAll<HTMLElement>('.media-marker-block'))
+		.map(block => ({ top: block.offsetTop, height: block.offsetHeight, available: element.clientHeight })));
+	for (const block of blockFill) {
+		expect(block.top).toBe(0);
+		expect(block.height).toBe(block.available);
+	}
+	await expect(timeline.getByRole('list', { name: 'Credits ranges' }).getByRole('listitem')).toHaveText(['20:30–21:45', '22:30–24:00']);
+	await expect(timeline.getByRole('region', { name: 'Intro', exact: true })).toContainText('Audio fingerprint');
+	await expect(timeline.getByRole('region', { name: 'Credits', exact: true })).toContainText('TheIntroDB.org');
+	await captureSection(page, advanced, 'media-item-markers.png');
+
+	await page.setViewportSize({ width: 390, height: 844 });
+	await expect(timeline.getByRole('list', { name: 'Intro ranges' })).toHaveText('0:25–1:35');
+	expect(await timeline.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+	const button = advanced.getByRole('button', { name: 'Refresh markers' });
+	await button.click();
+	const spinner = advanced.getByRole('status').locator('.loading-spinner');
+	await expect(advanced.getByRole('status')).toHaveText('Marker refresh queued…');
+	await expect(spinner).toBeVisible();
+	phase = 'running';
+	await expect(advanced.getByRole('status')).toHaveText('Refreshing markers…');
+	await expect(spinner).toBeVisible();
+	await expect(timeline.getByRole('list', { name: 'Intro ranges' })).toHaveText('0:25–1:35');
+	await expect(button).toBeDisabled();
+	phase = 'complete';
+	await expect(timeline.getByRole('list', { name: 'Intro ranges' })).toHaveText('0:40–1:35');
+	await expect(timeline.getByRole('region', { name: 'Intro', exact: true })).toContainText('Embedded chapters');
+	await expect(spinner).toHaveCount(0);
+	await button.click();
+	await expect(advanced.getByRole('status').filter({ hasText: 'Refreshing markers' })).toBeVisible();
+	phase = 'failed';
+	const alert = advanced.getByRole('alert');
+	await expect(alert).toContainText('Markers could not be refreshed');
+	const feedbackBox = (await alert.boundingBox())!;
+	const actionsBox = (await advanced.locator('.media-marker-actions').boundingBox())!;
+	expect(feedbackBox.y - actionsBox.y - actionsBox.height).toBeGreaterThanOrEqual(11);
+	await expect(timeline.getByRole('list', { name: 'Intro ranges' })).toHaveText('0:40–1:35');
+	expect(refreshes).toBe(2);
+	await advanced.getByRole('button', { name: 'Clear cached intro and credit markers' }).click();
+	await expect(timeline.getByText('Not cached')).toHaveCount(2);
+	await expect(track.locator('.media-marker-block')).toHaveCount(0);
+	await expect(timeline.locator('.media-marker-source')).toHaveCount(0);
+	await expect(page.getByText('Cached intro and credit markers cleared.')).toBeVisible();
+});
+
 test('shows media usage on demand, including library queries, refreshes additions, and links to programs', { tag: '@docs-screenshot' }, async ({ page, documentationServer }) => {
 	await page.setViewportSize({ width: 1440, height: 900 });
 	const { libraryId, requestHeaders, template, channel } = await seedSchedule(page, documentationServer.directory);
@@ -1972,6 +2361,11 @@ test('shows media usage on demand, including library queries, refreshes addition
 	const mediaId = new URL(page.url()).pathname.split('/').at(-1)!;
 	await expect.poll(async () => (await (await page.request.get(`/api/v1/media/${mediaId}/airings`)).json()).total, { timeout: 30000 }).toBeGreaterThan(0);
 	await capture(page, 'media-item.png');
+	const advanced = page.locator('.media-marker-cache');
+	await advanced.getByText('Advanced', { exact: true }).click();
+	await advanced.getByRole('button', { name: 'Clear cached intro and credit markers' }).click();
+	await expect(page.getByText('Cached intro and credit markers cleared.')).toBeVisible();
+	await advanced.getByText('Advanced', { exact: true }).click();
 	await page.getByRole('button', { name: 'Used by', exact: true }).click();
 	const usage = page.getByRole('complementary', { name: 'Resource usage' });
 	await expect(usage.getByRole('link', { name: 'Drama Library Query', exact: true })).toBeVisible();
@@ -2225,7 +2619,13 @@ test('captures the Graphics preset editor', { tag: '@docs-screenshot' }, async (
 	await page.goto('/graphics');
 	const example = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Now Playing & Up Next', exact: true }) });
 	await expect(example.locator('.graphics-canvas')).toContainText('Mountain Rescue');
-	await page.setViewportSize({ width: 1440, height: 1280 });
+	const fadeOut = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Fade out to black', exact: true }) });
+	const fadeIn = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Fade in from black', exact: true }) });
+	await expect(fadeOut).toContainText(/Use for Segment Leave/u);
+	await expect(fadeIn).toContainText(/Use for Segment Enter/u);
+	const galleryHeight = await fadeIn.evaluate(card => Math.ceil(card.getBoundingClientRect().bottom + window.scrollY + 24));
+	await page.setViewportSize({ width: 1440, height: galleryHeight });
+	await expect(fadeIn).toBeInViewport({ ratio: 1 });
 	await capture(page, 'graphics-presets.png');
 	await page.setViewportSize({ width: 1440, height: 900 });
 	await example.getByRole('button', { name: 'Duplicate' }).click();
@@ -2302,6 +2702,7 @@ test('captures weather graphics and Data Sources', { tag: '@docs-screenshot' }, 
 	await expect(page.getByRole('button', { name: 'Edit Mountain Resort' })).toBeVisible();
 	const viewport = page.viewportSize()!;
 	await page.setViewportSize({ ...viewport, height: 1180 });
+	await expect(page.getByLabel('Use TheIntroDB.org as a fallback')).toBeChecked();
 	await capture(page, 'data-sources-weatherkit.png');
 	await page.goto('/graphics');
 	const forecast = page.locator('article').filter({ has: page.getByRole('heading', { name: 'Seven-Day Forecast', exact: true }) });

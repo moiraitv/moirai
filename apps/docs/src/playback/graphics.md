@@ -13,6 +13,8 @@ Open **Graphics** in the sidebar and select **Graphics Presets**. The built-in c
 
 ![Graphics preset cards showing different overlays on the sample channel](/screenshots/graphics-presets.png)
 
+Transition presets for cuts are also included. **Fade out to black** is available for **Segment Leave** and **Fade in from black** for **Segment Enter**. These built-in presets cover the full picture for up to a quarter second on either side of the cut. Find both selectors under **Intro and credits** and in the filler settings for Channel Schedules, Templates, and individual slots. [Configure cuts and filler in a Template](/scheduling/templates#skip-intros-and-credits).
+
 ## Layers
 
 A layer is one element of the design: an image or video, a shape, a block of text, a live clock, or a weather display. Combine layers to build the complete graphic, such as text above a translucent shape with a logo beside it.
@@ -78,20 +80,22 @@ Media, shape, text, weather, and Custom Layers offer these visibility modes:
 | Mode | Behavior |
 | --- | --- |
 | **Always** | Visible throughout the playout item. |
-| **Once per playout item** | Choose **Start** to wait for a delay after a playout item begins, or **End** to begin before the scheduled end of the video. |
+| **Once per playout item** | Choose **Media Start**, **Media End**, **Intro Start**, **Intro End**, **Credits Start**, or **Credits End**. |
 | **Once per slot** | Choose **Start** to wait for a delay after the first primary video begins, or **End** to begin before the last primary video ends. |
 | **Periodic** | Repeat a fade, hold, and fade-out cycle using a content or wall clock. |
 
-A playout item is the piece of content currently being delivered. **Once per playout item → Start** and periodic **Content** timing start again for each physical piece. **Once per playout item → End** uses the last scheduled frame of the video across splits, including when the schedule cuts it short. **Wall clock** follows broadcast time across items, which is useful for graphics that appear at regular clock intervals.
+A playout item is the piece of content currently being delivered. **Media Start** and periodic **Content** timing count again from the start of each physical piece. **Media End** uses the last scheduled frame of the video across splits, including when the schedule cuts it short. **Wall clock** follows broadcast time across items, which is useful for graphics that appear at regular clock intervals.
 
-For a closing credit, choose **Once per playout item → End** and set **Start before end (ms)** to `10000`. For a music-video block closer, choose **Once per slot → End** with the same offset. The slot clock follows elapsed broadcast time and its graphics appear only over primary videos. A graphic can continue across two videos in that slot. If the requested start is outside the video or block, the appearance is skipped. An appearance still on screen at the end of its video or block is cut there.
+For a graphic ten seconds before a video's scheduled end, you'd choose **Media End** and set **Start before end (ms)** to `10000`. For a music-video block closer, choose **Once per slot → End** with the same offset. The slot clock follows elapsed broadcast time and its graphics appear only over primary videos. A graphic can continue across two videos in that slot. If the requested start is outside the video or block, the appearance is skipped. An appearance still on screen at the end of its video or block is cut there.
+
+Intro and credits references use the first detected start or last detected end for an indexed movie or episode. **Delay (ms)** counts forward from a start, and **Start before end (ms)** counts back from an end. These offsets follow the video across inserted breaks. For example, choose **Credits Start** with a delay of `0` to begin fading in as the credits begin. Assigning a preset with these references queues missing marker detection for future use. The layer stays hidden until a usable marker is available. If playback skips the chosen boundary or cuts out the requested start, the layer stays hidden for that airing.
 
 ![Visibility and timing controls set to once per slot, starting ten seconds before the end](/screenshots/graphics-timing.png)
 
 | Timing field | Applies to | Purpose and YAML Example |
 | --- | --- | --- |
 | `mode` | All modes | `always`, `once`, or `periodic`, for example `mode: once`. |
-| `anchor` | Once, optional | Omit for playout-item start. Use `item-end`, `slot-start`, or `slot-end` to select a different reference. |
+| `anchor` | Once, optional | Omit for **Media Start**. Use `item-end`, `intro-start`, `intro-end`, `credits-start`, `credits-end`, `slot-start`, or `slot-end` for another reference. |
 | `phase` | Once, periodic | A delay after the start, the lead time before the end, or the offset within a repeating cycle. `phase: 3000` is three seconds. |
 | `fade` | Once, periodic | Duration of each fade. `fade: 500` gives a half-second fade in and a half-second fade out. |
 | `hold` | Once, periodic | Time at full configured opacity between fades. `hold: 4000` holds for four seconds. |
@@ -255,7 +259,7 @@ Titles and subtitles follow the channel’s assigned [guide template](/playback/
 
 ### Program metadata placeholders
 
-Use fields from a Program’s [Guide and graphics metadata](/scheduling/programs#guide-and-graphics-metadata) section in any graphics text layer. The field picker includes `showcase_actor` as an example. Replace that key with your own field name.
+Use [Metadata](/scheduling/programs#guide-and-graphics-metadata) fields from a Program’s **Guide and Graphics** section in any graphics text layer. The field picker includes `showcase_actor` as an example. Replace that key with your own field name.
 
 | Liquid example | What it shows |
 | --- | --- |
@@ -414,7 +418,7 @@ Use a Program assignment for its content, or a slot assignment for just one plac
 
 ![Filler preset with an added animated corner graphic](/screenshots/filler-graphics-assignment.png)
 
-Saved presets cannot be deleted while assigned, and referenced assets cannot be removed. Reassign or clear their uses first. Protected examples can be previewed and duplicated, but not changed or deleted.
+Saved presets cannot be deleted while assigned, and referenced assets cannot be removed. Reassign or clear their uses first. After you clear a transition, its preset stays in use until the remaining scheduled cuts have played or the schedule replaces them. Protected examples can be previewed and duplicated, but not changed or deleted.
 
 ### Schedule a full-screen interstitial
 

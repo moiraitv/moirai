@@ -3,7 +3,7 @@ import type { CustomGraphicsCanvas } from './custom-canvas.js';
 import { weatherAppearance, type WeatherDemand } from '../weather/demand.js';
 import type { ExternalMediaService } from '../media/external-media-service.js';
 import type { DisplayedVideoGeometry } from '../media/video-geometry.js';
-import { GraphicsClockSizeError, type GraphicsClock } from './clock.js';
+import { GraphicsClockSizeError, prepareClockStill, type GraphicsClock } from './clock.js';
 import { graphicsContextKey } from './context.js';
 import { validateEtvDocument, type EtvCanvasGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { emptyGraphicsContext, graphicsAnchoredStart, graphicsRenderLayers, hasGraphicsTransform, MOCK_WEATHER_SOURCE, type Channel, type GraphicsContext, type GraphicsSize } from '@moirai/shared';
@@ -19,6 +19,7 @@ import type { RemoteVideoGeometry } from '../playback/audio-selection.js';
 import type { RemoteMediaPublishOptions } from '../playback/playout-output.js';
 import { GRAPHICS_FADE_BUDGET_WARNING, publishGraphicsChunks, type GraphicsPlayoutItem } from './playout-chunks.js';
 import type { PublishedRtspGraphics } from './rtsp-playout.js';
+import { segmentTransitionTiming } from './segment-transitions.js';
 
 /** A schema-validated document emitted by the scheduling worker. */
 interface PlayoutDocument {
@@ -122,11 +123,24 @@ export async function decorateGraphics(
 			continue;
 		}
 		const indexedGeometry = item.source?.source_type === 'http' && remoteVideoGeometry?.get(segment.id)?.[Number(suffix?.[1] ?? 0)];
+		const primary = item.source?.path
+			? { path: item.source.path, streamIndex: item.tracks?.video?.stream_index ?? null }
+			: indexedGeometry ? { geometry: indexedGeometry } : undefined;
 		const start = Date.parse(item.start);
 		const finish = Date.parse(item.finish);
 		const preparedContext = contexts?.get(graphicsContextKey(segment, start));
 		const duration = finish - start;
 		for (const assignment of graphicsAssignmentsForSegment(channel, segment)) {
+			const transition = assignment.edge && segmentTransitionTiming(
+				segment,
+				assignment.edge,
+				Boolean(segment.transitions?.enter && segment.transitions?.leave),
+				start,
+				finish,
+			);
+			if (assignment.edge && !transition) {
+				continue;
+			}
 			const preset = renderPresets.get(assignment.id);
 			if (!preset) {
 				issue ??= 'An assigned graphics preset or its assets are unavailable';
@@ -144,16 +158,16 @@ export async function decorateGraphics(
 				retry = true;
 				issue ??= 'Graphics guide labels are still being prepared';
 			}
-			const primary = item.source?.path ? { path: item.source.path, streamIndex: item.tracks?.video?.stream_index ?? null } : undefined;
 			const probe = channel.ffprobePath ?? ffprobe;
 			const transformed = transformedGraphics(root, layers, preset.assets, context, snapshots, channel.video, primary, channel.ffmpegPath, probe);
 			const nativeSize = channel.video.width == null || channel.video.height == null;
 			const sourcePlacement = nativeSize || (channel.video.scalingMode === 'scale_and_pad' && layers.some(layer => layer.withinSource));
-			for (const layer of layers) {
+			for (const configured of layers) {
+				const layer = transition ? { ...configured, timing: transition.timing } : configured;
 				if (layer.hidden || (layer.kind === 'text' && !assignment.text)) {
 					continue;
 				}
-				let origin: number | undefined;
+				let origin = transition ? transition.origin : undefined;
 				if (layer.timing.mode === 'once' && layer.timing.anchor) {
 					origin = graphicsAnchoredStart(layer.timing, segment.timingBounds ?? {});
 					if (origin === undefined || origin >= finish || origin + layer.timing.hold + 2 * layer.timing.fade <= start) {
@@ -170,7 +184,7 @@ export async function decorateGraphics(
 						continue;
 					}
 					try {
-						let canvasPrimary = primary ?? (indexedGeometry ? { geometry: indexedGeometry } : undefined);
+						let canvasPrimary = primary;
 						if (!canvasPrimary && segment.programId && segment.externalSourceType
 							&& (nativeSize || layer.withinSource && channel.video.scalingMode === 'scale_and_pad')) {
 							const key = `${segment.externalSourceType}:${segment.programId}`;
@@ -220,7 +234,7 @@ export async function decorateGraphics(
 						if (!weatherAppearance(demand, start)) {
 							continue;
 						}
-						let weatherPrimary = primary ?? (indexedGeometry ? { geometry: indexedGeometry } : undefined);
+						let weatherPrimary = primary;
 						const { programId, externalSourceType } = segment;
 						if (!weatherPrimary && programId && externalSourceType
 							&& (nativeSize || (layer.withinSource && channel.video.scalingMode === 'scale_and_pad'))) {
@@ -269,7 +283,7 @@ export async function decorateGraphics(
 					}
 					continue;
 				}
-				if (layer.kind === 'clock') {
+				if (layer.kind === 'clock' && !transition) {
 					if (remainingBudget(started, live) <= 0) {
 						retry = true;
 						issue ??= 'Some graphics are still being prepared';
@@ -300,14 +314,18 @@ export async function decorateGraphics(
 				try {
 					const timing = graphicsTiming(layer.timing, duration, origin === undefined ? undefined : { start, origin });
 					const advanced = hasGraphicsTransform(layer) || (nativeSize && layer.width !== undefined);
-					const key = JSON.stringify([assignment.id, layer.id, layer.kind === 'text' || (advanced && layer.attachment) ? context : null,
-						advanced && sourcePlacement ? primary : null]);
+					const transitionClock = layer.kind === 'clock' && transition;
+					const key = JSON.stringify([assignment.id, layer.id, transitionClock ? transitionClock.boundary : null,
+						layer.kind === 'text' || (advanced && layer.attachment) ? context : null,
+						sourcePlacement && (advanced || transitionClock) ? primary : null]);
 					if (!resolved.has(key)) {
 						const artwork = { ...layer, timing: { mode: 'always' } as const };
 						const prepared = await prepareWithinBudget(
 							started,
 							live,
-							() => advanced ? transformed(artwork, duration) : prepareGraphicsLayer(root, artwork, preset.assets, context, duration, snapshots, channel.video, probe, channel.ffmpegPath),
+							() => layer.kind === 'clock' && transition
+								? prepareClockStill(layer, transition.boundary, timeZone, channel.video, primary, probe, snapshots)
+								: advanced ? transformed(artwork, duration) : prepareGraphicsLayer(root, artwork, preset.assets, context, duration, snapshots, channel.video, probe, channel.ffmpegPath),
 						);
 						if (prepared === undefined) {
 							retry = true;
@@ -323,7 +341,7 @@ export async function decorateGraphics(
 							const remaining = origin + 2 * layer.timing.fade + layer.timing.hold - start;
 							try {
 								const canvas = await prepareWithinBudget(started, live, async () => {
-									let placement = primary ?? (indexedGeometry ? { geometry: indexedGeometry } : undefined);
+									let placement = primary;
 									if (!placement && segment.programId && segment.externalSourceType
 										&& (nativeSize || graphics.within_source_content && channel.video.scalingMode === 'scale_and_pad')) {
 										const externalKey = `${segment.externalSourceType}:${segment.programId}`;

@@ -52,7 +52,9 @@ export interface SelectionContext {
 	/** Immutable candidate lookups shared by speculative selections in one generation. */
 	candidateIndexes?: WeakMap<SchedulableMedia[], ReturnType<typeof candidateIndex>>;
 	/** Optional primary airing duration, evaluated against isolated filler state. */
-	mediaDuration?: ((media: SchedulableMedia) => number) | undefined;
+	mediaDuration?: ((media: SchedulableMedia, ancestry: readonly string[]) => number) | undefined;
+	/** Actual Program path of the leaf being considered for a primary airing. */
+	primaryProgramAncestry?: readonly string[] | undefined;
 	/** Configuration fingerprints shared by all branches in this generation. */
 	stateFingerprints?: Map<SchedulingProgram, { fingerprint: string; compatible: string[] }>;
 	programs: Map<string, SchedulingProgram>;
@@ -102,7 +104,7 @@ export function indexOccupiedMedia(occupiedMedia: SelectionContext['occupiedMedi
 
 /** Include inserted filler only while selecting primary media. */
 export function selectionDuration(media: SchedulableMedia, context: SelectionContext): number {
-	return context.mediaDuration?.(media) ?? media.durationSeconds!;
+	return context.mediaDuration?.(media, context.primaryProgramAncestry ?? []) ?? media.durationSeconds!;
 }
 
 /** Respect selection policy before checking other-channel overlap with expanded duration. */
@@ -552,8 +554,9 @@ function stateFingerprints(program: CursorCompatibleProgram, context: SelectionC
 		return fingerprints;
 	}
 
-	const { graphicsAssignment: _graphics, ...config } = withoutExclusionState(program.config);
+	const { graphicsAssignment: _graphics, introCreditSkipping: _skipping, ...config } = withoutExclusionState(program.config);
 	void _graphics;
+	void _skipping;
 	const compatible = config.type === 'sequence' ? normalizeSequenceOrdering(config)
 		: config.type === 'content' && config.source.type === 'library-query' ? config : legacySetSelectionStateConfig(config);
 	const fingerprints = { fingerprint: stableJsonFingerprint(selectionStateConfig(config)),
@@ -789,26 +792,33 @@ export function selectProgram(
 	context.candidateIndexes ??= new WeakMap();
 	const state = new Map(sourceState);
 
-	// Delegate leaf content programs to the configured selection strategy.
-	if (program.config.type === 'content') {
-		const media = chooseContent(program, consumerKey, state, context, fitSeconds, fitMode);
-		// A nonempty playable pool can fail content selection only on the requested fit limit.
-		const playable = context.candidateCache.get(programId)?.playable.length;
-		if (!media && fitSeconds !== null && playable) {
-			context.fitRejectionCount += 1;
+	// Fit checks and overlap checks use the exact primary selection path.
+	if (program.config.type !== 'sequence') {
+		if (program.config.type === 'external-media') {
+			return null;
 		}
-		if (playable === 0) {
-			probes?.unavailable.add(programId);
+		const programAncestry = [...ancestry, programId];
+		const previous = context.primaryProgramAncestry;
+		context.primaryProgramAncestry = programAncestry;
+		try {
+			if (program.config.type !== 'content') {
+				const media = chooseSimilarity(programId, consumerKey, state, context, fitSeconds, fitMode);
+				return media ? { media, state, programAncestry } : null;
+			}
+			const media = chooseContent(program, consumerKey, state, context, fitSeconds, fitMode);
+			// A nonempty playable pool can fail content selection only on the requested fit limit.
+			const playable = context.candidateCache.get(programId)?.playable.length;
+			if (!media && fitSeconds !== null && playable) {
+				context.fitRejectionCount += 1;
+			}
+			if (playable === 0) {
+				probes?.unavailable.add(programId);
+			}
+			return media ? { media, state, programAncestry } : null;
 		}
-		return media ? { media, state, programAncestry: [...ancestry, programId] } : null;
-	}
-
-	if (program.config.type === 'similarity' || program.config.type === 'theme') {
-		const media = chooseSimilarity(programId, consumerKey, state, context, fitSeconds, fitMode);
-		return media ? { media, state, programAncestry: [...ancestry, programId] } : null;
-	}
-	if (program.config.type === 'external-media') {
-		return null;
+		finally {
+			context.primaryProgramAncestry = previous;
+		}
 	}
 
 	const fingerprints = stateFingerprints(program, context);

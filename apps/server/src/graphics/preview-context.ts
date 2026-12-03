@@ -6,6 +6,7 @@ import { graphicsContextKey, prepareGraphicsContexts } from './context.js';
 import type { GraphicsListingWindow } from './guide-listings.js';
 import { graphicsPreparationBudget } from './segments.js';
 import { indexGraphicsTiming, recoverGraphicsSlotOccurrences } from './timing-bounds.js';
+import { graphicsMarkerMediaId, indexGraphicsMarkerTiming } from './marker-timing.js';
 
 /** Internal preview selection. Only the path-free preview context is returned to the browser. */
 export interface GraphicsPreviewPosition {
@@ -17,7 +18,7 @@ export interface GraphicsPreviewPosition {
 
 /** Express committed endpoints on the same path-free clock as the elapsed slider. */
 function elapsedGraphicsTiming(bounds: GraphicsTimingBounds, origin: number): GraphicsTimingBounds {
-	const { item, slot } = bounds;
+	const { item, slot, markers } = bounds;
 	return {
 		...(item && { item: {
 			...(item.start === undefined ? {} : { start: item.start - origin }),
@@ -29,6 +30,7 @@ function elapsedGraphicsTiming(bounds: GraphicsTimingBounds, origin: number): Gr
 			...(slot.finish === undefined ? {} : { finish: slot.finish - origin }),
 			...(slot.observedStart === undefined ? {} : { observedStart: slot.observedStart - origin }),
 		} }),
+		...(markers && { markers: { ...markers, spans: markers.spans.map(span => ({ ...span, start: span.start - origin, finish: span.finish - origin })) } }),
 	};
 }
 
@@ -42,6 +44,7 @@ export async function resolveGraphicsPreviewPosition(
 	includeContext = true,
 	guideDays = XMLTV_EPG_DAYS,
 	includeTiming = false,
+	includeMarkers = false,
 ): Promise<GraphicsPreviewPosition> {
 	const now = Temporal.Now.instant();
 	const today = now.toZonedDateTimeISO(timeZone).toPlainDate();
@@ -51,7 +54,7 @@ export async function resolveGraphicsPreviewPosition(
 	const finish = guideEnd.toZonedDateTime(timeZone).toInstant();
 	const [rows, commit] = await Promise.all([
 		repository.listMaterializedTimelineSegments(start.toString(), finish.toString(), channel.id),
-		includeTiming ? repository.getTimelineMaterialization(channel.id).catch(() => null) : undefined,
+		includeTiming || includeMarkers ? repository.getTimelineMaterialization(channel.id).catch(() => null) : undefined,
 	]);
 	const segments = rows.map(row => row.segment);
 	const reference = segments.find(item => item.role === 'primary'
@@ -72,15 +75,32 @@ export async function resolveGraphicsPreviewPosition(
 		position.preview.availability = 'gap';
 	}
 	const window: GraphicsListingWindow = { startDate: startDay.toString(), days: startDay.until(guideEnd).days, rows, commit };
-	if (includeTiming) {
+	if (includeTiming || includeMarkers) {
 		const occurrences = commit && !commit.guideOccurrences?.length
 			? await recoverGraphicsSlotOccurrences(repository, channel.id, commit, timeZone, window).catch(() => []) : undefined;
 		const timingFor = indexGraphicsTiming(segments, commit, occurrences);
 		window.recoveredOccurrences = occurrences;
 		const referenceTiming = reference ? timingFor(reference) : {};
 		const end = Math.max(referenceTiming.item?.finish ?? referenceAt, referenceTiming.slot?.finish ?? referenceAt);
+		const bounds = segment ? timingFor(segment) : {};
+		if (includeMarkers && segment) {
+			const id = graphicsMarkerMediaId(segment);
+			if (id) {
+				try {
+					const snapshot = repository.introCreditMarkers.eligibleSnapshot([id]);
+					const markerTimingFor = indexGraphicsMarkerTiming(repository, channel.id, segments, [segment], snapshot);
+					const markers = markerTimingFor(segment);
+					if (markers) {
+						bounds.markers = markers;
+					}
+				}
+				catch {
+					// Channel previews can still show video when optional marker timing is unavailable.
+				}
+			}
+		}
 		position.preview.timing = {
-			...elapsedGraphicsTiming(segment ? timingFor(segment) : {}, referenceAt),
+			...elapsedGraphicsTiming(bounds, referenceAt),
 			seekThroughMs: Math.min(MAX_GRAPHICS_PREVIEW_ELAPSED_MS, end - referenceAt),
 		};
 	}

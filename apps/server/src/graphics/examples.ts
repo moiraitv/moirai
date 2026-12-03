@@ -1,4 +1,4 @@
-import { graphicsExampleIds, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset } from '@moirai/shared';
+import { graphicsExampleIds, SEGMENT_TRANSITION_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset } from '@moirai/shared';
 import { stringify } from 'yaml';
 
 /** Packaged media available independently of managed uploads. */
@@ -203,4 +203,12 @@ export const graphicsExamples = [
 			weather: { ...resortWeather, presentation: { mode: 'forecast', start: 0, end: 6 }, fields: ['temperature'] },
 		},
 	),
+	example(8, 'Fade out to black', panel('1081', 1920, 1080, '#000000', {
+		anchor: 'top_left', width: 100, height: 100, horizontalMargin: 0, verticalMargin: 0, withinSource: false,
+		timing: { mode: 'once', anchor: 'item-end', phase: SEGMENT_TRANSITION_MS, fade: SEGMENT_TRANSITION_MS, hold: SEGMENT_TRANSITION_MS },
+	})),
+	example(9, 'Fade in from black', panel('1082', 1920, 1080, '#000000', {
+		anchor: 'top_left', width: 100, height: 100, horizontalMargin: 0, verticalMargin: 0, withinSource: false,
+		timing: { mode: 'once', phase: 0, fade: SEGMENT_TRANSITION_MS, hold: SEGMENT_TRANSITION_MS },
+	})),
 ];

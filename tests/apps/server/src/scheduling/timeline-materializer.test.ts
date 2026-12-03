@@ -1,4 +1,6 @@
 import { Temporal } from '@js-temporal/polyfill';
+import { BackgroundActivity } from '@server/operations/background-activity.js';
+import type { MarkerRequests, ScheduleMarkers } from '@server/scheduling/marker-spans.js';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -115,6 +117,7 @@ function fixture() {
 	let state: SelectionStateRecord[] = [];
 	const repository = {
 		listChannelSchedules: vi.fn(async () => [schedule]),
+		listChannelIntroCreditSkipping: vi.fn(async () => new Map()),
 		listScheduleTemplates: vi.fn(async () => [template]),
 		listPrograms: vi.fn(async () => programs),
 		getPlaybackSettings: vi.fn(async () => playbackSettingsSchema.parse({})),
@@ -248,6 +251,120 @@ function fixture() {
 
 afterEach(() => {
 	vi.useRealTimers();
+});
+
+it('keeps a channel active until its in-process commit settles and records a failed write', async () => {
+	const test = fixture();
+	const activity = new BackgroundActivity(test.events);
+	const materializer = new TimelineMaterializer(
+		test.repository,
+		test.events,
+		'UTC',
+		undefined,
+		undefined,
+		1,
+		undefined,
+		update => activity.observeSchedule(update),
+	);
+	const commit = vi.mocked(test.repository.commitMaterializedTimeline);
+	let finish!: () => void;
+	const blocked = new Promise<void>(resolve => {
+		finish = resolve;
+	});
+	commit.mockImplementationOnce(async () => {
+		await blocked;
+		throw new Error('Commit failed');
+	});
+	const pass = materializer.runNow(true);
+	try {
+		await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+		expect(activity.snapshot()).toMatchObject({
+			schedules: [expect.objectContaining({ channelId: test.channelId, phase: 'generating' })], recent: [],
+		});
+		finish();
+		await pass;
+		expect(activity.snapshot()).toMatchObject({
+			schedules: [],
+			recent: [expect.objectContaining({ kind: 'schedule', channelId: test.channelId, outcome: 'failed' })],
+		});
+	}
+	finally {
+		finish();
+		await materializer.close();
+		activity.close();
+	}
+});
+
+it('ignores a later channel preparation after the containing schedule pass fails', async () => {
+	const test = fixture();
+	const activity = new BackgroundActivity(test.events);
+	const second = { ...test.schedule, channelId: randomUUID() };
+	vi.mocked(test.repository.listChannelSchedules).mockResolvedValue([test.schedule, second]);
+	let release!: (state: SelectionStateRecord[]) => void;
+	const blocked = new Promise<SelectionStateRecord[]>(resolve => {
+		release = resolve;
+	});
+	vi.mocked(test.repository.getSelectionState).mockResolvedValueOnce([]).mockImplementationOnce(() => blocked);
+	const materializer = new TimelineMaterializer(
+		test.repository,
+		test.events,
+		'UTC',
+		undefined,
+		async () => {
+			throw new Error('Schedule writer unavailable');
+		},
+		1,
+		undefined,
+		update => activity.observeSchedule(update),
+	);
+	try {
+		await expect(materializer.runNow(true)).rejects.toThrow('Schedule writer unavailable');
+		expect(activity.snapshot().schedules).toEqual([]);
+		release([]);
+		await vi.waitFor(() => expect(test.repository.withSchedulingCursorAliases).toHaveBeenCalledTimes(2));
+		expect(activity.snapshot().schedules).toEqual([]);
+	}
+	finally {
+		release([]);
+		await materializer.close();
+		activity.close();
+	}
+});
+
+it('shares one marker snapshot across channels and rereads only requested media after resolution', async () => {
+	const test = fixture();
+	const [firstItem, secondItem] = test.catalog.media;
+	const program = test.programs[0]!;
+	program.config = { type: 'content', source: { type: 'item', itemId: firstItem!.id }, strategy: { type: 'sequential' } };
+	const secondProgram: SchedulingProgram = { ...program, id: randomUUID(),
+		config: { type: 'content', source: { type: 'item', itemId: secondItem!.id }, strategy: { type: 'sequential' } } };
+	test.programs.push(secondProgram);
+	test.schedule.introCreditSkipping = { intro: 'skip' };
+	const second = { ...test.schedule, channelId: randomUUID(), defaultTemplateId: null, defaultProgramId: secondProgram.id };
+	vi.mocked(test.repository.listChannelSchedules).mockResolvedValue([test.schedule, second]);
+
+	const stored: ScheduleMarkers = {};
+	const snapshot = vi.fn((ids: string[]): ScheduleMarkers => Object.fromEntries(ids.filter(id => stored[id]).map(id => [id, stored[id]!])));
+	Object.assign(test.repository, { introCreditMarkers: { snapshot } });
+	const request: MarkerRequests = async demand => {
+		for (const { id } of demand) {
+			stored[id] = { intro: [{ start: 0, end: 25 }] };
+		}
+		return true;
+	};
+	const materializer = new TimelineMaterializer(test.repository, test.events, 'UTC', undefined, undefined, 1, request);
+	try {
+		await materializer.runNow(true);
+		expect(snapshot).toHaveBeenCalledTimes(3);
+		expect(snapshot.mock.calls[0]?.[0]).toEqual(test.catalog.media.map(item => item.id));
+		expect(snapshot.mock.calls.slice(1)).toEqual(expect.arrayContaining([[[firstItem!.id]], [[secondItem!.id]]]));
+		const primary = test.segments().filter(row => row.segment.role === 'primary').map(row => row.segment);
+		expect(new Set(primary.map(segment => segment.mediaItemId))).toEqual(new Set([firstItem!.id, secondItem!.id]));
+		expect(primary.every(segment => segment.sourceStartSeconds === 25)).toBe(true);
+	}
+	finally {
+		await materializer.close();
+	}
 });
 
 function scheduledFixture(at: string, zone = 'UTC') {

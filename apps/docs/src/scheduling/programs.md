@@ -242,16 +242,27 @@ The editor preview is safe to explore. Save only when the draft is valid and mat
 
 Program drafts retain pending edits automatically in this browser. Reopen the same Program or New Program to continue editing. **Add** creates a new Program. **Save** commits pending changes. **Reset**, once confirmed, discards pending changes and restores the latest saved values.
 
-## Guide and graphics metadata
+## Guide and Graphics
 
-Open **Guide and graphics metadata** in any Program editor and choose **Add field**. For example, an actor showcase Program might enter `showcase_actor` as the key and the actor’s name as the value. Use letters, digits, and underscores in keys. Keys are case sensitive and must be unique within the Program. Each Program can have up to 16 fields, with keys up to 64 characters and values up to 256 characters.
+Open **Guide and Graphics** in the Program editor. **On-screen graphics** lets you inherit, add, replace, or turn off the graphics that follow this Program wherever it plays. See [Channel graphics](/playback/graphics) for presets.
 
-![A Program with a showcase actor field for guide templates and graphics](/screenshots/program-guide-metadata.png)
+### Set intro and credits behavior
+
+Under **Guide and Graphics → Intro and credits**, choose **Inherit**, **Skip**, or **Play** for each section. A Sequence passes its choices to whichever child plays. A child can choose its own behavior, and the Template slot can override the Program when it airs. See [Skip intros and credits](/scheduling/templates#skip-intros-and-credits).
+
+Use **Update Missing** to queue missing intro and credit timestamps for eligible movies and episodes. A spinner beside the counts shows when marker work is queued or running for these items. Sequences include their playable steps, and Similar Items and Theme Programs use their current ready matches. Follow the full queue in [Background activity](/operations/status-and-logs).
+
+Choose **Clear Cache** to remove the Program’s cached marker results and cancel lookup work for those items. This also affects other Programs that use the same media. Save any membership changes before using either action.
+
+### Metadata {#guide-and-graphics-metadata}
+
+Under **Guide and Graphics**, scroll to **Metadata** and choose **Add field**. For example, an actor showcase Program might enter `showcase_actor` as the key and the actor’s name as the value. Use letters, digits, and underscores in keys. Keys are case sensitive and must be unique within the Program. Each Program can have up to 16 fields, with keys up to 64 characters and values up to 256 characters.
+
+![Guide and Graphics open, with On-screen graphics and Intro and credits above a custom metadata field](/screenshots/program-guide-metadata.png)
 
 Using this example, you'd use <code v-pre>{{ program.metadata.showcase_actor }}</code> in a [guide template](/playback/guide-templates) or <code v-pre>{{ now.program.metadata.showcase_actor }}</code> in a [graphics text layer](/playback/graphics). Editing just the metadata updates existing guide listings and future graphics preparation while keeping the current rotation and selected movies.
 
 Fields from a Sequence also apply to its children. A child can replace an inherited field by using the same key, or suppress it with a blank value. Removing the child’s field restores inheritance.
-
 
 ## Audio and subtitles
 

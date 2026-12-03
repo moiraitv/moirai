@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { audioPreferencesSchema } from './audio.js';
 import { graphicsAssignmentSchema } from './graphics.js';
+import { introCreditSkippingSchema } from './intro-credit-markers.js';
 import { subtitlePreferencesSchema } from './subtitles.js';
 
 /** Maximum authored steps in a Sequence and entries in its rotation arrays. */
@@ -34,6 +35,7 @@ export type SequenceOrdering = z.infer<typeof sequenceOrderingSchema>;
 const sequenceProgramConfigShape = z.object({
 	type: z.literal('sequence'),
 	graphicsAssignment: graphicsAssignmentSchema.optional(),
+	introCreditSkipping: introCreditSkippingSchema.optional(),
 	subtitlePreferences: subtitlePreferencesSchema.optional(),
 	audioPreferences: audioPreferencesSchema.optional(),
 	entries: z

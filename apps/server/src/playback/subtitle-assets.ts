@@ -1,5 +1,4 @@
-import path from 'node:path';
-import { isPathWithinRoot } from '../media/path-boundary.js';
+import { mostSpecificRoot } from '../media/path-boundary.js';
 import type { RemoteMediaPublishOptions } from './playout-output.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -28,12 +27,6 @@ const execute = promisify(execFile);
 /** Bound local embedded subtitle extraction. */
 const SUBTITLE_EXTRACTION_TIMEOUT_MS = 120_000;
 
-/** Choose the most specific configured root containing this sidecar; opening validates real paths. */
-function subtitleRoot(file: string, roots: string[] | undefined): string | undefined {
-	return roots?.map((root) => path.resolve(root))
-		.filter((root) => isPathWithinRoot(root, path.resolve(file)))
-		.sort((left, right) => right.length - left.length)[0];
-}
 /** Prefer the current airing, then upcoming items, while retaining cached historical selections. */
 function subtitlePreparationRank(segment: TimelineSegment, now: number): number {
 	return Date.parse(segment.finish) <= now ? 2 : Date.parse(segment.start) <= now ? 0 : 1;
@@ -215,7 +208,7 @@ export class SubtitleAssets {
 								}
 								let streams = sidecarStreams.get(candidate.id);
 								if (!streams) {
-									streams = this.snapshots.sidecar(channel.id, candidate, file, subtitleRoot(file, roots.get(item.libraryId)), channel.ffprobePath ?? 'ffprobe', prepare)
+									streams = this.snapshots.sidecar(channel.id, candidate, file, mostSpecificRoot(file, roots.get(item.libraryId)), channel.ffprobePath ?? 'ffprobe', prepare)
 										.then(snapshot => this.sidecarStreams(snapshot, { ...candidate, playbackPaths: [snapshot] }, channel.ffprobePath ?? 'ffprobe', prepare)).catch(error => {
 											if (error instanceof SubtitleAssetDeferredError || error instanceof SubtitleAssetExpiredError) {
 												sidecarStreams.delete(candidate.id);
@@ -245,7 +238,7 @@ export class SubtitleAssets {
 							try {
 								let preparation = prepared.get(key);
 								if (!preparation) {
-									preparation = this.prepareTrack(channel, track, part.playbackPath, subtitleRoot(track.playbackPaths[0] ?? '', roots.get(item.libraryId)), item.fileModifiedAt ?? item.updatedAt, () => {
+									preparation = this.prepareTrack(channel, track, part.playbackPath, mostSpecificRoot(track.playbackPaths[0] ?? '', roots.get(item.libraryId)), item.fileModifiedAt ?? item.updatedAt, () => {
 										const now = Date.now();
 										if (prepare) {
 											return partFinish > now ? REMOTE_SUBTITLE_EXTRACTION_TIMEOUT_MS : 0;

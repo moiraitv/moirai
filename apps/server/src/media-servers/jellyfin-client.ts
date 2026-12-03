@@ -3,7 +3,7 @@ import { remoteMetadataText } from './metadata.js';
 import { MediaServerRequestError, mediaServerUrl, readJson } from './http.js';
 import { validatedMediaToken } from './credentials.js';
 import { jellyfinAuthHeaders } from './jellyfin-auth.js';
-import { MediaListingBudget } from './listing-budget.js';
+import { MediaScanBudget } from './listing-budget.js';
 import type {
 	MediaServerConnection,
 	MediaServerInspection,
@@ -71,11 +71,7 @@ export class JellyfinClient {
 		};
 	}
 
-	/**
-	 * Page one library into normalized playable items.
-	 * An empty library and a short page with no total are complete. An empty page before a
-	 * reported total, or a total smaller than the rows read, fails the scan so removals stay unconfirmed.
-	 */
+	/** Page playable items and join the series' own provider IDs on its server ID. */
 	async listItems(remoteLibraryId: string, typeKey: RemoteLibraryType, signal?: AbortSignal): Promise<RemoteMediaItem[]> {
 		const itemType = typeKey === 'movies'
 			? 'Movie'
@@ -91,20 +87,34 @@ export class JellyfinClient {
 			'Album', 'AlbumId', 'Artists', 'ImageTags', 'BackdropImageTags', 'SeriesPrimaryImageTag',
 			'SortName', 'DateLastSaved', 'OriginalTitle', 'Studios', 'ProductionLocations', 'Tags',
 		].join(',');
+		const scope = `/Items?ParentId=${encodeURIComponent(remoteLibraryId)}&Recursive=true`;
+		const budget = new MediaScanBudget();
+		const items = await this.pages(`${scope}&IncludeItemTypes=${itemType}&Fields=${encodeURIComponent(fields)}`, budget, signal);
+		const series = typeKey === 'shows' && items.some(item => item.SeriesId)
+			? await this.pages(`${scope}&IncludeItemTypes=Series&Fields=ProviderIds`, budget, signal).catch(() => {
+				signal?.throwIfAborted();
+				return undefined;
+			}) : [];
+		const seriesIds = series && new Map(series.map(item => [item.Id!, projectProviders(item.ProviderIds)]));
+		return items.flatMap(item => projectItem(item, typeKey, seriesIds));
+	}
+
+	/** Page a complete listing before returning data that can drive catalog removals. */
+	private async pages(pathname: string, budget: MediaScanBudget, signal?: AbortSignal): Promise<JellyfinItem[]> {
 		const items: JellyfinItem[] = [];
 		let start = 0;
-		const budget = new MediaListingBudget();
+		const acceptPage = budget.beginListing();
 		for (;;) {
 			budget.nextPage();
 			const body = await this.getItemPage(
-				`/Items?ParentId=${encodeURIComponent(remoteLibraryId)}&Recursive=true&IncludeItemTypes=${itemType}&Fields=${encodeURIComponent(fields)}&StartIndex=${start}&Limit=${PAGE_SIZE}`,
+				`${pathname}&StartIndex=${start}&Limit=${PAGE_SIZE}`,
 				signal,
 				(bytes) => budget.consumeBytes(bytes),
 			);
 			const page = body.Items;
 
 			const total = body.TotalRecordCount;
-			budget.acceptPage(page.map((row) => row?.Id), total);
+			acceptPage(page.map((row) => row?.Id), total);
 			const label = serverLabel(this.connection.provider);
 			if (page.length === 0) {
 				if (total === undefined || total === items.length) {
@@ -133,7 +143,7 @@ export class JellyfinClient {
 			}
 		}
 
-		return items.flatMap((item) => projectItem(item, typeKey));
+		return items;
 	}
 
 	/** Report absence only when the item query explicitly returns an empty result. */
@@ -301,7 +311,7 @@ function projectLibrary(folder: JellyfinFolder): RemoteLibraryListing[] {
 }
 
 /** Map one Jellyfin item, skipping stream-link placeholders. */
-function projectItem(item: JellyfinItem, typeKey: RemoteLibraryType): RemoteMediaItem[] {
+function projectItem(item: JellyfinItem, typeKey: RemoteLibraryType, seriesIds: Map<string, RemoteMediaItem['externalIds']> | undefined): RemoteMediaItem[] {
 	if (!item.Id || !item.Name) {
 		return [];
 	}
@@ -322,6 +332,7 @@ function projectItem(item: JellyfinItem, typeKey: RemoteLibraryType): RemoteMedi
 	}
 
 	const kind = typeKey === 'shows' ? 'episode' : typeKey === 'music-videos' ? 'music-video' : typeKey === 'other' ? 'other' : 'movie';
+	const showExternalIds = item.SeriesId ? seriesIds?.get(item.SeriesId) : undefined;
 	return [{
 		id: item.Id,
 		etag: item.DateLastSaved ?? item.DateCreated ?? item.Id,
@@ -337,6 +348,7 @@ function projectItem(item: JellyfinItem, typeKey: RemoteLibraryType): RemoteMedi
 			plot: null,
 			posterPath: item.SeriesPrimaryImageTag ? `/Items/${item.SeriesId}/Images/Primary?tag=${encodeURIComponent(item.SeriesPrimaryImageTag)}` : null,
 			fanartPath: null,
+			...(showExternalIds !== undefined && { externalIds: showExternalIds }),
 		} : null,
 		seasonNumber: kind === 'episode' && typeof item.ParentIndexNumber === 'number' ? item.ParentIndexNumber : null,
 		seasonTitle: null,
@@ -393,7 +405,7 @@ function chaptersFrom(
 }
 
 /** Map provider ids onto the catalog's imdb, tmdb, and tvdb keys. */
-function projectProviders(ids: Record<string, string> | undefined): Array<{ provider: string; value: string }> {
+function projectProviders(ids: Record<string, string> | undefined): RemoteMediaItem['externalIds'] {
 	if (!ids) {
 		return [];
 	}
@@ -403,7 +415,7 @@ function projectProviders(ids: Record<string, string> | undefined): Array<{ prov
 		['tmdb', ids.Tmdb ?? ids.tmdb],
 		['tvdb', ids.Tvdb ?? ids.tvdb],
 	];
-	return pairs.flatMap(([provider, value]) => value ? [{ provider, value }] : []);
+	return pairs.flatMap(([provider, value]) => typeof value === 'string' && value ? [{ provider, value }] : []);
 }
 
 /** Map one media source onto a remote part. */

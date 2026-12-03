@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import GraphicsAssignmentEditor from '../graphics/GraphicsAssignmentEditor.vue';
 import ProgramAiSource from './ProgramAiSource.vue';
 import { useProgramDraft, type SequenceDraftEntry } from './program-draft';
 import { useAuthenticationStore } from '../../stores/authentication';
@@ -9,13 +8,13 @@ import ResourceUsage from '../ResourceUsage.vue';
 import { useDraftProtection } from '../../draft-protection';
 import PageHelpButton from '../PageHelpButton.vue';
 import { useDisclosureState } from '../../disclosure-state';
-import ProgramMetadataEditor from './ProgramMetadataEditor.vue';
+import ProgramGuideGraphicsSettings from './ProgramGuideGraphicsSettings.vue';
 import ProgramPlaybackPreferences from './ProgramPlaybackPreferences.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
 	AI_DEFAULT_RESULT_COUNT, DEFAULT_SIMILARITY_QUANTITY, DEFAULT_SEMANTIC_EXCLUSION_STRICTNESS, DEFAULT_SIMILARITY_VARIETY,
 	type AiResultCount, type SequenceOrdering, type AudioPreferences, type SubtitlePreferences,
-	type ExternalMediaSourceType, type ProgramConfig, type GraphicsAssignment,
+	type ExternalMediaSourceType, type ProgramConfig, type GraphicsAssignment, type IntroCreditSkipping,
 	catalogProgramItemFilterSchema,
 	mergeContentExclusions,
 	MAX_EXPLICIT_MEDIA_GROUPS,
@@ -231,6 +230,7 @@ const libraryQueryKinds = computed(() => {
 const form = reactive({
 	subtitlePreferences: {} as SubtitlePreferences,
 	graphicsAssignment: undefined as GraphicsAssignment | undefined,
+	introCreditSkipping: undefined as IntroCreditSkipping | undefined,
 	audioPreferences: {} as AudioPreferences,
 	name: '',
 	metadataRows: [] as Array<{ id: string; key: string; value: string }>,
@@ -322,6 +322,7 @@ function resetForm(program?: SchedulingProgram): void {
 	originalMetadata.value = JSON.stringify(metadata.value);
 	form.audioPreferences = cloneContractValue(program?.config.audioPreferences ?? {});
 	form.graphicsAssignment = program?.config.graphicsAssignment;
+	form.introCreditSkipping = program?.config.introCreditSkipping;
 	form.subtitlePreferences = cloneContractValue(program?.config.subtitlePreferences ?? {});
 	form.type = program?.config.type ?? 'content';
 	form.externalUrl = program?.sourceUrl ?? '';
@@ -871,7 +872,7 @@ function payload(): ProgramCreate {
 		return { name: form.name, config: { ...(form.type === 'theme' ? { type: 'theme', libraryId: form.libraryId, theme: form.theme, filter: form.filter } as const : { type: 'similarity', sourceProgramId: form.sourceProgramId, filter: form.filter } as const),
 			excludedItemIds: form.excludedItemIds, variety: form.variety, quantity: form.quantity, softPreferences: form.softPreferences,
 			hardExclusions: form.exclusionText.split(',').map((text) => text.trim()).filter(Boolean), exclusionStrictness: form.exclusionStrictness, graphicsAssignment: form.graphicsAssignment, subtitlePreferences: form.subtitlePreferences,
-			audioPreferences: form.audioPreferences } };
+			audioPreferences: form.audioPreferences, introCreditSkipping: form.introCreditSkipping } };
 	}
 	if (form.type === 'sequence') {
 		const ordering = sequenceOrdering();
@@ -883,6 +884,7 @@ function payload(): ProgramCreate {
 				entries: sequenceEntries(),
 				repeat: form.repeat,
 				graphicsAssignment: form.graphicsAssignment,
+				introCreditSkipping: form.introCreditSkipping,
 				subtitlePreferences: form.subtitlePreferences,
 				audioPreferences: form.audioPreferences,
 			},
@@ -948,7 +950,8 @@ function payload(): ProgramCreate {
 	const contentSource = supportsContentExclusions.value && (itemIds.length || groupIds.length)
 		? { ...source, exclusions: { itemIds, groupIds } }
 		: source;
-	return { name: form.name, config: { type: 'content', source: contentSource, strategy, graphicsAssignment: form.graphicsAssignment, subtitlePreferences: form.subtitlePreferences, audioPreferences: form.audioPreferences } };
+	return { name: form.name, config: { type: 'content', source: contentSource, strategy, graphicsAssignment: form.graphicsAssignment,
+		introCreditSkipping: form.introCreditSkipping, subtitlePreferences: form.subtitlePreferences, audioPreferences: form.audioPreferences } };
 }
 const { deleting, resetProgram, deleteProgram } = useProgramResourceActions({
 	program: () => editorBaseline.value,
@@ -1296,8 +1299,10 @@ watch(() => [form.type, form.sourceType], () => {
 							<SequenceOrderingEditor v-if="form.type === 'sequence'" v-model="form.sequenceOrdering" v-model:seed="form.seed" />
 							<SequenceGuidePreview v-if="form.type === 'sequence'" :config="payload().config" :program-id="editingId ?? undefined" :program-names="previewProgramNames" />
 							<ProgramPlaybackPreferences v-if="form.type !== 'external-media'" v-model:open="subtitlesOpen" v-model:audio="form.audioPreferences" v-model:subtitles="form.subtitlePreferences" :program-id="editingId" :reset-revision="draftRevision" :step="form.type === 'content' || form.type === 'sequence' ? 3 : 2" @validation-change="subtitlesInvalid = $event" />
-							<GraphicsAssignmentEditor v-model="form.graphicsAssignment" description="These graphics follow this Program wherever it plays." />
-							<ProgramMetadataEditor v-model="form.metadataRows" :disabled="saving || deleting" :step="form.type === 'external-media' ? 2 : form.type === 'content' || form.type === 'sequence' ? 4 : 3" />
+							<ProgramGuideGraphicsSettings
+								v-model:graphics="form.graphicsAssignment" v-model:skipping="form.introCreditSkipping" v-model:metadata-rows="form.metadataRows"
+								:program-id="editingId" :external-media="form.type === 'external-media'" :disabled="saving || deleting"
+								:step="form.type === 'external-media' ? 2 : form.type === 'content' || form.type === 'sequence' ? 4 : 3" />
 						</div>
 					</div></ResourceUsage>
 				</div>

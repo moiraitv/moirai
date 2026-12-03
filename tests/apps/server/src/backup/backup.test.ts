@@ -25,7 +25,7 @@ import { graphicsFolder, storeGraphicsAsset } from '@server/graphics/assets.js';
 import { exampleGraphicsAssets } from '@server/graphics/examples.js';
 import { publicError } from '@server/routes/public-errors.js';
 import { assetRoots, BACKUP_TABLES } from '@server/backup/format.js';
-import { backupFilename, UPGRADE_BACKUP_RETENTION, channelCreateSchema, channelScheduleConfigSchema, scheduleTemplateCreateSchema, managedChannelLogoUri } from '@moirai/shared';
+import { backupFilename, UPGRADE_BACKUP_RETENTION, SECONDS_PER_SCHEDULING_DAY, channelCreateSchema, channelScheduleConfigSchema, scheduleTemplateCreateSchema, managedChannelLogoUri } from '@moirai/shared';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -366,6 +366,23 @@ it('round-trips stable catalog identities, managed images, and settings without 
 			refreshMinutes: 60, access: 'commercial' }, { apiKey: 'SECRET_WEATHER_METEO' });
 		const openWeather = await value.repository.weatherSources.save({ type: 'openweathermap', name: 'OpenWeather',
 			refreshMinutes: 60 }, { apiKey: 'SECRET_WEATHER_OPENWEATHER' });
+		value.repository.introCreditMarkers.save({ theIntroDbEnabled: false, apiKey: 'SECRET_INTRO_MARKERS' });
+		const [markerMedia] = value.repository.introCreditMarkers.media([value.mediaId]);
+		value.repository.introCreditMarkers.store(markerMedia!, 'credits', 'introdb.app', [{ start: 80, end: 90 }]);
+		const program = await value.repository.createProgram({ name: 'Marked film', config: {
+			type: 'content', source: { type: 'item', itemId: value.mediaId }, strategy: { type: 'sequential' },
+			introCreditSkipping: { intro: 'skip' },
+		} });
+		const slotId = randomUUID();
+		const template = await value.repository.createScheduleTemplate(scheduleTemplateCreateSchema.parse({
+			name: 'Daily', introCreditSkipping: { credits: 'skip' },
+			slots: [{ id: slotId, startSeconds: 0, programId: program.id, introCreditSkipping: { intro: 'play' } }],
+			boundaries: [{ id: randomUUID(), leftSlotId: slotId, rightSlotId: slotId, targetSeconds: SECONDS_PER_SCHEDULING_DAY }],
+		}));
+		await value.repository.updateChannel(value.channel.id, { introCreditSkipping: { intro: 'skip' } });
+		await value.repository.setChannelSchedule(value.channel.id, channelScheduleConfigSchema.parse({
+			defaultTemplateId: template.id, introCreditSkipping: { intro: 'play' },
+		}));
 		const backup = await exportFixture(value);
 		const manifest = await readManifest(path.join(value.config.backupDir, backupFilename(backup)));
 		expect(manifest.tables).toEqual(expect.arrayContaining(['libraries', 'media_items', 'settings']));
@@ -393,6 +410,19 @@ it('round-trips stable catalog identities, managed images, and settings without 
 			]);
 			expect(JSON.parse((restored.prepare("SELECT value FROM settings WHERE key='playback'").get() as { value: string }).value).audioPreferences)
 				.toEqual({ language: 'fr', title: 'Original' });
+			expect(restored.prepare("SELECT value FROM settings WHERE key = 'intro-credit-markers'").get()).toEqual({ value: 'false' });
+			expect(restored.prepare('SELECT count(*) AS count FROM intro_credit_marker_credentials').get()).toEqual({ count: 0 });
+			expect(restored.prepare('SELECT count(*) AS count FROM intro_credit_marker_cache').get()).toEqual({ count: 0 });
+			expect(restored.prepare("SELECT json_extract(config, '$.introCreditSkipping.intro') AS intro FROM channels").get())
+				.toEqual({ intro: 'skip' });
+			expect(restored.prepare("SELECT json_extract(config, '$.introCreditSkipping.intro') AS intro FROM channel_schedules").get())
+				.toEqual({ intro: 'play' });
+			expect(restored.prepare("SELECT json_extract(config, '$.introCreditSkipping.intro') AS intro FROM scheduling_programs").get())
+				.toEqual({ intro: 'skip' });
+			expect(restored.prepare("SELECT json_extract(intro_credit_skipping, '$.credits') AS credits FROM schedule_templates").get())
+				.toEqual({ credits: 'skip' });
+			expect(restored.prepare("SELECT json_extract(intro_credit_skipping, '$.intro') AS intro FROM schedule_slots").get())
+				.toEqual({ intro: 'play' });
 			expect(restored.prepare('SELECT id FROM libraries').get()).toEqual({ id: value.library.id });
 			expect(restored.prepare('SELECT id,library_id FROM media_items').get()).toEqual({ id: value.mediaId, library_id: value.library.id });
 			expect(restored.prepare("SELECT entity_id FROM catalog_search WHERE catalog_search MATCH 'Example'").get()).toEqual({ entity_id: value.mediaId });

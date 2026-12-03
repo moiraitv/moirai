@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { legacyTailPresetId, type FillerConfig, type FillerAssignment, type SchedulingProgram } from '@moirai/shared';
 import FillerAssignmentEditor from './FillerAssignmentEditor.vue';
-const props = defineProps<{ modelValue: FillerConfig | null | undefined; programs: SchedulingProgram[]; heading: string; eyebrow?: string }>();
+const props = defineProps<{ modelValue: FillerConfig | null | undefined; programs: SchedulingProgram[]; heading: string; summary: string }>();
 const emit = defineEmits<{ 'update:modelValue': [value: FillerConfig | null]; 'edit-program': [programId: string] }>();
 /** Retain the legacy policy for older clients while assigning reusable tail behavior. */
 function update(value: FillerAssignment | null): void {
@@ -9,5 +9,5 @@ function update(value: FillerAssignment | null): void {
 }
 </script>
 <template>
-	<FillerAssignmentEditor kind="tail" :model-value="modelValue ? { programId: modelValue.programId, presetId: modelValue.presetId ?? legacyTailPresetId(modelValue.policy) } : null" :programs="programs" :heading="heading" :eyebrow="eyebrow ?? 'Filler behavior'" @update:model-value="update" @edit-program="emit('edit-program', $event)" />
+	<FillerAssignmentEditor kind="tail" :model-value="modelValue ? { programId: modelValue.programId, presetId: modelValue.presetId ?? legacyTailPresetId(modelValue.policy) } : null" :programs="programs" :heading="heading" :summary="summary" @update:model-value="update" @edit-program="emit('edit-program', $event)" />
 </template>

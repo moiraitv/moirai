@@ -49,6 +49,7 @@ import { SchedulingConfigurationRepository } from './scheduling-config.js';
 import { resolveSchedulingMediaAliases, withSchedulingCursorAliases } from './scheduling-cursor-aliases.js';
 import { catalogDisplayMetadata } from './catalog-records.js';
 import { consumeExternalSourceCutover } from './external-program-source.js';
+import { GraphicsRepository } from './graphics.js';
 
 /** Bound multi-row timeline writes below SQLite statement parameter limits. */
 const TIMELINE_COMMIT_BATCH_SIZE = 500;
@@ -110,6 +111,7 @@ const timelineSegmentColumns = {
 	programId: materializedTimelineSegments.programId,
 	programAncestry: materializedTimelineSegments.programAncestry,
 	fillerPresetId: materializedTimelineSegments.fillerPresetId,
+	transitionEdges: materializedTimelineSegments.transitionEdges,
 	mediaItemId: materializedTimelineSegments.mediaItemId,
 	title: materializedTimelineSegments.title,
 	playbackPath: materializedTimelineSegments.playbackPath,
@@ -147,6 +149,7 @@ function materializedSegmentRecord(
 	> & {
 		programAncestry?: typeof materializedTimelineSegments.$inferSelect['programAncestry'];
 		fillerPresetId?: string | null;
+		transitionEdges?: typeof materializedTimelineSegments.$inferSelect['transitionEdges'];
 		playbackPath?: typeof materializedTimelineSegments.$inferSelect['playbackPath'];
 		playbackParts?: typeof materializedTimelineSegments.$inferSelect['playbackParts'];
 		sourceStartSeconds?: typeof materializedTimelineSegments.$inferSelect['sourceStartSeconds'];
@@ -168,6 +171,7 @@ function materializedSegmentRecord(
 			programId: row.programId,
 			programAncestry: row.programAncestry,
 			fillerPresetId: row.fillerPresetId ?? undefined,
+			...(row.transitionEdges ? { transitionEdges: row.transitionEdges } : {}),
 			mediaItemId: row.mediaItemId,
 			title: row.title,
 			playbackPath: row.playbackPath ?? null,
@@ -1023,6 +1027,25 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 					throw new StaleSemanticDecisionError('Stale timeline proposal; retry scheduling');
 				}
 			}
+
+			// Keep deletions and generated uses of transition presets serialized by the write transaction.
+			const transitionIds = new Set<string>();
+			for (const { segment: { transitionEdges } } of input.segments) {
+				if (!transitionEdges) {
+					continue;
+				}
+				for (const edge of [transitionEdges.start, transitionEdges.finish]) {
+					for (const id of [edge?.skip?.leave, edge?.skip?.enter, edge?.filler?.leave, edge?.filler?.enter]) {
+						if (id) {
+							transitionIds.add(id);
+						}
+					}
+				}
+			}
+			if (transitionIds.size && new GraphicsRepository(tx).getMany(transitionIds).size !== transitionIds.size) {
+				throw new StaleSemanticDecisionError('Transition preset removed during timeline generation; retry scheduling');
+			}
+
 			const states = [...input.baseState, ...input.finalState, ...input.segments.flatMap((segment) => segment.stateDelta)];
 			if (states.some((state) => state.value.type === 'similarity')) {
 				new SemanticRepository(this.db).commitSeeds(input.channelId, states);
@@ -1066,6 +1089,7 @@ export class SchedulingRepository extends SchedulingConfigurationRepository {
 							airing: segment.airing ?? null,
 							programAncestry: segment.programAncestry ?? [],
 							fillerPresetId: segment.fillerPresetId ?? null,
+							transitionEdges: segment.transitionEdges ?? null,
 							startsAt: segment.start,
 							finishesAt: segment.finish,
 							sourceStartSeconds: segment.sourceStartSeconds,

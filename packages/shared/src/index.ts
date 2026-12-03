@@ -5,6 +5,7 @@ export * from './item-exclusions.js';
 export * from './semantic-matches.js';
 export * from './ai-generation.js';
 export * from './audio.js';
+import { introCreditSkippingSchema } from './intro-credit-markers.js';
 import { audioPreferencesSchema } from './audio.js';
 import { audioNormalizationSchema, videoNormalizationSchema, type ConcreteHardwareAcceleration } from './encoding.js';
 export * from './encoding.js';
@@ -382,6 +383,7 @@ export const embeddingEventDataSchema = z.object({
 
 /** Versioned, bounded server event envelope; REST remains the state-recovery contract. */
 export const liveEventSchema = z.discriminatedUnion('type', [
+	z.object({ ...liveEventEnvelopeShape, type: z.literal('background-activity.changed'), data: z.strictObject({}) }),
 	z.object({ ...liveEventEnvelopeShape, type: z.literal('embeddings.changed'), data: embeddingEventDataSchema }),
 	z.object({
 		...liveEventEnvelopeShape,
@@ -423,7 +425,8 @@ export const liveEventSchema = z.discriminatedUnion('type', [
 export type LiveEvent = z.infer<typeof liveEventSchema>;
 /** Shared wire contract for live event input. */
 export type LiveEventInput
-	= | { type: 'embeddings.changed'; data: z.infer<typeof embeddingEventDataSchema> }
+	= | { type: 'background-activity.changed'; data: Record<string, never> }
+		| { type: 'embeddings.changed'; data: z.infer<typeof embeddingEventDataSchema> }
 		| { type: 'library.changed'; data: z.infer<typeof libraryEventDataSchema> }
 		| { type: 'scan.changed'; data: z.infer<typeof scanEventDataSchema> }
 		| { type: 'channel.changed'; data: z.infer<typeof channelEventDataSchema> }
@@ -516,6 +519,7 @@ export const channelCreateSchema = z.object({
 	encodingProfileId: z.uuid().nullable().optional(),
 	guideTemplateId: z.uuid().nullable().optional(),
 	graphicsPresetId: z.uuid().nullable().optional(),
+	introCreditSkipping: introCreditSkippingSchema.optional(),
 	logo: channelLogoSchema.nullable().default(null),
 	group: z.string().trim().max(120).nullable().default(null),
 	audio: audioNormalizationSchema.default({
@@ -756,6 +760,7 @@ export * from './episode-order.js';
 export * from './backups.js';
 
 export * from './graphics.js';
+export * from './graphics-marker-timing.js';
 export * from './graphics-geometry.js';
 
 export * from './external-media-url.js';
@@ -763,3 +768,5 @@ export * from './external-media-url.js';
 export * from './weather.js';
 export * from './weather-sources.js';
 export * from './weather-graphic.js';
+
+export * from './intro-credit-markers.js';

@@ -7,7 +7,7 @@ contextual: true
 
 # Status and logs
 
-The dashboard is the first place to check when viewers report a problem. It summarizes playback readiness, active streams, library health, and data conflicts.
+The dashboard is the first place to check when viewers report a problem. The summary above **Active channels** shows your library count, configured channels, and IPTV service status. Scroll down for background activity, library health, and data conflicts.
 
 Select a program or template conflict to open the affected resource. If the conflict does not identify a specific resource, Moirai opens its catalog instead.
 
@@ -16,6 +16,10 @@ Select a program or template conflict to open the affected resource. If the conf
 **Now playing** adapts to the current content: movies show their title; shows include the show name, season and episode numbers, and episode name; music videos include artist credits and the song name. Missing metadata is omitted.
 
 An active channel shows connected playback work and can be restarted from its action menu. Restarting interrupts the current stream, so use it only when viewers can tolerate a reconnect.
+
+**Background activity** shows library sync progress, channels whose schedules are being generated, and intro or credit marker work. A schedule pass may show that it is waiting for a worker or checking schedules before a channel appears. Select a library, channel, or media title to open its page.
+
+**Last 10 minutes** shows results for library syncs, schedule runs, and manual marker refreshes. Automatic marker checks share a single row with outcome counts. A check can complete without finding any markers. Choose **Show all** when there are more than five rows. The list keeps up to 100 individual results and starts fresh when the server restarts.
 
 The **Logs** page presents retained structured server activity. Filter by level or search for the channel, library, request, or error involved. Open an entry for its timestamp and structured context.
 

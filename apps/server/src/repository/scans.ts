@@ -47,7 +47,7 @@ import {
 	rebuildCatalogSearchForLibrary,
 	withCatalogSearchDefer,
 } from './catalog-search-sql.js';
-import { preserveGroupIdentities } from './scan-identities.js';
+import { preserveGroupIdentities, retainRemoteSeriesIds } from './scan-identities.js';
 
 /** Keep variable-size scan inserts below SQLite statement parameter limits. */
 const SCAN_INSERT_BATCH_SIZE = 500;
@@ -449,6 +449,9 @@ export abstract class ScanRepository {
 		const sourceAvailability: Library['sourceAvailability'] = traversalComplete
 			? 'available'
 			: 'degraded';
+		if (!candidateMode && observedSourceIdentity.sourceType !== 'on-disk') {
+			conflicts = retainRemoteSeriesIds(groups, existingGroups) ?? conflicts;
+		}
 
 		const sqlite = this.db.$client;
 		withCatalogSearchDefer(sqlite, () => {

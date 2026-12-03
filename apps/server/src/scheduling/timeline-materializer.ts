@@ -8,6 +8,7 @@ import {
 	XMLTV_EPG_DAYS,
 	compareInstants,
 	type ChannelSchedule,
+	type IntroCreditSkipping,
 	type LiveEvent,
 	type LiveEventInput,
 	type ScheduleTemplate,
@@ -25,10 +26,13 @@ import type {
 	OccupiedMediaInterval,
 	TimelineMaterializationRecord,
 } from '../repository/contracts.js';
-import { generateTimelineDetailed } from './engine.js';
+import { generateTimelineDetailed, type GenerateTimelineInput } from './engine.js';
+import { markerEligible, type MarkerRequests, type ScheduleMarkers } from './marker-spans.js';
+import { scheduleUsesMarkers } from './skipping-policy.js';
 import type { RetainedSlotPlayback, TimelineContinuation } from './continuation.js';
 import { mergeTimelineIssues } from './timeline-issues.js';
 import type { SchedulingWorkerPool } from './worker-pool.js';
+import type { ScheduleActivity } from './activity.js';
 import { indexSchedulingCatalog, schedulingRootProgramIds } from './catalog.js';
 import { mergeGuideOccurrences, recoverGuideOccurrences } from '../guide/occurrences.js';
 import { templatePlaybackInput } from './template-playback.js';
@@ -228,6 +232,13 @@ function startOfDate(date: Temporal.PlainDate, timeZone: string): string {
 /** Preserve the established materializer export for issue merging. */
 export { mergeTimelineIssues } from './timeline-issues.js';
 
+/** Share scheduling inputs and limit activity notifications to the pass that started them. */
+interface MaterializationPass {
+	fingerprints: InputFingerprintContext;
+	markers: () => ScheduleMarkers;
+	activity: ScheduleActivity | undefined;
+}
+
 /**
  * Own the durable rolling schedule and act as the only production cursor-state writer. The
  * materializer reacts to scheduling and catalog changes, generates authoritative future windows,
@@ -261,6 +272,8 @@ export class TimelineMaterializer {
 		private readonly workers?: SchedulingWorkerPool,
 		private readonly write: MaterializationWriter = async command => applyMaterializationWrite(repository, command),
 		private readonly guideDays = XMLTV_EPG_DAYS,
+		private readonly requestMarkers?: MarkerRequests,
+		private readonly activity?: ScheduleActivity,
 	) {}
 
 	/** Report invalidation observed during an active pass so its owner can retry. */
@@ -275,7 +288,7 @@ export class TimelineMaterializer {
 		return from;
 	}
 
-	/** Allow one channel to re-read as soon as its own materialization is acknowledged. */
+	/** Keep playout coverage repairs ahead of optional marker work until the channel is acknowledged. */
 	async waitForChannel(channelId: string): Promise<boolean> {
 		const waiters = this.channelWaiters.get(channelId) ?? new Set();
 		this.channelWaiters.set(channelId, waiters);
@@ -285,6 +298,7 @@ export class TimelineMaterializer {
 			waiters.add(wake);
 		});
 		try {
+			this.workers?.releaseMarkerWaits();
 			return await Promise.race([committed, this.repairCoverage([channelId])]);
 		}
 		finally {
@@ -294,6 +308,10 @@ export class TimelineMaterializer {
 			}
 		}
 	}
+
+	/** Admit optional work without delaying a pass that playout is waiting for. */
+	private readonly resolveMarkers: MarkerRequests = (demand, waitMs, signal) =>
+		this.requestMarkers?.(demand, this.channelWaiters.size ? 0 : waitMs, signal) ?? Promise.resolve(false);
 
 	/** Repair newly missing coverage while honoring retry deadlines for unsuccessful passes. */
 	async repairCoverage(channelIds: readonly string[]): Promise<boolean> {
@@ -454,13 +472,19 @@ export class TimelineMaterializer {
 
 	/** Run one ordered pass and record its durable deadline inventory before releasing it. */
 	private async runPass(today: string, excluded: ReadonlySet<string>, before?: () => Promise<void>): Promise<void> {
+		let ended = false;
+		const activity: ScheduleActivity | undefined = this.activity ? update => {
+			if (!ended) {
+				this.activity?.(update);
+			}
+		} : undefined;
 		this.activeExclusions = excluded;
 		this.active = Promise.resolve().then(async () => {
 			await before?.();
 			const revision = this.revision;
 			const attemptedAt = Date.now();
 			const inputRevision = this.running ? this.repository.materializationInputRevision() : undefined;
-			await this.materializeAll(excluded);
+			await this.materializeAll(excluded, activity);
 			this.dirty = revision !== this.revision;
 			this.lastCheckedAt = Date.now();
 			this.lastCheckedLocalDate = today;
@@ -478,9 +502,12 @@ export class TimelineMaterializer {
 		catch (error) {
 			this.retryPassAt = Date.now() + MATERIALIZATION_RETRY_MS;
 			this.passFailed = true;
+			activity?.({ phase: 'failed' });
 			throw error;
 		}
 		finally {
+			ended = true;
+			this.activity?.({ phase: 'ended' });
 			this.active = null;
 			this.activeExclusions = new Set();
 			this.schedule();
@@ -557,7 +584,7 @@ export class TimelineMaterializer {
 	}
 
 	/** Refresh each configured channel using one shared catalog snapshot. */
-	private async materializeAll(excluded: ReadonlySet<string>): Promise<void> {
+	private async materializeAll(excluded: ReadonlySet<string>, activity?: ScheduleActivity): Promise<void> {
 		if (this.workers?.databaseBacked) {
 			const retry = await this.workers.materialize(
 				this.timeZone,
@@ -565,6 +592,8 @@ export class TimelineMaterializer {
 				event => this.publishMaterialization(event),
 				this.guideDays,
 				[...excluded],
+				this.requestMarkers && this.resolveMarkers,
+				activity,
 			);
 			if (retry) {
 				this.revision += 1;
@@ -573,18 +602,19 @@ export class TimelineMaterializer {
 			return;
 		}
 
+		activity?.({ phase: 'checking' });
 		// Read cutover revisions before authored inputs so an in-flight change invalidates this pass.
 		const cutovers = new Map(this.repository.listExternalSourceCutovers?.().map(request => [request.channelId, request]));
 		const records = this.repository.listMaterializationCheckpoints
 			? new Map((await this.repository.listMaterializationCheckpoints()).map(record => [record.channelId, record]))
 			: null;
-		const fingerprints = new InputFingerprintContext();
 		const programsPromise = this.repository.listPrograms();
-		const [schedules, templates, programs, playbackSettings] = await Promise.all([
+		const [schedules, templates, programs, playbackSettings, channelSkipping] = await Promise.all([
 			this.repository.listChannelSchedules(),
 			this.repository.listScheduleTemplates(),
 			programsPromise,
 			this.repository.getPlaybackSettings(),
+			this.repository.listChannelIntroCreditSkipping(),
 		]);
 		if (schedules.length === 0) {
 			return;
@@ -606,6 +636,12 @@ export class TimelineMaterializer {
 			schedulingRootProgramIds(templates, eligibleSchedules),
 			referencedMidRollPresetIds(templates, eligibleSchedules),
 		);
+		let cachedMarkers: ScheduleMarkers | undefined;
+		const pass: MaterializationPass = {
+			fingerprints: new InputFingerprintContext(),
+			markers: () => cachedMarkers ??= this.repository.introCreditMarkers.snapshot(catalog.media.filter(markerEligible).map(item => item.id)),
+			activity,
+		};
 		const occupancyStart = currentTimestamp();
 		const today = Temporal.Instant.from(occupancyStart).toZonedDateTimeISO(this.timeZone).toPlainDate();
 		// One extra local day past the stored window covers DST-length days and far-edge overruns.
@@ -644,8 +680,9 @@ export class TimelineMaterializer {
 					playbackSettings.fillerShortfallWarningThresholdPercent,
 					occupiedMedia,
 					records,
-					fingerprints,
+					pass,
 					cutovers.get(schedule.channelId),
+					channelSkipping.get(schedule.channelId),
 				)
 				: null;
 			// Observe preparation failures while a previous commit awaits its writer acknowledgement.
@@ -664,6 +701,7 @@ export class TimelineMaterializer {
 				ready = null;
 				const message = internalErrorMessage(error);
 				await this.write({ kind: 'failed', channelId: schedule!.channelId, message, failedAt: currentTimestamp() });
+				activity?.({ phase: 'failed', channelId: schedule!.channelId });
 				this.publishMaterialization({
 					type: 'timeline.changed',
 					data: { channelId: schedule!.channelId, status: 'failed' },
@@ -682,9 +720,10 @@ export class TimelineMaterializer {
 		viewingPreferences: ViewingPreferenceScores,
 		fillerShortfallWarningThresholdPercent: number,
 		occupiedMedia: OccupiedMediaInterval[],
-		records: Map<string, TimelineMaterializationRecord> | null = null,
-		fingerprints = new InputFingerprintContext(),
+		records: Map<string, TimelineMaterializationRecord> | null,
+		pass: MaterializationPass,
 		cutover?: ExternalSourceCutover,
+		channelIntroCreditSkipping?: IntroCreditSkipping,
 	): Promise<(() => Promise<void>) | null> {
 		// Deferred channels need neither catalog hashing nor state-bearing segment reads.
 		let current = records ? records.get(schedule.channelId) ?? null : await this.repository.getTimelineMaterialization(schedule.channelId);
@@ -705,7 +744,7 @@ export class TimelineMaterializer {
 		const desiredStart = startOfDate(today, this.timeZone);
 		const desiredEndDate = today.add({ days: this.guideDays + MATERIALIZED_LOOKAHEAD_DAYS });
 		const desiredEnd = startOfDate(desiredEndDate, this.timeZone);
-		const currentFingerprint = inputFingerprint(schedule, templates, programs, sourceCatalog, fingerprints);
+		const currentFingerprint = inputFingerprint(schedule, templates, programs, sourceCatalog, pass.fingerprints, channelIntroCreditSkipping);
 
 		// Load the current commit and its state-bearing segments once.
 		if (current && !cutover && current.health !== 'failed' && !current.pendingSince && !current.applyAfter
@@ -811,49 +850,42 @@ export class TimelineMaterializer {
 		}
 
 		// Generate only the missing or replaceable part of the rolling window.
+		pass.activity?.({ phase: 'generating', channelId: schedule.channelId });
 		const generationDate = localDate(replaceFrom, this.timeZone);
 		const days = Math.max(1, generationDate.until(desiredEndDate, { largestUnit: 'days' }).days);
 		const catalog = committedCatalog(await this.repository.withSchedulingCursorAliases(sourceCatalog, initialState));
 		const initialContinuation = replacementContinuation(existing, replaceFrom, current?.inputFingerprint === currentFingerprint);
-		const generated = this.workers
-			? await this.workers.generate({
-				channelId: schedule.channelId,
-				timeZone: this.timeZone,
-				startDate: generationDate.toString(),
-				days,
-				schedule: { ...schedule, ...resolved.schedule },
-				template,
-				templates: resolved.templates,
-				programs,
-				catalog,
-				state: initialState,
-				viewingPreferences,
-				fillerShortfallWarningThresholdPercent,
-				occupiedMedia: occupiedMedia
-					.filter((entry) => entry.channelId !== schedule.channelId)
-					.map(({ mediaItemId, start, finish }) => ({ mediaItemId, start, finish })),
-				initialCursor: replaceFrom,
-				initialContinuation,
-			})
-			: generateTimelineDetailed({
-				channelId: schedule.channelId,
-				timeZone: this.timeZone,
-				startDate: generationDate.toString(),
-				days,
-				schedule: { ...schedule, ...resolved.schedule },
-				template,
-				templates: resolved.templates,
-				programs,
-				catalog,
-				state: initialState,
-				viewingPreferences,
-				fillerShortfallWarningThresholdPercent,
-				occupiedMedia: occupiedMedia
-					.filter((entry) => entry.channelId !== schedule.channelId)
-					.map(({ mediaItemId, start, finish }) => ({ mediaItemId, start, finish })),
-				initialCursor: replaceFrom,
-				initialContinuation,
-			});
+		const markers = scheduleUsesMarkers(resolved.schedule, resolved.templates, programs, channelIntroCreditSkipping)
+			? pass.markers() : undefined;
+		const input: GenerateTimelineInput = {
+			channelId: schedule.channelId, timeZone: this.timeZone, startDate: generationDate.toString(), days,
+			schedule: { ...schedule, ...resolved.schedule }, template, templates: resolved.templates, programs, catalog,
+			state: initialState, viewingPreferences, fillerShortfallWarningThresholdPercent,
+			occupiedMedia: occupiedMedia.filter(entry => entry.channelId !== schedule.channelId)
+				.map(({ mediaItemId, start, finish }) => ({ mediaItemId, start, finish })),
+			initialCursor: replaceFrom, initialContinuation, channelIntroCreditSkipping,
+			markers, collectMarkerDemand: Boolean(markers && this.requestMarkers),
+		};
+		const generate = async () => this.workers ? this.workers.generate(input) : generateTimelineDetailed(input);
+		let generated = await generate();
+		if (markers && generated.markerDemand?.length && this.requestMarkers
+			&& await this.resolveMarkers(generated.markerDemand, 1_000)) {
+			// Only requested items can affect this retry. Keep the refreshed values for later channels.
+			const ids = [...new Set(generated.markerDemand.map(item => item.id))];
+			const refreshed = this.repository.introCreditMarkers.snapshot(ids);
+			for (const id of ids) {
+				if (refreshed[id]) {
+					markers[id] = refreshed[id];
+				}
+				else {
+					delete markers[id];
+				}
+			}
+			generated = await generate();
+			if (generated.markerDemand?.length) {
+				await this.resolveMarkers(generated.markerDemand, 0);
+			}
+		}
 
 		// Snapshot media labels and state deltas so committed output survives catalog changes.
 		const transitions = new Map(
@@ -972,6 +1004,7 @@ export class TimelineMaterializer {
 					issues,
 					committedAt,
 				} });
+				pass.activity?.({ phase: 'complete', channelId: schedule.channelId });
 				this.publishMaterialization({
 					type: 'timeline.changed',
 					data: { channelId: schedule.channelId, status: 'ready',
@@ -980,12 +1013,14 @@ export class TimelineMaterializer {
 			}
 			catch (error) {
 				if (error instanceof StaleSemanticDecisionError) {
+					pass.activity?.({ phase: 'cancelled', channelId: schedule.channelId });
 					this.dirty = true;
 					this.revision += 1;
 					return;
 				}
 				const message = internalErrorMessage(error);
 				await this.write({ kind: 'failed', channelId: schedule.channelId, message, failedAt: currentTimestamp() });
+				pass.activity?.({ phase: 'failed', channelId: schedule.channelId });
 				this.publishMaterialization({
 					type: 'timeline.changed',
 					data: { channelId: schedule.channelId, status: 'failed' },

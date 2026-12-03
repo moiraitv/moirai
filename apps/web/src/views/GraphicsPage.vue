@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { ArrowDown, ArrowUp, Braces, Clock3, CloudSun, Copy, Eye, EyeOff, Image, Layers, Minus, Pencil, Plus, Shapes, Tv, Type, Upload } from '@lucide/vue';
-import { emptyGraphicsContext, GRAPHICS_SAMPLE_SLOT_MS, graphicsDraftSchema, graphicsExampleIds, graphicsSampleFrame, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_PREVIEW_ELAPSED_MS, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
+import { emptyGraphicsContext, GRAPHICS_SAMPLE_SLOT_MS, graphicsDraftSchema, graphicsExampleIds, graphicsLayerMarkerAnchor, graphicsSampleFrame, MAX_GRAPHICS_LAYERS, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_PREVIEW_ELAPSED_MS, segmentFadePresetIds, type Channel, type GraphicsAsset, type GraphicsLayer, type GraphicsPreset, type GraphicsPreviewContext } from '@moirai/shared';
 import { isMap, isSeq } from 'yaml';
 import { ApiError, api, request } from '../api';
 import { randomUuid } from '../random-uuid';
@@ -46,6 +46,8 @@ const exampleDescriptions = new Map<string, string>([
 	[graphicsExampleIds[5], 'Start times and titles for the next two programmes.'],
 	[graphicsExampleIds[6], 'A current conditions bulletin with a large temperature and four key readings.'],
 	[graphicsExampleIds[7], 'A single row of seven days with condition artwork and high and low temperatures.'],
+	[segmentFadePresetIds.leave, 'Fades the picture to black before a cut. Use for Segment Leave.'],
+	[segmentFadePresetIds.enter, 'Fades the picture up from black after a cut. Use for Segment Enter.'],
 ]);
 
 const route = useRoute();
@@ -88,6 +90,7 @@ const draft = computed(() => readGraphicsDraft(source.value));
 const layers = computed(() => draft.value.data?.layers ?? []);
 const visibleLayers = computed(() => layers.value.filter(layer => !layer.hidden));
 const hasAnchoredTiming = computed(() => visibleLayers.value.some(layer => layer.timing.mode === 'once' && layer.timing.anchor));
+const hasMarkerTiming = computed(() => visibleLayers.value.some(graphicsLayerMarkerAnchor));
 const mode = ref<'visual' | 'yaml'>('visual');
 const baseline = ref({ name: '', source: '' });
 const selected = ref('');
@@ -118,8 +121,8 @@ const active = computed(() => activeTab.value === 'presets' ? presets.value.find
 const editing = computed(() => activeTab.value === 'presets' && Boolean(route.params.id) && loaded.value);
 /** Fetch labels immediately for a new channel and after a pause when scrubbing. */
 watch(
-	() => [editing.value && mode.value === 'visual' ? previewChannel.value : '', elapsed.value, hasAnchoredTiming.value] as const,
-	([channelId, elapsedMs, anchored], previous, onCleanup) => {
+	() => [editing.value && mode.value === 'visual' ? previewChannel.value : '', elapsed.value, hasAnchoredTiming.value, hasMarkerTiming.value] as const,
+	([channelId, elapsedMs, anchored, markers], previous, onCleanup) => {
 		previewMetadata.value = undefined;
 		previewMetadataLoading.value = Boolean(channelId);
 		previewMetadataFailed.value = false;
@@ -131,6 +134,9 @@ watch(
 		const query = new URLSearchParams({ channelId, elapsedMs: String(elapsedMs) });
 		if (anchored) {
 			query.set('timing', 'true');
+		}
+		if (markers) {
+			query.set('markers', 'true');
 		}
 		const load = async (): Promise<void> => {
 			try {

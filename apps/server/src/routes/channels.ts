@@ -9,6 +9,7 @@ import {
 	channelCreateSchema,
 	channelUpdateSchema,
 	externalChannelLogoUrl,
+	introCreditSkippingChanged,
 	managedChannelLogoId,
 	managedChannelLogoUri,
 } from '@moirai/shared';
@@ -135,6 +136,9 @@ export function registerChannelRoutes(
 		}
 
 		publishChannelChange(channel.id, 'updated');
+		if (introCreditSkippingChanged(current.introCreditSkipping, channel.introCreditSkipping)) {
+			events.publish({ type: 'scheduling.changed', data: { entity: 'assignment', change: 'updated', id: channel.id } });
+		}
 		return channel;
 	});
 	// Managed logo retrieval, validation, and removal.

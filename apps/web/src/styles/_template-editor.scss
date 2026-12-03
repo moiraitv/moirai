@@ -365,6 +365,15 @@
 	padding: 20px 22px;
 }
 
+.slot-inspector {
+	display: grid;
+	gap: var(--space-4);
+
+	> fieldset {
+		margin: 0;
+	}
+}
+
 .template-panel-heading {
 	display: flex;
 	align-items: center;
@@ -567,7 +576,6 @@
 }
 
 .slot-advanced {
-	margin-top: 20px;
 	overflow: hidden;
 	border: 1px solid var(--line);
 	border-radius: var(--radius-control);
@@ -611,13 +619,13 @@
 	transform: rotate(180deg);
 }
 
-.slot-advanced .animated-disclosure-content {
+.slot-advanced > .animated-disclosure-content {
 	padding: 18px 16px 16px;
 	display: grid;
-	gap: 18px;
+	gap: var(--space-4);
 }
 
-.slot-advanced .animated-disclosure-content > fieldset {
+.slot-advanced > .animated-disclosure-content > fieldset {
 	margin: 0;
 }
 
@@ -929,8 +937,13 @@
 	overflow: auto;
 }
 
-.template-workspace .resource-usage-main > .graphics-assignment {
-	margin-block-start: 0;
+.template-workspace .scheduling-workspace-scroll > .resource-usage-layout > .resource-usage-main {
+	row-gap: var(--space-6);
+}
+
+.template-defaults {
+	display: grid;
+	gap: var(--space-4);
 }
 
 .scheduling-workspace-content > .channel-schedule-toolbar {
@@ -1135,4 +1148,18 @@
 	color: var(--muted);
 	font-size: 0.8rem;
 	line-height: 1.5;
+}
+
+.slot-playback-settings {
+	gap: var(--space-4);
+	margin-block-end: 0;
+
+	> .form-disclosure {
+		grid-column: 1 / -1;
+	}
+}
+
+:is(.template-defaults, .slot-playback-settings) > .form-disclosure {
+	margin-block-start: 0;
+	border-width: 0;
 }

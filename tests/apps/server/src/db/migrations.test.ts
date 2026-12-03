@@ -4,13 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
-import { CAMERA_PASSTHROUGH_ENCODING_PROFILE, channelCreateSchema } from '@moirai/shared';
+import { CAMERA_PASSTHROUGH_ENCODING_PROFILE, SECONDS_PER_SCHEDULING_DAY, channelCreateSchema, scheduleTemplateCreateSchema, segmentFadePresetIds } from '@moirai/shared';
 import { createDatabase } from '@server/db/index.js';
 import { Repository } from '@server/repository/index.js';
 import { materializeScheduleGuide, readCommittedChannelScheduleGuide } from '@server/guide/schedule-guide.js';
 import { buildEtvPlayoutFiles } from '@server/playback/playout-output.js';
 import { applyPendingMigrations } from '@server/db/migrations.js';
 import { TimelineMaterializer } from '@server/scheduling/timeline-materializer.js';
+import { inputFingerprint } from '@server/scheduling/input-fingerprint.js';
 
 interface MigrationJournalEntry {
 	idx: number;
@@ -116,7 +117,8 @@ async function seedLegacyRecovery(
 
 		// Keep historical schema and migration markers intact, copying dependencies before consumers.
 		for (const table of ['libraries', 'media_items', 'scheduling_programs', 'channels',
-			'channel_schedules', 'selection_states', 'timeline_materializations', 'materialized_timeline_segments']) {
+			'schedule_templates', 'schedule_slots', 'schedule_boundaries', 'channel_schedules',
+			'selection_states', 'timeline_materializations', 'materialized_timeline_segments']) {
 			const columns = (legacy.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>)
 				.map(column => `"${column.name}"`);
 			const rows = fixture.sqlite.prepare(`SELECT ${columns.join(',')} FROM "${table}"`).all() as Array<Record<string, unknown>>;
@@ -1094,7 +1096,7 @@ it.each([false, true])('repairs only elapsed subsecond prefixes without changing
 			expect(repair.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 		}
 		expect(sqlite.prepare("SELECT * FROM materialized_timeline_segments WHERE role = 'primary' ORDER BY id").all())
-			.toEqual(originalSegments.map(segment => ({ ...segment, filler_preset_id: null, external_source_type: null })));
+			.toEqual(originalSegments.map(segment => ({ ...segment, filler_preset_id: null, external_source_type: null, transition_edges: null })));
 		expect(sqlite.prepare('SELECT * FROM selection_states ORDER BY consumer_key').all()).toEqual(originalStates);
 		expect(sqlite.prepare('SELECT * FROM channel_schedules ORDER BY channel_id').all()).toEqual(originalSchedules);
 		for (const original of originalStatuses) {
@@ -1281,4 +1283,108 @@ it('upgrades saved source types and channel assignments to support editing in pl
 		expect(await repository.externalMediaSource(programId, 'http-file')).toBe(sourceUrl);
 		expect(repository.listExternalSourceCutovers()).toMatchObject([{ channelId }]);
 	}, true);
+});
+
+it('upgrades existing template slots with intro and credit skipping disabled', async () => {
+	await upgradeFrom('0054_custom_graphics_thumbnails', sqlite => {
+		insertScheduleFoundation(sqlite);
+		sqlite.prepare(`INSERT INTO schedule_slots (id, template_id, position, start_seconds, program_id,
+			state_scope, start_eligibility, filler) VALUES ('marker-slot', 'template', 0, 300, 'program', 'persistent',
+			'{"type":"require-fit"}', '{"mode":"inherit"}')`).run();
+	}, sqlite => {
+		expect(sqlite.prepare("SELECT program_id, start_seconds, skip_intro, skip_credits FROM schedule_slots WHERE id = 'marker-slot'").get())
+			.toEqual({ program_id: 'program', start_seconds: 300, skip_intro: 0, skip_credits: 0 });
+	});
+});
+
+it('migrates enabled slot flags to Skip and leaves disabled flags inherited', async () => {
+	await upgradeFrom('0055_intro_credit_markers', sqlite => {
+		insertScheduleFoundation(sqlite);
+		const insert = sqlite.prepare(`INSERT INTO schedule_slots (id, template_id, position, start_seconds, program_id,
+			state_scope, start_eligibility, filler, skip_intro, skip_credits)
+			VALUES (?, 'template', ?, ?, 'program', 'persistent', '{"type":"require-fit"}', '{"mode":"inherit"}', ?, ?)`);
+		insert.run('intro-only', 0, 0, 1, 0);
+		insert.run('credit-only', 1, 120, 0, 1);
+		insert.run('both', 2, 240, 1, 1);
+		insert.run('neither', 3, 360, 0, 0);
+	}, (sqlite, database) => {
+		const rows = sqlite.prepare(`SELECT id, skip_intro AS intro, skip_credits AS credits,
+			intro_credit_skipping AS policy FROM schedule_slots ORDER BY position`).all();
+		expect(rows).toEqual([
+			{ id: 'intro-only', intro: 1, credits: 0, policy: '{"intro":"skip"}' },
+			{ id: 'credit-only', intro: 0, credits: 1, policy: '{"credits":"skip"}' },
+			{ id: 'both', intro: 1, credits: 1, policy: '{"intro":"skip","credits":"skip"}' },
+			{ id: 'neither', intro: 0, credits: 0, policy: null },
+		]);
+		return new Repository(database.db).listScheduleTemplates().then(([template]) => {
+			expect(template?.slots.map(slot => slot.introCreditSkipping)).toEqual([
+				{ intro: 'skip' }, { credits: 'skip' }, { intro: 'skip', credits: 'skip' }, undefined,
+			]);
+		});
+	});
+});
+
+it('adds inherited filler defaults to existing Templates and preserves authored slot transitions', async () => {
+	await upgradeFrom('0057_segment_transitions', sqlite => {
+		insertScheduleFoundation(sqlite);
+		sqlite.prepare(`INSERT INTO schedule_slots (id, template_id, position, start_seconds, program_id,
+			state_scope, start_eligibility, filler, filler_transitions)
+			VALUES ('slot', 'template', 0, 0, 'program', 'persistent', '{"type":"require-fit"}', '{"mode":"inherit"}', ?)`)
+			.run(JSON.stringify(segmentFadePresetIds));
+	}, async (_sqlite, database) => {
+		const [template] = await new Repository(database.db).listScheduleTemplates();
+		expect(template?.fillerTransitions).toBeUndefined();
+		expect(template?.slots[0]?.fillerTransitions).toEqual(segmentFadePresetIds);
+	});
+});
+
+it('keeps a committed template schedule ready on upgrade when filler transitions are unset', async () => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(new Date('2026-01-05T12:00:00Z'));
+	let channelId: string;
+	let checkpoint: NonNullable<Awaited<ReturnType<Repository['getTimelineMaterialization']>>>;
+	try {
+		await upgradeFrom('0054_custom_graphics_thumbnails', async sqlite => {
+			await seedLegacyRecovery(sqlite, async database => {
+				const repository = new Repository(database.db);
+				const channel = await repository.createChannel(channelCreateSchema.parse({ number: '1', name: 'Legacy schedule' }));
+				channelId = channel.id;
+				const slotId = '00000000-0000-4000-8000-000000000001';
+				const template = await repository.createScheduleTemplate(scheduleTemplateCreateSchema.parse({
+					name: 'Daily', slots: [{ id: slotId, startSeconds: 0, programId: null, filler: { mode: 'disabled' } }],
+					boundaries: [{ id: '00000000-0000-4000-8000-000000000002', leftSlotId: slotId, rightSlotId: slotId,
+						targetSeconds: SECONDS_PER_SCHEDULING_DAY }],
+				}));
+				await repository.setChannelSchedule(channelId, { defaultTemplateId: template.id, layers: [], defaultFiller: null });
+				await new TimelineMaterializer(repository, { publish() {} }, 'UTC', undefined, undefined, 1).runNow();
+				const committed = (await repository.getTimelineMaterialization(channelId))!;
+				expect(committed.health).toBe('ready');
+
+				// The old reader had no filler transition keys on the template or its slots.
+				const [legacy] = await repository.listScheduleTemplates([template.id]);
+				delete legacy!.fillerTransitions;
+				for (const slot of legacy!.slots) {
+					delete slot.fillerTransitions;
+				}
+				const [schedule] = await repository.listChannelSchedules();
+				const fingerprint = inputFingerprint(schedule!, [legacy!], [], await repository.getSchedulingCatalog([]));
+				database.sqlite.prepare('UPDATE timeline_materializations SET input_fingerprint = ? WHERE channel_id = ?')
+					.run(fingerprint, channelId);
+				checkpoint = { ...committed, inputFingerprint: fingerprint };
+			});
+		}, async (_sqlite, database) => {
+			const repository = new Repository(database.db);
+			const materializer = new TimelineMaterializer(repository, { publish() {} }, 'UTC', undefined, undefined, 1);
+			await materializer.runNow();
+			expect(await repository.getTimelineMaterialization(channelId)).toEqual(checkpoint);
+
+			const [template] = await repository.listScheduleTemplates();
+			await repository.updateScheduleTemplate(template!.id, { fillerTransitions: { leave: null, enter: segmentFadePresetIds.enter } });
+			await materializer.runNow(true);
+			expect(await repository.getTimelineMaterialization(channelId)).toMatchObject({ health: 'pending' });
+		});
+	}
+	finally {
+		vi.useRealTimers();
+	}
 });

@@ -1,3 +1,6 @@
+import { scheduleTemplateFromRows } from './schedule-template-record.js';
+import { normalizeSlotSkipping } from './slot-skipping.js';
+import { normalizeIntroCreditSkipping, normalizeSegmentTransitions } from '@moirai/shared';
 import { GraphicsRepository } from './graphics.js';
 import { FillerPresetRepository } from './filler-presets.js';
 import { templatePlaybackInput } from '../scheduling/template-playback.js';
@@ -137,6 +140,9 @@ export class SchedulingConfigurationRepository {
 		validateCreditReference(this.db, input.config.subtitlePreferences);
 		const timestamp = currentTimestamp();
 		const config = normalizeContentExclusions(this.normalizeCollectionAdditionOrder(null, input.config));
+		if (config.type !== 'external-media') {
+			config.introCreditSkipping = normalizeIntroCreditSkipping(config.introCreditSkipping);
+		}
 		if ((config.type === 'external-media') !== (sourceUrl !== undefined)) {
 			throw new SchedulingValidationError('A source URL is required for External Media Programs only');
 		}
@@ -162,7 +168,9 @@ export class SchedulingConfigurationRepository {
 		}
 
 		this.db.transaction(tx => {
-			new GraphicsRepository(tx).validateAssignments([config.graphicsAssignment]);
+			const graphics = new GraphicsRepository(tx);
+			graphics.validateAssignments([config.graphicsAssignment]);
+			graphics.validateTransitions([config.introCreditSkipping?.transitions]);
 			if (config.type === 'external-media') {
 				validateExternalResolver(tx, config.resolverId);
 			}
@@ -317,6 +325,9 @@ export class SchedulingConfigurationRepository {
 		const config = input.config
 			? normalizeContentExclusions(this.normalizeCollectionAdditionOrder(current.config, input.config))
 			: current.config;
+		if (input.config && config.type !== 'external-media') {
+			config.introCreditSkipping = normalizeIntroCreditSkipping(input.config.introCreditSkipping ?? current.config.introCreditSkipping);
+		}
 		if (sourceUrl !== undefined && config.type !== 'external-media') {
 			throw new SchedulingValidationError('Only External Media Programs accept a source URL');
 		}
@@ -356,7 +367,9 @@ export class SchedulingConfigurationRepository {
 				THEN json_set(${JSON.stringify(storedConfig)}, '$.metadata', json_extract(${schedulingPrograms.config}, '$.metadata'))
 				ELSE ${JSON.stringify(storedConfig)} END` : { ...storedConfig, metadata: input.metadata };
 		return this.db.transaction(tx => {
-			new GraphicsRepository(tx).validateAssignments([config.graphicsAssignment]);
+			const graphics = new GraphicsRepository(tx);
+			graphics.validateAssignments([config.graphicsAssignment]);
+			graphics.validateTransitions([config.introCreditSkipping?.transitions]);
 			const external = config.type === 'external-media' && (input.config || sourceUrl !== undefined)
 				? prepareExternalProgramUpdate(tx, id, input.config ? config.sourceType : undefined, sourceUrl)
 				: { sourceTypeChanged: false };
@@ -601,46 +614,11 @@ export class SchedulingConfigurationRepository {
 			this.db.select().from(scheduleSlots).where(ids ? inArray(scheduleSlots.templateId, ids) : undefined).orderBy(asc(scheduleSlots.position)),
 			this.db.select().from(scheduleBoundaries).where(ids ? inArray(scheduleBoundaries.templateId, ids) : undefined).orderBy(asc(scheduleBoundaries.position)),
 		]);
-		return templates.map((template) => ({
-			id: template.id,
-			name: template.name,
-			period: template.period,
-			createdAt: template.createdAt,
-			updatedAt: template.updatedAt,
-			schedulingUpdatedAt: template.schedulingUpdatedAt ?? template.updatedAt,
-			defaultFiller: template.defaultFiller ?? null,
-			defaultMidRoll: template.defaultMidRoll ?? null,
-			defaultPreRoll: template.defaultPreRoll ?? null,
-			defaultPostRoll: template.defaultPostRoll ?? null,
-			graphicsAssignment: template.graphicsAssignment ?? undefined,
-			slots: slots
-				.filter((slot) => slot.templateId === template.id)
-				.map((slot) => ({
-					id: slot.id,
-					startSeconds: slot.startSeconds,
-					programId: slot.programId,
-					stateScope: slot.stateScope,
-					startEligibility: slot.startEligibility,
-					filler: slot.filler,
-					midRoll: slot.midRoll ?? { mode: 'inherit' },
-					preRoll: slot.preRoll ?? { mode: 'inherit' },
-					postRoll: slot.postRoll ?? { mode: 'inherit' },
-					graphicsAssignment: slot.graphicsAssignment ?? undefined,
-					guide: slot.guide,
-				})),
-			boundaries: boundaries
-				.filter((boundary) => boundary.templateId === template.id)
-				.map((boundary) => ({
-					id: boundary.id,
-					leftSlotId: boundary.leftSlotId,
-					rightSlotId: boundary.rightSlotId,
-					targetSeconds: boundary.targetSeconds,
-					policy: boundary.policy,
-					maxDriftSeconds: boundary.maxDriftSeconds,
-					fallback: boundary.fallback,
-					earlyStartMaxDriftSeconds: boundary.earlyStartMaxDriftSeconds,
-				})),
-		}));
+		return templates.map(template => scheduleTemplateFromRows(
+			template,
+			slots.filter(slot => slot.templateId === template.id),
+			boundaries.filter(boundary => boundary.templateId === template.id),
+		));
 	}
 
 	/** Return one authored daily schedule template. */
@@ -665,42 +643,7 @@ export class SchedulingConfigurationRepository {
 				.where(eq(scheduleBoundaries.templateId, id))
 				.orderBy(asc(scheduleBoundaries.position)),
 		]);
-		return {
-			id: template.id,
-			name: template.name,
-			period: template.period,
-			createdAt: template.createdAt,
-			updatedAt: template.updatedAt,
-			schedulingUpdatedAt: template.schedulingUpdatedAt ?? template.updatedAt,
-			defaultFiller: template.defaultFiller ?? null,
-			defaultMidRoll: template.defaultMidRoll ?? null,
-			defaultPreRoll: template.defaultPreRoll ?? null,
-			defaultPostRoll: template.defaultPostRoll ?? null,
-			graphicsAssignment: template.graphicsAssignment ?? undefined,
-			slots: slots.map((slot) => ({
-				id: slot.id,
-				startSeconds: slot.startSeconds,
-				programId: slot.programId,
-				stateScope: slot.stateScope,
-				startEligibility: slot.startEligibility,
-				filler: slot.filler,
-				midRoll: slot.midRoll ?? { mode: 'inherit' },
-				preRoll: slot.preRoll ?? { mode: 'inherit' },
-				postRoll: slot.postRoll ?? { mode: 'inherit' },
-				graphicsAssignment: slot.graphicsAssignment ?? undefined,
-				guide: slot.guide,
-			})),
-			boundaries: boundaries.map((boundary) => ({
-				id: boundary.id,
-				leftSlotId: boundary.leftSlotId,
-				rightSlotId: boundary.rightSlotId,
-				targetSeconds: boundary.targetSeconds,
-				policy: boundary.policy,
-				maxDriftSeconds: boundary.maxDriftSeconds,
-				fallback: boundary.fallback,
-				earlyStartMaxDriftSeconds: boundary.earlyStartMaxDriftSeconds,
-			})),
-		};
+		return scheduleTemplateFromRows(template, slots, boundaries);
 	}
 
 	/** Persist a new daily schedule template. */
@@ -721,7 +664,10 @@ export class SchedulingConfigurationRepository {
 		}
 
 		this.db.transaction((tx) => {
-			new GraphicsRepository(tx).validateAssignments([input.graphicsAssignment, ...input.slots.map(slot => slot.graphicsAssignment)]);
+			const graphics = new GraphicsRepository(tx);
+			graphics.validateAssignments([input.graphicsAssignment, ...input.slots.map(slot => slot.graphicsAssignment)]);
+			graphics.validateTransitions([input.introCreditSkipping?.transitions, input.fillerTransitions,
+				...input.slots.flatMap(slot => [slot.introCreditSkipping?.transitions, slot.fillerTransitions])]);
 			tx.insert(scheduleTemplates)
 				.values({
 					id,
@@ -732,7 +678,9 @@ export class SchedulingConfigurationRepository {
 					defaultMidRoll: input.defaultMidRoll ?? null,
 					defaultPreRoll: input.defaultPreRoll ?? null,
 					defaultPostRoll: input.defaultPostRoll ?? null,
+					fillerTransitions: normalizeSegmentTransitions(input.fillerTransitions) ?? null,
 					graphicsAssignment: input.graphicsAssignment ?? null,
+					introCreditSkipping: normalizeIntroCreditSkipping(input.introCreditSkipping) ?? null,
 					createdAt: timestamp,
 					updatedAt: timestamp,
 				})
@@ -741,7 +689,7 @@ export class SchedulingConfigurationRepository {
 				.values(
 					[...input.slots]
 						.sort((a, b) => a.startSeconds - b.startSeconds)
-						.map((slot, position) => ({ ...slot, templateId: id, position })),
+						.map((slot, position) => ({ ...normalizeSlotSkipping(slot), templateId: id, position })),
 				)
 				.run();
 			tx.insert(scheduleBoundaries)
@@ -772,11 +720,18 @@ export class SchedulingConfigurationRepository {
 			defaultMidRoll: current.defaultMidRoll ?? null,
 			defaultPreRoll: current.defaultPreRoll ?? null,
 			defaultPostRoll: current.defaultPostRoll ?? null,
+			fillerTransitions: current.fillerTransitions,
 			graphicsAssignment: current.graphicsAssignment ?? undefined,
+			introCreditSkipping: current.introCreditSkipping,
 			slots: current.slots,
 			boundaries: current.boundaries,
 		};
-		const updated = { ...currentInput, ...input } as ScheduleTemplateCreate;
+		const updated = { ...currentInput, ...input,
+			fillerTransitions: normalizeSegmentTransitions(input.fillerTransitions ?? current.fillerTransitions) } as ScheduleTemplateCreate;
+		if (input.slots) {
+			const previous = new Map(current.slots.map(slot => [slot.id, slot]));
+			updated.slots = input.slots.map(slot => normalizeSlotSkipping(slot, previous.get(slot.id)));
+		}
 		validateTemplate(updated, await this.listPrograms());
 		new FillerPresetRepository(this.db).validateAssignments([updated]);
 		await this.assertTemplateIdentitiesAvailable(id, updated);
@@ -796,7 +751,10 @@ export class SchedulingConfigurationRepository {
 		const nextPlaybackInput = JSON.parse(JSON.stringify(templatePlaybackInput(updated)));
 		const guideOnly = stableJsonFingerprint(priorPlaybackInput) === stableJsonFingerprint(nextPlaybackInput);
 		this.db.transaction((tx) => {
-			new GraphicsRepository(tx).validateAssignments([updated.graphicsAssignment, ...updated.slots.map(slot => slot.graphicsAssignment)]);
+			const graphics = new GraphicsRepository(tx);
+			graphics.validateAssignments([updated.graphicsAssignment, ...updated.slots.map(slot => slot.graphicsAssignment)]);
+			graphics.validateTransitions([updated.introCreditSkipping?.transitions, updated.fillerTransitions,
+				...updated.slots.flatMap(slot => [slot.introCreditSkipping?.transitions, slot.fillerTransitions])]);
 			tx.update(scheduleTemplates)
 				.set({
 					name: updated.name,
@@ -807,7 +765,9 @@ export class SchedulingConfigurationRepository {
 					defaultMidRoll: updated.defaultMidRoll ?? null,
 					defaultPreRoll: updated.defaultPreRoll ?? null,
 					defaultPostRoll: updated.defaultPostRoll ?? null,
+					fillerTransitions: updated.fillerTransitions ?? null,
 					graphicsAssignment: updated.graphicsAssignment ?? null,
+					introCreditSkipping: normalizeIntroCreditSkipping(updated.introCreditSkipping) ?? null,
 					updatedAt,
 				})
 				.where(eq(scheduleTemplates.id, id))
@@ -948,10 +908,15 @@ export class SchedulingConfigurationRepository {
 		new FillerPresetRepository(this.db).validateAssignments([], [config]);
 		await this.assertLayerIdentitiesAvailable(channelId, config.layers.map((layer) => layer.id));
 		const current = await this.getChannelSchedule(channelId);
-		config = { ...config, generationSeed: current?.generationSeed };
+		config = { ...config, generationSeed: current?.generationSeed,
+			introCreditSkipping: normalizeIntroCreditSkipping(config.introCreditSkipping ?? current?.introCreditSkipping),
+			fillerTransitions: normalizeSegmentTransitions(config.fillerTransitions ?? current?.fillerTransitions),
+			fallbackFillerTransitions: normalizeSegmentTransitions(config.fallbackFillerTransitions ?? current?.fallbackFillerTransitions) };
 		const timestamp = currentTimestamp();
 		this.db.transaction((tx) => {
-			new GraphicsRepository(tx).validateAssignments([config.graphicsAssignment]);
+			const graphics = new GraphicsRepository(tx);
+			graphics.validateAssignments([config.graphicsAssignment]);
+			graphics.validateTransitions([config.introCreditSkipping?.transitions, config.fillerTransitions, config.fallbackFillerTransitions]);
 			tx.insert(channelSchedules)
 				.values({
 					channelId,
@@ -1109,6 +1074,9 @@ export class SchedulingConfigurationRepository {
 					defaultPreRoll: current?.defaultPreRoll ?? null,
 					defaultPostRoll: current?.defaultPostRoll ?? null,
 					graphicsAssignment: current?.graphicsAssignment,
+					introCreditSkipping: current?.introCreditSkipping,
+					fillerTransitions: current?.fillerTransitions,
+					fallbackFillerTransitions: current?.fallbackFillerTransitions,
 					defaultTailFiller: current?.defaultTailFiller ?? null,
 				};
 				tx.insert(channelSchedules)

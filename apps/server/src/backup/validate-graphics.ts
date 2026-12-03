@@ -37,6 +37,7 @@ export async function validateGraphicsBackup(config: BackupPaths, staging: strin
 			}
 		}
 		repository.validateAssignments(repository.assignments().values());
+		repository.validateTransitions(repository.transitionAssignments());
 		const registered = assets.filter(asset => !asset.protected).map(asset => graphicsAssetSchema.parse(asset));
 		const files = new Set(registered.map(asset => `${asset.id}.${asset.format}`));
 		const archived = await readdir(path.join(staging, 'graphics-assets')).catch((error: NodeJS.ErrnoException) => {

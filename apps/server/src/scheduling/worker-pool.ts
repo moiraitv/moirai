@@ -1,10 +1,12 @@
 import { PlayoutPreparationReader, type PlayoutReadRequest, type PlayoutPreparation, type PreparedPlayoutDocuments } from '../playback/playout-preparation.js';
 import { buildEtvPlayoutFiles } from '../playback/playout-output.js';
+import type { MarkerDemand, MarkerRequests } from './marker-spans.js';
 import type { JobTimings } from './job-timing.js';
 import type { ResponsivenessMonitor } from '../operations/responsiveness.js';
 import type { LiveEventInput } from '@moirai/shared';
 import { DatabaseJobReader, type DatabaseReadRequest, type DatabaseReadResult } from './database-jobs.js';
 import type { MaterializationWrite, MaterializationWriter } from './materialization-writes.js';
+import type { ScheduleActivity, ScheduleChannelActivity } from './activity.js';
 import { consumeRead, type SharedRead } from './shared-read.js';
 import { CommittedGuideUnavailableError, CommittedGuideRangeError, GuideMaterializationLimitError } from '../guide/schedule-guide.js';
 import { DuplicateTvgIdError } from '../guide/epg.js';
@@ -38,7 +40,9 @@ type JobInput = { kind: 'generate'; input: GenerateTimelineInput }
 	| { kind: 'read'; input: { request: DatabaseReadRequest; revision: string } }
 	| { kind: 'playout-read'; input: { request: PlayoutReadRequest; revision: string } }
 	| { kind: 'playout'; input: Parameters<typeof buildEtvPlayoutFiles> }
-	| { kind: 'materialize'; input: { timeZone: string; revision: string; guideDays: number; excluded: string[] } };
+	| { kind: 'materialize'; input: {
+		timeZone: string; revision: string; guideDays: number; excluded: string[]; resolveMarkers: boolean; observeActivity: boolean;
+	} };
 
 /** Main-connection fallback and invalidation source for database-backed preview jobs. */
 interface PreviewContext {
@@ -62,6 +66,9 @@ interface Job {
 	finish?: (() => void) | undefined;
 	write?: MaterializationWriter;
 	event?: (event: LiveEventInput) => void;
+	activity?: ScheduleActivity;
+	requestMarkers?: MarkerRequests;
+	markerWait?: AbortController;
 }
 
 /** Worker thread and the single generation job currently assigned to it. */
@@ -228,9 +235,41 @@ export class SchedulingWorkerPool {
 	}
 
 	/** Keep the complete background preparation pass off-thread and acknowledge ordered writes. */
-	materialize(timeZone: string, write: MaterializationWriter, event: (event: LiveEventInput) => void, guideDays = XMLTV_EPG_DAYS, excluded: string[] = []): Promise<boolean> {
+	materialize(
+		timeZone: string,
+		write: MaterializationWriter,
+		event: (event: LiveEventInput) => void,
+		guideDays = XMLTV_EPG_DAYS,
+		excluded: string[] = [],
+		requestMarkers?: MarkerRequests,
+		activity?: ScheduleActivity,
+	): Promise<boolean> {
 		const revision = `${this.previewContext!.repository.schedulingCatalogRevision}:${this.readRevision}`;
-		return this.enqueue<boolean>({ kind: 'materialize', input: { timeZone, revision, guideDays, excluded } }, undefined, { write, event });
+		const markerWait = new AbortController();
+		let markerDeadline: number | undefined;
+		const resolve = requestMarkers && (async (demand: MarkerDemand[], requestedWaitMs: number) => {
+			const live = markerWait.signal.aborted || this.queue.some(job => job.live) || this.slots.some(slot => slot.job?.live);
+			const now = performance.now();
+			if (!live && this.workerCount > 1 && requestedWaitMs > 0) {
+				markerDeadline ??= now + 1_000;
+			}
+			const waitMs = live ? 0 : Math.max(0, Math.min(requestedWaitMs, (markerDeadline ?? now) - now));
+			return requestMarkers(demand, waitMs, markerWait.signal);
+		});
+		return this.enqueue<boolean>(
+			{ kind: 'materialize', input: {
+				timeZone, revision, guideDays, excluded, resolveMarkers: Boolean(resolve), observeActivity: Boolean(activity),
+			} },
+			undefined,
+			{ write, event, ...(activity ? { activity } : {}), ...(resolve ? { requestMarkers: resolve, markerWait } : {}) },
+		).finally(() => markerWait.abort());
+	}
+
+	/** Release optional materialization waits when a live tune needs timeline coverage. */
+	releaseMarkerWaits(): void {
+		for (const job of [...this.queue, ...this.slots.map(slot => slot.job)]) {
+			job?.markerWait?.abort();
+		}
 	}
 
 	constructor(
@@ -314,6 +353,7 @@ export class SchedulingWorkerPool {
 
 	/** Promote queued work and shorten optional label preparation already running for a live tune. */
 	promotePlayout(channelId: string): void {
+		this.releaseMarkerWaits();
 		for (const job of this.queue) {
 			if ((job.task.kind === 'playout-read' && job.task.input.request.channelId === channelId)
 				|| (job.task.kind === 'playout' && job.task.input[0].some(channel => channel.id === channelId))) {
@@ -348,7 +388,7 @@ export class SchedulingWorkerPool {
 	private enqueue<T>(
 		task: JobInput,
 		signal?: AbortSignal,
-		callbacks: Pick<Job, 'write' | 'event' | 'prewarm'> = {},
+		callbacks: Pick<Job, 'write' | 'event' | 'activity' | 'prewarm' | 'requestMarkers' | 'markerWait'> = {},
 		live = false,
 	): Promise<T> {
 		if (this.closing) {
@@ -360,6 +400,9 @@ export class SchedulingWorkerPool {
 			throw new SchedulingQueueFullError(admissionLimit);
 		}
 
+		if (live) {
+			this.releaseMarkerWaits();
+		}
 		this.ensureWorkers();
 		return new Promise<T>((resolve, reject) => {
 			const job: Job = { id: this.nextId++, task, resolve: (value) => resolve(value as T), reject,
@@ -375,6 +418,7 @@ export class SchedulingWorkerPool {
 			};
 			job.cleanup = () => signal?.removeEventListener('abort', abort);
 			this.queue.push(job);
+			job.activity?.({ phase: 'waiting' });
 			signal?.addEventListener('abort', abort, { once: true });
 			if (signal?.aborted) {
 				abort();
@@ -434,7 +478,11 @@ export class SchedulingWorkerPool {
 				error?: SchedulingWorkerErrorPayload;
 				write?: MaterializationWrite;
 				event?: LiveEventInput;
+				activity?: ScheduleChannelActivity;
 				writeId?: number;
+				requestId?: number;
+				demand?: MarkerDemand[];
+				waitMs?: number;
 				timings?: JobTimings;
 			}) => {
 				const job = slot.job;
@@ -442,8 +490,20 @@ export class SchedulingWorkerPool {
 					return;
 				}
 
+				if (message.demand) {
+					void (job.requestMarkers?.(message.demand, message.waitMs ?? 0) ?? Promise.resolve(false)).catch(() => false).then(changed => {
+						if (slot.job === job) {
+							worker.postMessage({ id: job.id, kind: 'marker-result', requestId: message.requestId, changed });
+						}
+					});
+					return;
+				}
 				if (message.event) {
 					job.event?.(message.event);
+					return;
+				}
+				if (message.activity) {
+					job.activity?.(message.activity);
 					return;
 				}
 				if (message.write) {
@@ -456,9 +516,9 @@ export class SchedulingWorkerPool {
 							finish?.();
 						}
 					}).then(() => {
-						worker.postMessage({ kind: 'write-result', writeId: message.writeId });
+						worker.postMessage({ id: job.id, kind: 'write-result', writeId: message.writeId });
 					}, (error: Error) => {
-						worker.postMessage({ kind: 'write-result', writeId: message.writeId,
+						worker.postMessage({ id: job.id, kind: 'write-result', writeId: message.writeId,
 							error: { name: error instanceof StaleSemanticDecisionError ? 'StaleSemanticDecisionError' : error.name, message: error.message } });
 					});
 					return;
@@ -528,6 +588,7 @@ export class SchedulingWorkerPool {
 			job.finish = this.previewContext?.responsiveness?.begin(`worker.${job.task.kind}`);
 			this.interactiveStreak = job.background ? 0 : this.interactiveStreak + 1;
 			slot.job = job;
+			job.activity?.({ phase: 'checking' });
 			if (job.task.kind === 'playout-read') {
 				const request = job.task.input.request;
 				job.task.input.request = {

@@ -1,9 +1,13 @@
 import { ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS, ETV_PLAYOUT_VERSION, toEtvPlayout } from '@ersatztv-source/index.js';
 import { Temporal } from '@js-temporal/polyfill';
 import { LIVE_EVENT_PROTOCOL_VERSION, channelCreateSchema, graphicsDocumentSchema, playbackSettingsSchema, type Channel, type ScheduleGuide, type LiveEventInput, type TimelineSegment } from '@moirai/shared';
+import { createDatabase } from '@server/db/index.js';
 import * as graphicsPlayout from '@server/graphics/playout.js';
+import { preparePlayoutGraphicsLabels } from '@server/graphics/segments.js';
 import { openGraphicsWeather, type GraphicsWeather } from '@server/graphics/weather.js';
 import * as scheduleGuide from '@server/guide/schedule-guide.js';
+import { MarkerProviders } from '@server/media/intro-credit-markers/providers.js';
+import { IntroCreditMarkerService } from '@server/media/intro-credit-markers/service.js';
 import * as mediaStreams from '@server/playback/audio-selection.js';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, mkdtemp, rm, symlink, writeFile, readFile, readdir, stat, chmod } from 'node:fs/promises';
@@ -15,10 +19,11 @@ import type { FallbackFillerStore } from '@server/playback/fallback-filler-store
 import { EMPTY_RTSP_GRAPHICS_REVISION, verifyExternalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
 import { buildEtvPlayoutFiles, playoutItems } from '@server/playback/playout-output.js';
 import type { PlayoutReadRequest } from '@server/playback/playout-preparation.js';
+import { PLAYOUT_FILENAME } from '@server/playback/playout-publisher.js';
 import { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
 import { PLAYOUT_READER_GRACE_MS, PLAYOUT_REFILL_MS } from '@server/playback/playout-window.js';
 import type { LiveEventPublisher } from '@server/operations/live-events.js';
-import type { Repository } from '@server/repository/index.js';
+import { Repository } from '@server/repository/index.js';
 import { SchedulingWorkerPool } from '@server/scheduling/worker-pool.js';
 import { WeatherDemandCoordinator, WEATHER_LEAD_MS, WEATHER_PREFETCH_MS } from '@server/weather/demand.js';
 import { WeatherKit } from '@server/weather/weatherkit.js';
@@ -98,6 +103,93 @@ it('reuses a healthy on-disk runway and refills on the deadline even with a long
 	}
 	finally {
 		await synchronizer.close();
+		vi.useRealTimers();
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+it('publishes video before detection and adds intro graphics at the next retry with skipping off', async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-playout-markers-'));
+	const database = createDatabase(':memory:', 'drizzle');
+	const repository = new Repository(database.db);
+	let release!: () => void;
+	const pending = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	const provider = vi.fn<typeof fetch>(async () => {
+		await pending;
+		return Response.json({ intro: { start_ms: 4000, end_ms: 15_000 } });
+	});
+	const markers = new IntroCreditMarkerService(repository.introCreditMarkers, async () => new Map(), 'ffmpeg', new MarkerProviders(provider));
+	const now = Date.parse('2026-11-25T12:00:00Z');
+	let synchronizer: PlayoutSynchronizer | undefined;
+	vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+	vi.setSystemTime(now);
+	try {
+		const mediaItemId = randomUUID();
+		database.sqlite.exec("INSERT INTO libraries (id, name, type_key, source_type, source_config) VALUES ('movies', 'Movies', 'movies', 'on-disk', '{}')");
+		database.sqlite.prepare(`INSERT INTO media_items (id, library_id, stable_key, kind, title, sort_title, relative_path, playback_path,
+			metadata_status, metadata, fingerprint, duration_milliseconds, external_ids) VALUES (?, 'movies', 'feature', 'movie', 'Feature',
+			'Feature', 'feature.mp4', '/media/feature.mp4', 'complete', '{}', 'fixture', 100000, '[{"provider":"imdb","value":"tt0123456"}]')`).run(mediaItemId);
+		const preset = repository.graphics.save({ name: 'On the intro', yaml: JSON.stringify({ version: 1, layers: [{
+			id: randomUUID(), kind: 'shape', anchor: 'top_left', horizontalMargin: 0, verticalMargin: 0, opacity: 100, withinSource: false,
+			shape: { primitive: 'rectangle', width: 120, height: 80, radius: 0, fill: '#FFFFFF', stroke: '#FFFFFF', strokeWidth: 0 },
+			timing: { mode: 'once', anchor: 'intro-start', phase: 1000, fade: 500, hold: 4000 },
+		}] }) });
+		const channel = await repository.createChannel(channelCreateSchema.parse({ name: 'Marker Graphics', number: '1',
+			graphicsPresetId: preset.id, introCreditSkipping: { intro: 'play', credits: 'play' } }));
+		const segment: TimelineSegment = { id: randomUUID(), channelId: channel.id, scheduleLayerId: null,
+			templateId: randomUUID(), slotId: randomUUID(), programId: null, mediaItemId, role: 'primary', title: 'Feature', playbackPath: '/media/feature.mp4',
+			start: new Date(now + 180_000).toISOString(), finish: new Date(now + 280_000).toISOString(),
+			sourceStartSeconds: 0, sourceFinishSeconds: 100, truncated: false };
+		const guide = { timeZone: 'UTC', startDate: '2026-11-25', days: 3,
+			channels: [{ channelId: channel.id, preview: { segments: [segment] } }] } as ScheduleGuide;
+		const fallback = { path: '/fallback.mp4', durationMilliseconds: 60_000, hasAudio: false };
+		const fallbacks = new Map([[channel.id, fallback]]);
+		const read = async (request: PlayoutReadRequest) => request.kind === 'playout-preparation' ? {
+			channel, guide, programs: [], graphics: await preparePlayoutGraphicsLabels(repository, channel, [segment], 'UTC', 'http://localhost', 1000, undefined, request.window, null),
+		} : documentsFixture(buildEtvPlayoutFiles([channel], guide, fallbacks, undefined, undefined, undefined, undefined, request.window));
+		synchronizer = new PlayoutSynchronizer(
+			repository,
+			root,
+			'UTC',
+			3600,
+			async () => {},
+			{ resolve: async () => fallback, reconcileChannels: async () => {} } as unknown as FallbackFillerStore,
+			{ publish: vi.fn() },
+			loggerFixture(),
+			{ databaseBacked: true, playoutRevision: () => 'current', playoutRead: read } as unknown as SchedulingWorkerPool,
+		);
+		vi.spyOn(synchronizer.subtitles, 'prepare').mockResolvedValue(new Map());
+		synchronizer.requestGraphicsMarkers = vi.fn(demand => markers.request(demand, 0));
+		const folder = synchronizer.playoutFolder(channel.id);
+		const feature = async () => {
+			const file = path.join(folder, (await readdir(folder)).find(name => PLAYOUT_FILENAME.test(name))!);
+			return JSON.parse(await readFile(file, 'utf8')).items.find((item: { id: string }) => item.id.startsWith(segment.id));
+		};
+
+		synchronizer.start();
+		await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1));
+		expect(synchronizer.requestGraphicsMarkers).toHaveBeenCalledExactlyOnceWith([{ id: mediaItemId, kind: 'intro' }]);
+		const initial = await feature();
+		expect(Date.parse(initial.start)).toBe(Date.parse(segment.start));
+		expect(initial.source.source_type).toBe('local');
+		expect(initial.graphics).toBeUndefined();
+		expect(repository.introCreditMarkers.snapshot([mediaItemId])[mediaItemId]).toBeUndefined();
+
+		release();
+		await vi.waitFor(() => expect(repository.introCreditMarkers.snapshot([mediaItemId])[mediaItemId]?.intro).toEqual([{ start: 4, end: 15 }]));
+		await vi.advanceTimersByTimeAsync(60_000);
+		await vi.waitFor(async () => expect((await feature()).graphics).toEqual([
+			expect.objectContaining({ timing: expect.objectContaining({ clock: 'content', phase_offset_ms: 5000 }) }),
+		]));
+		expect(provider).toHaveBeenCalledTimes(1);
+	}
+	finally {
+		release();
+		await synchronizer?.close();
+		await markers.close();
+		database.close();
 		vi.useRealTimers();
 		await rm(root, { recursive: true, force: true });
 	}

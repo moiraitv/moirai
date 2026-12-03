@@ -123,6 +123,10 @@ The fallback labeled **If the next outgoing item cannot satisfy this boundary** 
 
 These settings work together with the ![](/icons/calendar-range.svg) Template's item-start rules and filler. An overrun allowance does not guarantee every item can start or that no gap will occur. Check the resolved handoff, not just the nominal times.
 
+## Set intro and credits behavior
+
+Select the base assignment and open **Intro and credits**. The choices apply to the whole Channel Schedule, including conditional assignments. Choose **Inherit** to follow the Channel, **Skip** to omit a marked section, or **Play** to keep it. The active Template, selected Program, and slot can override each choice. See [Skip intros and credits](/scheduling/templates#skip-intros-and-credits).
+
 ## Preview, save, and apply changes
 
 Use **Preview date** and **Refresh Now** to inspect the actual lineup. Test a date where the condition matches, one where it does not, and any overlap with a higher layer. For time-limited layers, inspect the entry and exit times as well as the content inside the window. Review dead-air warnings and other issues before saving.
@@ -146,12 +150,14 @@ In the base schedule inspector, use **Channel default filler** to choose filler 
 - **Post-Roll** plays after each item by default. Choose **Once per slot** to close a block at the scheduled handoff.
 - **Tail Filler** plays after the slot's main programming, within the time left before the next slot.
 
-Check the selected type's checkbox, then choose a **Preset** and **Source Program**. The preset sets how much filler to play; the Source Program chooses the clips. Uncheck the checkbox to remove that channel default. Manage presets under **Filler**; see [Filler presets](/filler/presets) for budgets and fitting, and [Mid-Roll break conditions](/filler/presets#mid-roll-break-conditions) for break conditions.
+The selected filler type’s settings appear in the panel below the cards. Check its checkbox, then choose a **Preset** and **Source Program**. The preset sets how much filler to play; the Source Program chooses the clips. Uncheck the checkbox to remove that channel default. Manage presets under **Filler**; see [Filler presets](/filler/presets) for budgets and fitting, and [Mid-Roll break conditions](/filler/presets#mid-roll-break-conditions) for break conditions.
 
 Each type inherits separately. A programmed slot uses its channel default when it inherits filler and its template has no default for that type. A slot override takes precedence over both defaults. The assignment’s frequency is inherited along with its preset and source. Disabling a type on a slot prevents that type from being inherited. If a conditional layer interrupts a block, each uninterrupted part gets its own intro and outro when both rolls are set to **Once per slot**.
 
+Below the selected filler type’s settings, use **Transitions for all filler types** to set **Segment Leave** and **Segment Enter** for pre-roll, mid-roll, post-roll, and tail filler. Templates and slots can inherit or override each side independently. The choices apply at the outer edges of each filler block.
+
 Active gaps in the illustration are filled; inactive gaps have dashed outlines. The 137-minute example movie uses the selected Mid-Roll's timed interval and conditions. Use the resolved schedule preview to check your actual media.
 
-**Channel fallback filler** is configured separately below the defaults. It covers gaps left after tail filler, including no-program intervals. Unchecking tail does not disable fallback. No-program intervals do not use pre-roll, mid-roll, or post-roll; channel tail retained from older settings can still cover them until you replace that assignment.
+**Channel fallback filler** is configured separately below the defaults. It covers gaps left after tail filler, including no-program intervals. When you enable it, its own **Segment Leave** and **Segment Enter** selectors set the transitions for those blocks. Unchecking tail does not disable fallback. No-program intervals do not use pre-roll, mid-roll, or post-roll; channel tail retained from older settings can still cover them until you replace that assignment.
 
 **Apply after current item** waits until the entire episode or movie, including its per-item pre-roll, mid-roll, and post-roll filler, finishes before applying a pending change. A slot outro already in progress also finishes before the change applies.

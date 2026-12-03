@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import GraphicsAssignmentEditor from '../graphics/GraphicsAssignmentEditor.vue';
+import SegmentTransitionSelectors from '../graphics/SegmentTransitionSelectors.vue';
+import IntroCreditSkippingEditor from '../IntroCreditSkippingEditor.vue';
 import { z } from 'zod';
 import { useResourceDraft } from '../../composables/useResourceDraft';
 import TailFillerEditor from '../schedules/TailFillerEditor.vue';
@@ -25,8 +27,11 @@ import {
 import {
 	DEFAULT_TEMPLATE_BOUNDARY_BEHAVIOR,
 	DEFAULT_TEMPLATE_START_ELIGIBILITY,
+	normalizeIntroCreditSkipping,
+	normalizeSegmentTransitions,
 	SECONDS_PER_SCHEDULING_DAY,
 	scheduleTemplateCreateSchema,
+	slotIntroCreditSkipping,
 	type ScheduleBoundary,
 	type ScheduleSlot,
 	type ScheduleTemplateCreate,
@@ -70,8 +75,9 @@ const props = withDefaults(
 	defineProps<{
 		embedded?: boolean;
 		templateId?: string | null;
+		channelId?: string | null;
 	}>(),
-	{ embedded: false, templateId: null },
+	{ embedded: false, templateId: null, channelId: null },
 );
 const emit = defineEmits<{
 	close: [];
@@ -79,6 +85,8 @@ const emit = defineEmits<{
 }>();
 
 const playbackProgressHelpId = useId();
+const selectedSlotHeadingId = useId();
+const templateDefaultsHeadingId = useId();
 const route = useRoute();
 const router = useRouter();
 const scheduling = useSchedulingStore();
@@ -160,7 +168,7 @@ const usedPrograms = computed(() => {
 	});
 });
 const isDirty = computed(() =>
-	draft.value ? guideArtwork.hasPending.value || JSON.stringify({ template: draft.value }) !== originalSnapshot.value : false);
+	draft.value ? guideArtwork.hasPending.value || snapshot() !== originalSnapshot.value : false);
 const hasPendingSave = computed(() => Boolean(draft.value) && (!editingId.value || isDirty.value));
 const retained = useResourceDraft({
 	kind: 'schedule-template', identity: () => editingId.value ?? 'new',
@@ -190,10 +198,12 @@ const previewDraftFingerprint = computed(() => {
 		id: draft.value.id,
 		period: draft.value.period,
 		defaultFiller: draft.value.defaultFiller,
+		fillerTransitions: draft.value.fillerTransitions,
 		defaultMidRoll: draft.value.defaultMidRoll,
 		defaultPreRoll: draft.value.defaultPreRoll,
 		defaultPostRoll: draft.value.defaultPostRoll,
 		graphicsAssignment: draft.value.graphicsAssignment,
+		introCreditSkipping: draft.value.introCreditSkipping,
 		slots: draft.value.slots,
 		boundaries: draft.value.boundaries,
 	});
@@ -253,9 +263,19 @@ function slotEnd(slot: ScheduleSlot): number {
 	);
 }
 
-/** Serialize the current draft for dirty-state comparison. */
+/** Compare effective overrides while retaining explicit inheritance values for saving. */
 function snapshot(): string {
-	return JSON.stringify({ template: draft.value });
+	const template = draft.value;
+	return JSON.stringify({ template: template && {
+		...template,
+		fillerTransitions: normalizeSegmentTransitions(template.fillerTransitions),
+		introCreditSkipping: normalizeIntroCreditSkipping(template.introCreditSkipping),
+		slots: template.slots.map(slot => ({
+			...slot,
+			fillerTransitions: normalizeSegmentTransitions(slot.fillerTransitions),
+			introCreditSkipping: normalizeIntroCreditSkipping(slotIntroCreditSkipping(slot)),
+		})),
+	} });
 }
 
 /** Clone an existing template or initialize a complete one-slot daily draft. */
@@ -648,10 +668,12 @@ function templatePayload(): ScheduleTemplateCreate | null {
 		name: draft.value.name,
 		period: draft.value.period,
 		defaultFiller: draft.value.defaultFiller,
+		fillerTransitions: draft.value.fillerTransitions,
 		defaultMidRoll: draft.value.defaultMidRoll,
 		defaultPreRoll: draft.value.defaultPreRoll,
 		defaultPostRoll: draft.value.defaultPostRoll,
 		graphicsAssignment: draft.value.graphicsAssignment,
+		introCreditSkipping: draft.value.introCreditSkipping,
 		slots: draft.value.slots,
 		boundaries: draft.value.boundaries,
 	};
@@ -797,6 +819,7 @@ async function generatePreview(revision: number): Promise<void> {
 	previewError.value = '';
 	try {
 		const input = timelineDraftPreviewSchema.parse({
+			channelId: props.channelId ?? undefined,
 			template: draft.value,
 			days: 1,
 		});
@@ -977,11 +1000,11 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 									@boundary-pointer-down="startBoundaryDrag"
 								/>
 
-								<section v-if="selectedSlot" class="slot-inspector editor-surface">
+								<section v-if="selectedSlot" class="slot-inspector editor-surface" :aria-labelledby="selectedSlotHeadingId">
 									<div class="slot-inspector-main">
 										<div class="template-panel-heading">
 											<div>
-												<p class="eyebrow">Selected slot</p>
+												<p :id="selectedSlotHeadingId" class="eyebrow">Selected slot</p>
 												<div class="selected-slot-title">
 													<h2>
 														{{ timeLabel(selectedSlot.startSeconds) }} –
@@ -1052,7 +1075,7 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 											<span>Advanced scheduling behavior</span>
 											<ChevronDown :size="17" aria-hidden="true" />
 										</template>
-										<div class="form-grid" data-testid="slot-playback-fields">
+										<div class="form-grid slot-playback-settings" data-testid="slot-playback-fields">
 											<div class="slot-playback-progress">
 												<label><span>Playback progress</span>
 													<select v-model="selectedSlot.stateScope" :aria-describedby="playbackProgressHelpId" @change="markChanged">
@@ -1092,6 +1115,12 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 													markChanged();
 												"
 											/></label>
+											<GraphicsAssignmentEditor v-model="selectedSlot.graphicsAssignment" description="Applies only when content plays in this slot." @update:model-value="markChanged" />
+											<IntroCreditSkippingEditor
+												v-if="!externalSlot"
+												:model-value="slotIntroCreditSkipping(selectedSlot)"
+												description="Overrides the Program’s intro or credits choice for this slot."
+												@update:model-value="selectedSlot.introCreditSkipping = $event; markChanged()" />
 										</div>
 										<fieldset v-if="selectedBoundary">
 											<legend>
@@ -1197,28 +1226,38 @@ useDraftProtection(() => editing.value && hasPendingSave.value && retained.unsaf
 												>
 											</div>
 										</fieldset>
-										<GraphicsAssignmentEditor v-if="selectedSlot.programId" v-model="selectedSlot.graphicsAssignment" description="Applies only when content plays in this slot." @update:model-value="markChanged" />
-										<FillerAssignmentsEditor v-if="selectedSlot.programId" heading="Slot filler" :tail-only="externalSlot" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultFiller }" :overrides="{ 'pre-roll': selectedSlot.preRoll, 'mid-roll': selectedSlot.midRoll, 'post-roll': selectedSlot.postRoll, tail: selectedSlot.filler }">
-											<template #pre-roll><SlotFillerEditor v-model="selectedSlot.preRoll" kind="pre-roll" heading="Slot pre-roll" :programs="fillerPrograms" @update:model-value="markChanged" @edit-program="editProgram" /></template>
-											<template #mid-roll><SlotFillerEditor
-												v-model="selectedSlot.midRoll" :programs="fillerPrograms"
+										<FillerAssignmentsEditor heading="Slot filler" :tail-only="externalSlot" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultFiller }" :overrides="{ 'pre-roll': selectedSlot.preRoll, 'mid-roll': selectedSlot.midRoll, 'post-roll': selectedSlot.postRoll, tail: selectedSlot.filler }">
+											<template #pre-roll="{ summary }"><SlotFillerEditor v-model="selectedSlot.preRoll" kind="pre-roll" heading="Slot pre-roll" :programs="fillerPrograms" :summary="summary" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+											<template #mid-roll="{ summary }"><SlotFillerEditor
+												v-model="selectedSlot.midRoll" :programs="fillerPrograms" :summary="summary"
 												@update:model-value="markChanged" @edit-program="editProgram" /></template>
-											<template #post-roll><SlotFillerEditor v-model="selectedSlot.postRoll" kind="post-roll" heading="Slot post-roll" :programs="fillerPrograms" @update:model-value="markChanged" @edit-program="editProgram" /></template>
-											<template #tail><SlotTailFillerEditor v-model="selectedSlot.filler" :programs="fillerPrograms" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+											<template #post-roll="{ summary }"><SlotFillerEditor v-model="selectedSlot.postRoll" kind="post-roll" heading="Slot post-roll" :programs="fillerPrograms" :summary="summary" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+											<template #tail="{ summary }"><SlotTailFillerEditor v-model="selectedSlot.filler" :programs="fillerPrograms" :summary="summary" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+											<template #shared-settings>
+												<strong>{{ externalSlot ? 'Tail filler transitions' : 'Transitions for all filler types' }}</strong>
+												<SegmentTransitionSelectors v-model="selectedSlot.fillerTransitions" inherit role="group" aria-label="Filler transitions" @update:model-value="markChanged" />
+											</template>
 										</FillerAssignmentsEditor>
 									</AnimatedDisclosure>
 								</section>
 
-								<FillerAssignmentsEditor heading="Template default filler" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultFiller }">
-									<template #pre-roll><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="fillerPrograms" heading="Template default pre-roll" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
-									<template #mid-roll><FillerAssignmentEditor
-										v-model="draft.defaultMidRoll" :programs="fillerPrograms" heading="Template default mid-roll" eyebrow="Template behavior"
-										@update:model-value="markChanged" @edit-program="editProgram" /></template>
-									<template #post-roll><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="fillerPrograms" heading="Template default post-roll" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
-									<template #tail><TailFillerEditor v-model="draft.defaultFiller" :programs="fillerPrograms" heading="Template default tail filler" eyebrow="Template behavior" @update:model-value="markChanged" @edit-program="editProgram" /></template>
-								</FillerAssignmentsEditor>
-								<GraphicsAssignmentEditor v-model="draft.graphicsAssignment" description="Applies when this Template is active." @update:model-value="markChanged" />
-
+								<section class="template-defaults" :aria-labelledby="templateDefaultsHeadingId">
+									<header class="template-panel-heading"><h2 :id="templateDefaultsHeadingId">Template defaults</h2></header>
+									<FillerAssignmentsEditor heading="Template default filler" :assignments="{ 'pre-roll': draft.defaultPreRoll, 'mid-roll': draft.defaultMidRoll, 'post-roll': draft.defaultPostRoll, tail: draft.defaultFiller }">
+										<template #pre-roll="{ summary }"><FillerAssignmentEditor v-model="draft.defaultPreRoll" kind="pre-roll" :programs="fillerPrograms" heading="Template default pre-roll" :summary="summary" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+										<template #mid-roll="{ summary }"><FillerAssignmentEditor
+											v-model="draft.defaultMidRoll" :programs="fillerPrograms" heading="Template default mid-roll" :summary="summary"
+											@update:model-value="markChanged" @edit-program="editProgram" /></template>
+										<template #post-roll="{ summary }"><FillerAssignmentEditor v-model="draft.defaultPostRoll" kind="post-roll" :programs="fillerPrograms" heading="Template default post-roll" :summary="summary" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+										<template #tail="{ summary }"><TailFillerEditor v-model="draft.defaultFiller" :programs="fillerPrograms" heading="Template default tail filler" :summary="summary" @update:model-value="markChanged" @edit-program="editProgram" /></template>
+										<template #shared-settings>
+											<strong>Transitions for all filler types</strong>
+											<SegmentTransitionSelectors v-model="draft.fillerTransitions" inherit role="group" aria-label="Filler transitions" @update:model-value="markChanged" />
+										</template>
+									</FillerAssignmentsEditor>
+									<GraphicsAssignmentEditor v-model="draft.graphicsAssignment" description="Applies when this Template is active." @update:model-value="markChanged" />
+									<IntroCreditSkippingEditor v-model="draft.introCreditSkipping" description="Sets the default while this Template is active." @update:model-value="markChanged" />
+								</section>
 							</ResourceUsage>
 						</div>
 

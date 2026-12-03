@@ -380,7 +380,7 @@ it('bounds a chapter list at the scheduling cap and flags one extra marker', () 
 });
 
 
-it.each(['chapters', 'metadata'])('retries an oversized probe once without chapters (%s)', async scenario => {
+it.each(['chapters', 'metadata'])('retries overflowing FFprobe output within the playback field budget (%s)', async scenario => {
 	const root = await mkdtemp(path.join(tmpdir(), 'moirai-probe-overflow-'));
 	roots.push(root);
 	const file = path.join(root, 'fixture.mkv');
@@ -396,7 +396,11 @@ it.each(['chapters', 'metadata'])('retries an oversized probe once without chapt
 		else {
 			await expect(probe.probe(root, file)).rejects.toMatchObject({ code: 'invalid-output' });
 		}
-		expect((await readFile(log, 'utf8')).trim().split('\n')).toEqual(['chapters', 'metadata']);
+		const calls = ['chapters', 'metadata'];
+		if (scenario === 'metadata') {
+			calls.push('playback');
+		}
+		expect((await readFile(log, 'utf8')).trim().split('\n')).toEqual(calls);
 	}
 	finally {
 		await probe.close();

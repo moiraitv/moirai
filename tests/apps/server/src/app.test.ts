@@ -1,5 +1,6 @@
 import { GUIDE_ARTWORK_GRACE_MS } from '@server/artwork/guide-artwork-store.js';
 import { discoverOnDisk } from '@server/scanner/on-disk.js';
+import { OnDiskSourceAdapter } from '@server/scanner/on-disk-adapter.js';
 import { GRAPHICS_UPLOAD_LIMIT } from '@server/graphics/assets.js';
 import * as graphicsAssets from '@server/graphics/assets.js';
 import { graphicsExamples } from '@server/graphics/examples.js';
@@ -33,6 +34,7 @@ import {
 	type LiveEvent,
 } from '@moirai/shared';
 import { buildApp } from '@server/app.js';
+import { backgroundActivitySchema } from '@moirai/shared/api-contracts';
 import { hashToken } from '@server/auth/crypto.js';
 import { AuthenticationRequestError, OIDC_SESSION_TTL_MS } from '@server/auth/service.js';
 import { loadConfig } from '@server/config.js';
@@ -871,6 +873,47 @@ describe('API', () => {
 		const capabilities = (await app.inject({ url: '/api/v1/capabilities' })).json();
 		expect(capabilities.sourceTypes).toContain('on-disk');
 		expect(capabilities.timeZone).toBeTruthy();
+	});
+
+	it('reports an in-flight library scan and its failure through authenticated background activity', async () => {
+		const { app, rawApp, services, root } = await fixture();
+		const url = '/api/v1/system/background-activity';
+		expect((await rawApp.inject(url)).statusCode).toBe(401);
+		const library = await services.repository.createLibrary(libraryCreateSchema.parse({
+			name: 'Films', typeKey: 'movies', sourceType: 'on-disk', sourceConfig: { scanRoot: root }, watcherEnabled: false,
+		}));
+		let finish!: () => void;
+		const blocked = new Promise<void>(resolve => {
+			finish = resolve;
+		});
+		const discover = vi.spyOn(OnDiskSourceAdapter.prototype, 'discover').mockImplementationOnce(async (_library, context) => {
+			context.onProgress?.({ phase: 'processing', processedCount: 4, totalCount: 10 });
+			await blocked;
+			throw new Error(`Unable to inspect private source ${root}`);
+		});
+		const scan = services.scanner.scan(library.id, 'manual');
+		try {
+			await vi.waitFor(() => expect(discover).toHaveBeenCalledOnce());
+			const response = await app.inject(url);
+			expect(response.statusCode).toBe(200);
+			expect(response.headers['cache-control']).toBe('private, no-store');
+			expect(backgroundActivitySchema.parse(response.json()).scans).toEqual([
+				expect.objectContaining({ libraryId: library.id, progress: { phase: 'processing', processedCount: 4, totalCount: 10 } }),
+			]);
+			finish();
+			await scan;
+			const failed = await app.inject(url);
+			expect(backgroundActivitySchema.parse(failed.json())).toMatchObject({
+				scans: [],
+				recent: [expect.objectContaining({ kind: 'scan', libraryId: library.id, outcome: 'failed' })],
+			});
+			expect(failed.body).not.toContain(root);
+		}
+		finally {
+			finish();
+			await scan.catch(() => undefined);
+			discover.mockRestore();
+		}
 	});
 
 	it('keeps liveness available while readiness reports an unusable database', async () => {
@@ -3244,4 +3287,55 @@ it('authenticates block artwork uploads and persists reusable references with pu
 	expect((await rawApp.inject({ url: `/api/v1/guide-artwork/${artworkId}` })).statusCode).toBe(200);
 	await app.inject({ method: 'DELETE', url: `/api/v1/schedule-templates/${copy.json().id}` });
 	expect((await rawApp.inject({ url: `/api/v1/guide-artwork/${artworkId}` })).statusCode).toBe(404);
+});
+
+it('saves marker source preferences without exposing the key and protects cache maintenance', async () => {
+	const { app, rawApp } = await fixture();
+	const url = '/api/v1/data-sources/intro-credit-markers';
+	expect((await rawApp.inject(url)).statusCode).toBe(401);
+	expect((await app.inject(url)).json()).toEqual({ theIntroDbEnabled: true, hasApiKey: false });
+	const saved = await app.inject({ method: 'PUT', url, payload: { theIntroDbEnabled: false, apiKey: 'private-marker-test-key' } });
+	expect(saved.statusCode, saved.body).toBe(200);
+	expect(saved.json()).toEqual({ theIntroDbEnabled: false, hasApiKey: true });
+	expect((await app.inject(url)).json()).toEqual(saved.json());
+	const cleared = await app.inject({ method: 'PUT', url, payload: { theIntroDbEnabled: true, apiKey: null } });
+	expect(cleared.json()).toEqual({ theIntroDbEnabled: true, hasApiKey: false });
+	const clearUrl = `/api/v1/media/${randomUUID()}/intro-credit-markers`;
+	expect((await rawApp.inject({ method: 'DELETE', url: clearUrl })).statusCode).toBe(401);
+	expect((await app.inject({ method: 'DELETE', url: clearUrl })).statusCode).toBe(404);
+});
+
+it('protects media marker reads and queued refreshes and only returns current cached ranges and sources', async () => {
+	const { app, rawApp, services, database, root } = await fixture();
+	const library = await services.repository.createLibrary(libraryCreateSchema.parse({ name: 'Film markers', typeKey: 'movies', sourceType: 'on-disk',
+		sourceConfig: { scanRoot: root }, watcherEnabled: false }));
+	const id = randomUUID();
+	database.sqlite.prepare(`INSERT INTO media_items (id, library_id, stable_key, kind, title, sort_title,
+		relative_path, playback_path, metadata_status, metadata, fingerprint, duration_milliseconds)
+		VALUES (?, ?, 'film', 'movie', 'Film', 'Film', 'film.mp4', '/missing/film.mp4', 'complete', '{}', 'first', 100000)`)
+		.run(id, library.id);
+	const cache = services.repository.introCreditMarkers;
+	const [item] = cache.media([id]);
+	const credits = [{ start: 80, end: 85 }, { start: 95, end: 100 }];
+	await cache.store(item!, 'intro', 'missing', [], Date.now() - 1_000);
+	await cache.store(item!, 'credits', 'introdb.app', credits);
+	const url = `/api/v1/media/${id}/intro-credit-markers`;
+	expect((await rawApp.inject(url)).statusCode).toBe(401);
+	expect((await rawApp.inject({ method: 'POST', url: url + '/refresh' })).statusCode).toBe(401);
+	expect((await app.inject(url)).json()).toEqual({
+		durationSeconds: 100, canRefresh: true, intro: null, introSource: null, credits, creditsSource: 'introdb.app', refresh: null,
+	});
+	database.sqlite.prepare("UPDATE media_items SET fingerprint = 'second' WHERE id = ?").run(id);
+	expect((await app.inject(url)).json()).toMatchObject({ credits: null, creditsSource: null });
+	const [updated] = cache.media([id]);
+	await cache.store(updated!, 'credits', 'theintrodb.org', credits);
+	await cache.save({ theIntroDbEnabled: false });
+	expect((await app.inject(url)).json()).toMatchObject({ credits: null, creditsSource: null });
+	await cache.store(updated!, 'credits', 'local', credits);
+	expect((await app.inject(url)).json()).toMatchObject({ credits, creditsSource: 'local' });
+	expect((await app.inject({ method: 'DELETE', url })).statusCode).toBe(204);
+	expect((await app.inject(url)).json()).toMatchObject({ credits: null, creditsSource: null });
+	const accepted = await app.inject({ method: 'POST', url: url + '/refresh' });
+	expect(accepted.statusCode, accepted.body).toBe(202);
+	expect((await app.inject(url)).json().refresh.id).toBe(accepted.json().id);
 });

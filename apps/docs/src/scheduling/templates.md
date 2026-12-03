@@ -83,7 +83,7 @@ Hover over a guide block to see a 30-minute zoomed timeline of its actual items,
 
 The **Program** choice supplies the content-selection rules for the slot. The adjacent **Edit** button opens that reusable ![](/icons/list-video.svg) Program, so changes can affect other places that use it too.
 
-An [External Media Program](/scheduling/programs#external-media-programs) can supply a video file or a live feed for the slot. A live feed hands off when the slot ends. For an external source, **Slot filler** shows only **Tail filler**, which can fill time left after a video file. Selecting a library Program again restores the slot’s pre-roll, mid-roll, and post-roll controls.
+An [External Media Program](/scheduling/programs#external-media-programs) can supply a video file or a live feed for the slot. A live feed hands off when the slot ends. For an external source, **Tail filler** can fill time left after a video file. Find **Tail filler transitions** below those settings in **Slot filler**. Selecting a library Program again restores the slot’s pre-roll, mid-roll, and post-roll controls.
 
 Choose **No program — fall through** when this part of a layered schedule should leave room for a lower-priority layer (used by ![](/icons/tv-minimal-play.svg) Channel Schedules). This does not provide media by itself; check the resolved preview to see what actually fills the time.
 
@@ -91,7 +91,7 @@ Open **Advanced scheduling behavior** on a slot with a ![](/icons/list-video.svg
 
 ### Playback progress and item starts
 
-![Selected-slot playback progress and item start rule controls](/screenshots/template-slot-playback.png)
+![Selected-slot playback progress and item start controls above the graphics and intro and credits disclosures](/screenshots/template-slot-playback.png)
 
 **Playback progress** determines whether selection continues from its saved position (**Continue from saved position**) or starts over for each day's occurrence (**Restart each day**). Continuing resumes where the slot left off, including across days; it does not restart each block at its first episode. A program assigned directly to a channel continues from its saved position automatically.
 
@@ -118,11 +118,13 @@ Real media rarely ends exactly on a slot boundary. Under **Outgoing boundary**, 
 
 ### Fill remaining time
 
-![Tail filler override with preset and Source Program controls](/screenshots/template-slot-filler.png)
+![The selected Tail Filler card connected to its override settings](/screenshots/template-slot-filler.png)
 
-Filler can occupy time that the main ![](/icons/list-video.svg) Program cannot fill. Select **Tail Filler** in the slot’s combined filler interface. A slot can inherit the ![](/icons/calendar-range.svg) Template or ![](/icons/tv-minimal.svg) Channel tail settings, disable tail, or use a **Slot override** with its own preset and **Source Program**. Disabling tail leaves channel fallback available for any remaining gap.
+Filler can occupy time that the main ![](/icons/list-video.svg) Program cannot fill. Select **Tail Filler** in the timeline or filler type selector to show its settings below the cards. A slot can inherit the ![](/icons/calendar-range.svg) Template or ![](/icons/tv-minimal.svg) Channel tail settings, disable tail, or use a **Slot override** with its own preset and **Source Program**. Disabling tail leaves channel fallback available for any remaining gap.
 
 **Whole Items Only** plays complete clips that fit and can leave a gap if none fits. **Allow Truncation** searches for a complete clip first, then cuts a clip short if needed. Configure **Template default tail filler** when several slots should share the same filler rule. See [Filler presets](/filler/presets) for budgets and fitting behavior.
+
+Under **Selected slot → Advanced scheduling behavior → Slot filler**, find **Transitions for all filler types** below the selected type’s settings. Use **Segment Leave** and **Segment Enter** to apply a graphics preset on either side of a cut into or out of a pre-roll, mid-roll, post-roll, or tail filler block. A break with several filler clips uses these transitions only at its outer edges. Each side can **Inherit** its Template or Channel Schedule setting, use a different preset, or choose **None** to clear the inherited preset.
 
 ## Preview and use the Template
 
@@ -136,18 +138,32 @@ Keep templates focused on a reusable daily structure. Date-specific choices belo
 
 See [Example schedules](/scheduling/example-schedules) for movie channels, genre double features, sitcom rotations, and cartoon lineups.
 
+## Skip intros and credits {#skip-intros-and-credits}
+
+Open **Template defaults → Intro and credits** to set a default for its slots. To change a single slot, use **Selected slot → Advanced scheduling behavior → Intro and credits**. **On-screen graphics** follows the same layout, with Template defaults and a separate override for the selected slot.
+
+Choose **Inherit**, **Skip**, or **Play** independently for **Intro** and **Credits**. Moirai applies choices from the Channel, Channel Schedule, active Template, outer Sequence through the selected child Program, and finally the slot. **Inherit** keeps the preceding choice, and **Play** clears any inherited skip for that section. The starting default is **Play** for both. Programs assigned directly to a Channel Schedule use the Channel and Schedule choices followed by the Program’s choices.
+
+Choose **Segment Leave** to add a graphics preset before a skip cut and **Segment Enter** to add one after it. The two choices inherit independently through the same settings. Choose **None** to clear an inherited choice. If a skip and filler share a cut, the skip preset takes priority on each side where one is selected.
+
+Moirai removes marked sections from library episodes and movies when it generates the schedule. It uses the shorter airtime to fit items and keeps known mid- and post-credit scenes. It can recognize these scenes from named chapters across the files that make up a title or from a marker provider. Filler and External Media play as scheduled.
+
+Moirai uses cached markers first. It can look up missing markers from [Intro/Credit Markers providers](/settings/data-sources#intro-credit-markers) and analyze supported local media. If a marker is unavailable when generation finishes, the section plays in full, and they will be used for the next generation.
+
 ## Template default fillers
 
-![Template filler type selector with a Mid-Roll preset and Source Program](/screenshots/template-mid-roll.png)
+![The selected Mid-Roll card connected to its Template default settings](/screenshots/template-mid-roll.png)
 
-Under **Template default filler**, select a type in the movie illustration or the type selector:
+Under **Template defaults → Template default filler**, select a type in the movie illustration or the type selector:
 
 - **Pre-Roll** plays before each item by default. Choose **Once per slot** for a single intro.
 - **Mid-Roll** plays at allowed breaks within an episode or movie.
 - **Post-Roll** plays after each item by default. Choose **Once per slot** for an outro that ends at the next scheduled handoff.
 - **Tail Filler** fills time left after the slot’s main programming, before the next slot.
 
-Check the selected type’s checkbox to enable it, then choose a **Preset** and **Source Program**. The preset sets how much filler to play, and the Source Program chooses the clips. Uncheck the checkbox to remove that template default. Create presets under **Filler**; see [Filler presets](/filler/presets) for budgets and fitting, and [Mid-Roll break conditions](/filler/presets#mid-roll-break-conditions) for choosing breaks.
+Below the selected filler type’s settings, use **Transitions for all filler types** to set **Segment Leave** and **Segment Enter**. **Inherit** uses the Channel Schedule choice for that side. A slot’s choice takes precedence, including when the slot uses its own filler assignment.
+
+In the panel below the filler type cards, check the selected type’s checkbox to enable it, then choose a **Preset** and **Source Program**. The preset sets how much filler to play, and the Source Program chooses the clips. Uncheck the checkbox to remove that template default. Create presets under **Filler**; see [Filler presets](/filler/presets) for budgets and fitting, and [Mid-Roll break conditions](/filler/presets#mid-roll-break-conditions) for choosing breaks.
 
 Each type inherits separately. A programmed slot uses its template default when it inherits filler. If the template has no default for that type, the channel default applies. In the slot’s **Advanced scheduling behavior**, select a type under **Slot filler**, then choose whether to inherit, disable it, or use a **Slot override** with its own preset and source. Unchecking an override returns that type to inheritance; choose **Disabled** to stop inherited filler.
 

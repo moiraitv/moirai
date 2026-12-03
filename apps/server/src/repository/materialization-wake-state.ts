@@ -25,6 +25,9 @@ export function readMaterializationDeadlines(db: MoiraiDatabase): Materializatio
 export function readMaterializationInputRevision(db: MoiraiDatabase): string {
 	const updates = db.$client.prepare(`
 		SELECT 'schedule' AS domain, channel_id AS id, updated_at AS stamp FROM channel_schedules
+		UNION ALL SELECT 'channel-marker', c.id, json_extract(c.config, '$.introCreditSkipping')
+			FROM channel_schedules s JOIN channels c ON c.id = s.channel_id
+			WHERE json_type(c.config, '$.introCreditSkipping') = 'object'
 		UNION ALL SELECT 'program', id, updated_at FROM scheduling_programs
 		UNION ALL SELECT 'template', id, coalesce(scheduling_updated_at, updated_at) FROM schedule_templates
 		UNION ALL SELECT 'filler', id, updated_at FROM filler_presets

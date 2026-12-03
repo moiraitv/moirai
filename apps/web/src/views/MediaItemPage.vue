@@ -4,6 +4,7 @@ import TransientToast from '../components/TransientToast.vue';
 import { isCrewRole, isNonActingRole } from '../media-credits';
 import AnimatedDisclosure from '../components/AnimatedDisclosure.vue';
 import { useDisclosureState } from '../disclosure-state';
+import MediaMarkerCache from '../components/MediaMarkerCache.vue';
 import ResourceUsage from '../components/ResourceUsage.vue';
 import PageHelpButton from '../components/PageHelpButton.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
@@ -383,6 +384,7 @@ onUnmounted(closePlayer);
 							</template>
 						</template>
 					</dl>
+					<MediaMarkerCache v-if="item.kind === 'episode' || item.kind === 'movie'" :key="item.id" :media-id="item.id" />
 				</article>
 
 				<article class="panel detail-panel">

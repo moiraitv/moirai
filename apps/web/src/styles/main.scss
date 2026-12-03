@@ -20,8 +20,11 @@
 @use 'help';
 @use 'help-introductions';
 @use 'media-settings';
+@use 'status';
+@use 'background-activity';
 @use 'media-card-preview';
 @use 'form-disclosure';
+@use 'intro-credit-skipping';
 @use 'subtitles';
 @use 'audio-preferences';
 @use 'encoding-profiles';

@@ -1,4 +1,5 @@
 import type { ResponsivenessMonitor } from '../operations/responsiveness.js';
+import type { BackgroundActivity } from '../operations/background-activity.js';
 import type { Logger } from 'pino';
 import {
 	scanIssueRequiresAttention,
@@ -69,6 +70,7 @@ export class ScannerManager {
 		private readonly logger?: Pick<Logger, 'warn'>,
 		private readonly resourcePressure?: ResourcePressureCoordinator,
 		private readonly responsiveness?: ResponsivenessMonitor,
+		private readonly activity?: Pick<BackgroundActivity, 'observeScan' | 'failScan'>,
 	) {}
 
 	/** Source types available to library configuration and capability clients. */
@@ -199,7 +201,10 @@ export class ScannerManager {
 
 		const controller = new AbortController();
 		this.scanControllers.set(libraryId, controller);
-		const operation = this.performScan(libraryId, trigger, controller.signal).finally(() => {
+		const operation = this.performScan(libraryId, trigger, controller.signal).catch((error) => {
+			this.activity?.failScan(libraryId);
+			throw error;
+		}).finally(() => {
 			this.activeScans.delete(libraryId);
 			this.lastProgress.delete(libraryId);
 			this.lastProgressPublishedAt.delete(libraryId);
@@ -805,22 +810,21 @@ export class ScannerManager {
 		affectsProgramming: boolean,
 		progress?: ScanProgress,
 	): void {
-		this.events.publish({
-			type: 'scan.changed',
-			data: {
-				libraryId: scan.libraryId,
-				scanId: scan.id,
-				trigger: scan.trigger,
-				status: scan.status,
-				startedAt: scan.startedAt,
-				completedAt: scan.completedAt,
-				discoveredCount: scan.discoveredCount,
-				changedCount: scan.changedCount,
-				removedCount: scan.removedCount,
-				issueCount: scan.issues.filter(scanIssueRequiresAttention).length,
-				affectsProgramming,
-				...(progress ? { progress } : {}),
-			},
-		});
+		const data = {
+			libraryId: scan.libraryId,
+			scanId: scan.id,
+			trigger: scan.trigger,
+			status: scan.status,
+			startedAt: scan.startedAt,
+			completedAt: scan.completedAt,
+			discoveredCount: scan.discoveredCount,
+			changedCount: scan.changedCount,
+			removedCount: scan.removedCount,
+			issueCount: scan.issues.filter(scanIssueRequiresAttention).length,
+			affectsProgramming,
+			...(progress ? { progress } : {}),
+		};
+		this.activity?.observeScan(data);
+		this.events.publish({ type: 'scan.changed', data });
 	}
 }

@@ -26,6 +26,7 @@ export const helpTopicIds = [
 	'settings.playback#playback-status',
 	'settings.data-sources',
 	'settings.data-sources#weather-sources',
+	'settings.data-sources#intro-credit-markers',
 	'settings.ai',
 	'settings.ai#ai-provider',
 	'settings.backups',

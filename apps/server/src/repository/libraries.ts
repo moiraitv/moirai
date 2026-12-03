@@ -49,7 +49,7 @@ export abstract class LibraryRepository extends ScanRepository {
 		return roots;
 	}
 
-	/** Read trusted sidecar roots in bounded batches, including every saved local mapping. */
+	/** Read trusted roots for sidecars and local media analysis, including saved path mappings. */
 	async getLibrarySubtitleRoots(ids: string[]): Promise<Map<string, string[]>> {
 		const unique = [...new Set(ids)];
 		const roots = new Map<string, string[]>();

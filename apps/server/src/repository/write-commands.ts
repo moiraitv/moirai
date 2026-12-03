@@ -4,7 +4,7 @@ import type { Repository } from './index.js';
 export type WriteDomains = {
 	root: Repository;
 	preferences: Repository['semantic']['preferences'];
-} & Pick<Repository, 'authentication' | 'encodingProfiles' | 'externalResolvers' | 'weatherSources' | 'customGraphics' | 'creditTemplates' | 'guideTemplates' | 'fillerPresets' | 'midRollPresets' | 'graphics' | 'mediaServers' | 'semantic' | 'rtspProbeHints'>;
+} & Pick<Repository, 'authentication' | 'encodingProfiles' | 'externalResolvers' | 'weatherSources' | 'introCreditMarkers' | 'customGraphics' | 'creditTemplates' | 'guideTemplates' | 'fillerPresets' | 'midRollPresets' | 'graphics' | 'mediaServers' | 'semantic' | 'rtspProbeHints'>;
 
 /** Runtime mutations accepted by the single writer; reads remain on separate connections. */
 export const WRITE_METHODS = {
@@ -14,6 +14,7 @@ export const WRITE_METHODS = {
 	encodingProfiles: ['save', 'setDefault', 'delete'],
 	externalResolvers: ['save', 'delete'],
 	weatherSources: ['save', 'delete'],
+	introCreditMarkers: ['save', 'clear', 'clearItems', 'store', 'storeRefresh'],
 	customGraphics: ['save', 'delete', 'storeThumbnail'],
 	rtspProbeHints: ['store', 'discard'],
 	creditTemplates: ['save', 'delete'],

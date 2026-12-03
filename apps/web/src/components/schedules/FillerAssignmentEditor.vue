@@ -8,8 +8,8 @@ import LoadingState from '../LoadingState.vue';
 import { fillerPresetContext } from '../../filler-preset-context';
 
 const props = withDefaults(defineProps<{
-	modelValue: FillerAssignment | null | undefined; programs: SchedulingProgram[]; heading?: string; eyebrow?: string; kind?: FillerKind;
-}>(), { heading: 'Mid-Roll', eyebrow: 'Filler behavior', kind: 'mid-roll' });
+	modelValue: FillerAssignment | null | undefined; programs: SchedulingProgram[]; heading?: string; eyebrow?: string; kind?: FillerKind; summary?: string;
+}>(), { heading: 'Mid-Roll', eyebrow: 'Filler behavior', kind: 'mid-roll', summary: '' });
 const emit = defineEmits<{ 'update:modelValue': [value: FillerAssignment | null]; 'edit-program': [programId: string] }>();
 const catalog = inject(fillerPresetContext, null);
 const presets = ref<AnyFillerPreset[]>([]);
@@ -69,7 +69,8 @@ onMounted(load);
 
 <template>
 	<section class="mid-roll-editor template-default-filler-panel editor-surface" role="group" :aria-label="heading">
-		<div class="template-panel-heading"><div><p class="eyebrow">{{ eyebrow }}</p><h2>{{ heading }}</h2></div></div>
+		<div class="template-panel-heading"><div><p v-if="!summary" class="eyebrow">{{ eyebrow }}</p><h2>{{ heading }}</h2></div></div>
+		<p v-if="summary" class="filler-stage-summary" aria-live="polite">{{ summary }}</p>
 		<p class="template-default-filler-description">Choose a preset and Source Program. {{ hasFrequency ? (kind === 'pre-roll' ? 'Once per slot plays an intro before the first item.' : 'Once per slot reserves time for an outro that ends at the next slot.') : kind === 'tail' ? 'Tail filler runs after primary programming, before channel fallback.' : 'Filler time counts toward fitting each item into its slot.' }}</p>
 		<LoadingState v-if="!loaded && !error" label="Loading filler presets…" />
 		<p v-if="error" class="notice error">{{ error }} <button type="button" @click="load">Retry</button></p>

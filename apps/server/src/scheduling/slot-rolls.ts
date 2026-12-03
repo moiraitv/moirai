@@ -1,4 +1,4 @@
-import { durationMilliseconds, type FillerBudget, type SelectionStateRecord } from '@moirai/shared';
+import { durationMilliseconds, type FillerBudget, type SegmentTransitions, type SelectionStateRecord } from '@moirai/shared';
 import { Temporal } from '@js-temporal/polyfill';
 import type { AiringCommitContext } from './airing-commit.js';
 import type { SlotOutroReservation, TimelineContinuation } from './continuation.js';
@@ -135,11 +135,13 @@ export function commitStandaloneFiller(
 	plan: ReturnType<typeof planFiller>,
 	cursor: Temporal.Instant,
 	windowEnd: Temporal.Instant,
+	transitions?: SegmentTransitions,
 ): Temporal.Instant {
+	const continuing = continuation.phase === phase && Boolean(continuation.fillerProgress);
 	continuation.phase = phase;
 	const progress = { ...plan.initialProgress };
 	continuation.fillerProgress = progress;
-	for (const span of plan.spans) {
+	for (const [index, span] of plan.spans.entries()) {
 		if (Temporal.Instant.compare(cursor, windowEnd) >= 0) {
 			break;
 		}
@@ -148,6 +150,8 @@ export function commitStandaloneFiller(
 		progress.remaining = progress.unit === 'count' ? progress.remaining - 1
 			: Math.max(0, durationMilliseconds(progress.remaining) - durationMilliseconds(span.sourceFinishSeconds)) / 1_000;
 		continuation.fillerProgress = { ...progress };
+		const startEdge = transitions && !continuing && index === 0 ? { filler: transitions } : undefined;
+		const finishEdge = transitions && index === plan.spans.length - 1 ? { filler: transitions } : undefined;
 		context.appendSegment(segment({
 			role: 'filler', fillerStage: phase === 'intro' ? 'pre-roll' : phase === 'outro' ? 'post-roll' : phase,
 			fillerPresetId: presetId, channelId: context.channelId, scheduleLayerId: continuation.scheduleLayerId,
@@ -156,6 +160,7 @@ export function commitStandaloneFiller(
 			playbackParts: span.media.playbackParts ?? [{ playbackPath: span.media.playbackPath, durationSeconds: span.media.durationSeconds! }],
 			start: cursor, finish, sourceStartSeconds: 0, sourceFinishSeconds: span.sourceFinishSeconds,
 			truncated: span.truncated, programAncestry: span.programAncestry, sequenceEntryPath: span.sequenceEntryPath,
+			...(startEdge || finishEdge ? { transitionEdges: { start: startEdge, finish: finishEdge } } : {}),
 		}), span.stateDelta);
 		for (const record of span.stateDelta) {
 			context.state.set(record.consumerKey, record);

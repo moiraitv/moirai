@@ -673,3 +673,26 @@
 	overflow: auto;
 	white-space: pre-wrap;
 }
+
+.intro-credit-marker-panel {
+	margin-bottom: 0;
+	padding: 20px;
+
+	.marker-settings-form {
+		margin-top: 18px;
+	}
+
+	.form-grid .settings-toggle {
+		display: flex;
+		align-items: center;
+	}
+
+	.field-hint {
+		margin: 6px 0 0;
+	}
+
+	.form-actions {
+		grid-column: 1 / -1;
+		justify-content: flex-end;
+	}
+}

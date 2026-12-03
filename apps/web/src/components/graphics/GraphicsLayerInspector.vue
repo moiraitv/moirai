@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Upload } from '@lucide/vue';
 import { computed, nextTick, ref, useId } from 'vue';
-import { graphicsAnchors, graphicsShapes, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_MARGIN_PERCENT, MAX_GRAPHICS_TEXT_LENGTH, MIN_GRAPHICS_FADE_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsMedia, type GraphicsShapeGradient, type GuideTemplatePreviewValue } from '@moirai/shared';
+import { graphicsAnchors, graphicsMarkerAnchors, graphicsShapes, isGraphicsMarkerAnchor, MAX_GRAPHICS_LAYER_NAME_LENGTH, MAX_GRAPHICS_MARGIN_PERCENT, MAX_GRAPHICS_TEXT_LENGTH, MIN_GRAPHICS_FADE_MS, type GraphicsAsset, type GraphicsLayer, type GraphicsMarkerAnchor, type GraphicsMedia, type GraphicsShapeGradient, type GuideTemplatePreviewValue } from '@moirai/shared';
 import type { CustomGraphicsSummary, WeatherSourceSummary } from '@moirai/shared';
 import GraphicsGradientEditor from './GraphicsGradientEditor.vue';
 import GraphicsWeatherInspector from './GraphicsWeatherInspector.vue';
@@ -15,6 +15,14 @@ const emit = defineEmits<{
 	'retry-weather-sources': []; patch: [changes: Record<string, unknown>]; uploadMedia: [event: Event, layerId: string] }>();
 const shapeGradient = computed(() => props.layer.kind === 'shape' ? props.layer.shape.gradient : undefined);
 const canvasPosition = computed(() => ['clock', 'weather', 'custom'].includes(props.layer.kind));
+const timingAnchor = computed(() => props.layer.timing.mode === 'once' ? props.layer.timing.anchor : undefined);
+const isSlotTiming = computed(() => timingAnchor.value === 'slot-start' || timingAnchor.value === 'slot-end');
+const isEndTiming = computed(() => timingAnchor.value?.endsWith('-end') ?? false);
+const timingReference = computed(() => isGraphicsMarkerAnchor(timingAnchor.value) ? timingAnchor.value : isEndTiming.value ? 'end' : 'start');
+/** Labels for the marker references supported by the shared timing schema. */
+const markerLabels: Record<GraphicsMarkerAnchor, string> = {
+	'intro-start': 'Intro Start', 'intro-end': 'Intro End', 'credits-start': 'Credits Start', 'credits-end': 'Credits End',
+};
 const fillMode = computed(() => {
 	if (!shapeGradient.value) {
 		return 'solid';
@@ -123,8 +131,7 @@ function timingValue(key: string, value: number | string | undefined): void {
 function setMode(mode: string): void {
 	const timing = props.layer.timing;
 	if (mode === 'once' || mode === 'slot') {
-		const isEnd = timing.mode === 'once' && (timing.anchor === 'item-end' || timing.anchor === 'slot-end');
-		const anchor = mode === 'slot' ? (isEnd ? 'slot-end' : 'slot-start') : isEnd ? 'item-end' : undefined;
+		const anchor = mode === 'slot' ? (isEndTiming.value ? 'slot-end' : 'slot-start') : isEndTiming.value ? 'item-end' : undefined;
 		const { phase, fade, hold } = timing.mode === 'once' ? timing : { phase: 0, fade: 1000, hold: 6000 };
 		emit('patch', { timing: { mode: 'once', phase, fade, hold, ...(anchor && { anchor }) } });
 		return;
@@ -134,15 +141,16 @@ function setMode(mode: string): void {
 		: { mode, ...appearance, frequency: 60_000, clock: 'content' } });
 }
 
-/** Switch the reference endpoint while keeping the authored appearance settings. */
-function setTimingEnd(end: boolean): void {
+/** Switch the timing reference while retaining the authored appearance settings. */
+function setTimingReference(reference: string): void {
 	const timing = props.layer.timing;
 	if (timing.mode !== 'once') {
 		return;
 	}
-	const slot = timing.anchor === 'slot-start' || timing.anchor === 'slot-end';
-	const anchor = slot ? (end ? 'slot-end' : 'slot-start') : end ? 'item-end' : undefined;
-	const phase = end && timing.phase === 0 ? 10_000 : timing.phase;
+	const marker = !isSlotTiming.value && isGraphicsMarkerAnchor(reference);
+	const anchor = marker ? reference : isSlotTiming.value ? (reference === 'end' ? 'slot-end' : 'slot-start')
+		: reference === 'end' ? 'item-end' : undefined;
+	const phase = timing.phase === 0 && anchor?.endsWith('-end') ? (marker ? 1_000 : 10_000) : timing.phase;
 	emit('patch', { timing: { mode: 'once', phase, fade: timing.fade, hold: timing.hold, ...(anchor && { anchor }) } });
 }
 
@@ -395,16 +403,19 @@ function patchGradient(gradient: GraphicsShapeGradient): void {
 		</fieldset>
 		<fieldset v-if="layer.kind !== 'clock'" class="graphics-settings-group form-grid graphics-full-row">
 			<legend>Visibility and timing</legend>
-			<label class="graphics-inspector-inline"><span>Visibility</span><select :value="layer.timing.mode === 'once' && (layer.timing.anchor === 'slot-start' || layer.timing.anchor === 'slot-end') ? 'slot' : layer.timing.mode" @change="setMode(($event.target as HTMLSelectElement).value)">
+			<label class="graphics-inspector-inline"><span>Visibility</span><select :value="isSlotTiming ? 'slot' : layer.timing.mode" @change="setMode(($event.target as HTMLSelectElement).value)">
 				<option value="always">Always</option><option value="once">Once per playout item</option><option value="slot">Once per slot</option><option value="periodic">Periodic</option>
 			</select></label>
 			<label v-if="layer.timing.mode === 'once'" class="graphics-inspector-inline">
-				<span>Reference point</span><select :value="layer.timing.anchor === 'item-end' || layer.timing.anchor === 'slot-end' ? 'end' : 'start'" @change="setTimingEnd(($event.target as HTMLSelectElement).value === 'end')">
-					<option value="start">Start</option><option value="end">End</option>
+				<span>Reference point</span><select :value="timingReference" @change="setTimingReference(($event.target as HTMLSelectElement).value)">
+					<option value="start">{{ isSlotTiming ? 'Start' : 'Media Start' }}</option><option value="end">{{ isSlotTiming ? 'End' : 'Media End' }}</option>
+					<template v-if="!isSlotTiming">
+						<option v-for="anchor in graphicsMarkerAnchors" :key="anchor" :value="anchor">{{ markerLabels[anchor] }}</option>
+					</template>
 				</select>
 			</label>
 			<div v-if="layer.timing.mode !== 'always'" class="graphics-property-row">
-				<label v-for="[key, label] in [['phase', layer.timing.mode === 'periodic' ? 'Delay or phase (ms)' : layer.timing.anchor === 'item-end' || layer.timing.anchor === 'slot-end' ? 'Start before end (ms)' : 'Delay (ms)'], ['fade', 'Each fade (ms)'], ['hold', 'Hold (ms)']] as const" :key="key">
+				<label v-for="[key, label] in [['phase', layer.timing.mode === 'periodic' ? 'Delay or phase (ms)' : isEndTiming ? 'Start before end (ms)' : 'Delay (ms)'], ['fade', 'Each fade (ms)'], ['hold', 'Hold (ms)']] as const" :key="key">
 					<span>{{ label }}</span><input type="number" :min="key === 'fade' ? MIN_GRAPHICS_FADE_MS : 0" max="86400000" :value="layer.timing[key]" @change="timingValue(key, Math.max(key === 'fade' ? MIN_GRAPHICS_FADE_MS : 0, Math.min(86_400_000, Math.round(Number(($event.target as HTMLInputElement).value)))))" />
 				</label>
 			</div>

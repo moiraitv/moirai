@@ -62,6 +62,7 @@ export const screenshotNames = [
 	'library-selection.png',
 	'logs.png',
 	'media-item.png',
+	'media-item-markers.png',
 	'media-item-usage.png',
 	'program-content-create.png',
 	'program-external-media-create.png',

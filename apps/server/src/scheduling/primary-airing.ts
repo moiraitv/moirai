@@ -1,9 +1,11 @@
+import { DEFAULT_INTRO_CREDIT_SKIPPING, resolveAiringSkipping, type EffectiveIntroCreditSkipping } from './skipping-policy.js';
 import { countLabel, spanDurationMilliseconds, type ScheduleBoundary, type ScheduleSlot, type SelectionStateRecord } from '@moirai/shared';
 import { Temporal } from '@js-temporal/polyfill';
 import type { BoundaryRejection } from './continuation.js';
 import type { ResolvedAiringFiller } from './filler-assignment.js';
 import { planAiring, type AiringPlan } from './mid-roll.js';
 import { selectProgram, type SelectionContext, type SelectionResult } from './selection.js';
+import { selectedMarkerRanges, type MarkerKind, type ScheduleMarkers } from './marker-spans.js';
 import { durationBetween, plusSeconds } from './timeline-segment.js';
 
 /** An accepted airing or a handoff that leaves the next item unconsumed. */
@@ -71,6 +73,9 @@ export interface PrimaryAiringRules {
 	rolls: ResolvedAiringFiller;
 	timeZone: string;
 	seed: string | undefined;
+	markers?: ScheduleMarkers | undefined;
+	markerBase?: EffectiveIntroCreditSkipping | undefined;
+	requestMarker?: ((id: string, kind: MarkerKind) => void) | undefined;
 }
 
 /** Select an airing, charging all item rolls to its fit and protecting any reserved closing. */
@@ -93,13 +98,26 @@ export function proposePrimaryAiring(
 
 	const fitSeconds = reserved ? available : primaryFitSeconds(slot, boundary, layerTransition, available);
 	const { midRoll, pre, post, midRollConsumerKey } = rolls;
-	const plans = midRoll || pre || post ? new Map<string, AiringPlan>() : null;
-	const planned = (media: SelectionResult['media']): AiringPlan | null => {
+	const hasFiller = Boolean(midRoll || pre || post);
+	const plans = hasFiller || rules.markerBase ? new Map<string, AiringPlan>() : null;
+	const policies = rules.markerBase ? new WeakMap<readonly string[], EffectiveIntroCreditSkipping>() : null;
+	const planned = (media: SelectionResult['media'], ancestry: readonly string[]): AiringPlan | null => {
 		if (!plans) {
 			return null;
 		}
-		let plan = plans.get(media.id);
+		let policy = policies?.get(ancestry);
+		if (!policy) {
+			policy = rules.markerBase ? resolveAiringSkipping(rules.markerBase, context.programs, ancestry, slot) : DEFAULT_INTRO_CREDIT_SKIPPING;
+			policies?.set(ancestry, policy);
+		}
+		if (!hasFiller && !policy.intro && !policy.credits) {
+			return null;
+		}
+
+		const key = JSON.stringify([media.id, policy.intro, policy.credits, policy.transitions]);
+		let plan = plans.get(key);
 		if (!plan) {
+			const markers = selectedMarkerRanges(media, policy, rules.markers, rules.requestMarker);
 			plan = planAiring(
 				media,
 				slot.programId!,
@@ -109,8 +127,12 @@ export function proposePrimaryAiring(
 				midRollConsumerKey,
 				timeZone,
 				{ ...(pre ? { pre } : {}), ...(post ? { post } : {}), ...(seed ? { seed } : {}) },
+				markers,
 			);
-			plans.set(media.id, plan);
+			plans.set(key, plan);
+			if (policy.transitions) {
+				plan.skipTransitions = policy.transitions;
+			}
 		}
 		return plan;
 	};
@@ -121,7 +143,7 @@ export function proposePrimaryAiring(
 
 	// Look for a complete fit before considering permitted truncation.
 	const previousFitRejections = context.fitRejectionCount;
-	context.mediaDuration = plans ? media => planned(media)!.durationSeconds : undefined;
+	context.mediaDuration = plans ? (media, ancestry) => planned(media, ancestry)?.durationSeconds ?? media.durationSeconds! : undefined;
 	let selected = selectProgram(slot.programId!, primaryConsumerKey, state, context, fitSeconds, 'first-fit-arbitrary');
 	const mayTruncate = layerTransition ? boundary.fallback === 'truncate-left'
 		: slot.startEligibility.type === 'allow-truncate'
@@ -149,7 +171,7 @@ export function proposePrimaryAiring(
 	}
 
 	// Accept the full airing, or check the authored rules before cutting at the available boundary.
-	const plan = planned(selected.media);
+	const plan = planned(selected.media, selected.programAncestry ?? [slot.programId!]);
 	context.mediaDuration = undefined;
 	const naturalFinish = plusSeconds(cursor, plan?.durationSeconds ?? selected.media.durationSeconds!);
 	if (Temporal.Instant.compare(naturalFinish, end) <= 0) {

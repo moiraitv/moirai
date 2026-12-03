@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readJson, type MediaFetchResponse } from '@server/media-servers/http.js';
-import { MediaListingBudget } from '@server/media-servers/listing-budget.js';
+import { MediaScanBudget } from '@server/media-servers/listing-budget.js';
 import { MEDIA_JSON_MAX_BYTES, MEDIA_LISTING_MAX_BYTES, MEDIA_LISTING_MAX_ITEMS, MEDIA_LISTING_MAX_PAGES } from '@server/media-servers/limits.js';
 import { PlexClient } from '@server/media-servers/plex-client.js';
 import { JellyfinClient } from '@server/media-servers/jellyfin-client.js';
@@ -29,15 +29,16 @@ describe('provider resource limits', () => {
 	});
 
 	it('bounds cumulative decoded bytes, pages, and retained records', () => {
-		const bytes = new MediaListingBudget();
+		const bytes = new MediaScanBudget();
 		bytes.consumeBytes(MEDIA_LISTING_MAX_BYTES);
 		expect(() => bytes.consumeBytes(1)).toThrow(/byte limit/);
-		const pages = new MediaListingBudget();
+		const pages = new MediaScanBudget();
 		for (let page = 0; page < MEDIA_LISTING_MAX_PAGES; page += 1) {
 			pages.nextPage();
 		}
 		expect(() => pages.nextPage()).toThrow(/page limit/);
-		expect(() => new MediaListingBudget().acceptPage(new Array(MEDIA_LISTING_MAX_ITEMS + 1), undefined)).toThrow(/item limit/);
+		const acceptPage = new MediaScanBudget().beginListing();
+		expect(() => acceptPage(new Array(MEDIA_LISTING_MAX_ITEMS + 1), undefined)).toThrow(/item limit/);
 	});
 
 	it.each([Infinity, NaN, -1, 0.5, MEDIA_LISTING_MAX_ITEMS + 1])('rejects invalid totals before paging further: %s', async (total) => {
@@ -51,13 +52,22 @@ describe('provider resource limits', () => {
 	});
 
 	it('rejects changing totals and duplicate identifiers across nonadjacent pages', () => {
-		const totals = new MediaListingBudget();
-		totals.acceptPage(['first'], 3);
-		expect(() => totals.acceptPage(['second'], 4)).toThrow(/changed.*total/);
-		const duplicates = new MediaListingBudget();
-		duplicates.acceptPage(['first'], 3);
-		duplicates.acceptPage(['second'], 3);
-		expect(() => duplicates.acceptPage(['first'], 3)).toThrow(/repeated/);
+		const totals = new MediaScanBudget().beginListing();
+		totals(['first'], 3);
+		expect(() => totals(['second'], 4)).toThrow(/changed.*total/);
+		const duplicates = new MediaScanBudget().beginListing();
+		duplicates(['first'], 3);
+		duplicates(['second'], 3);
+		expect(() => duplicates(['first'], 3)).toThrow(/repeated/);
+	});
+
+	it('shares the item cap and validates totals and identifiers separately for each listing', () => {
+		const budget = new MediaScanBudget();
+		const episodes = budget.beginListing();
+		episodes(['shared-id', 'episode'], 2);
+		const series = budget.beginListing();
+		expect(() => series(['shared-id'], 1)).not.toThrow();
+		expect(() => budget.beginListing()(['additional-series'], MEDIA_LISTING_MAX_ITEMS - 2)).toThrow(/item limit/);
 	});
 
 	it('rejects a nonfinite Jellyfin total before a second request', async () => {

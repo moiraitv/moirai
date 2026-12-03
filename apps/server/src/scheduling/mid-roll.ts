@@ -1,6 +1,7 @@
+import { retainedMarkerSpans, type MarkerRange } from './marker-spans.js';
 import { TimelineMaterializationLimitError } from './limits.js';
 import { fillerBudgetShortfall, planFiller } from './filler-plan.js';
-import type { FillerSettings } from '@moirai/shared';
+import type { FillerSettings, SegmentTransitions } from '@moirai/shared';
 import { MAX_TIMELINE_SEGMENTS, MAX_MID_ROLL_POINTS, matchesMidRollPredicate, type ResolvedMidRollConfig, type SchedulableMedia,
 	type SelectionStateRecord } from '@moirai/shared';
 import { addIssue, type SelectionContext } from './selection.js';
@@ -20,6 +21,10 @@ export interface AiringSpan {
 	sourceFinishSeconds: number;
 	truncated: boolean;
 	stateDelta: SelectionStateRecord[];
+	markerStart?: boolean;
+	markerFinish?: boolean;
+	fillerStart?: boolean;
+	fillerFinish?: boolean;
 }
 
 /** Speculative expansion discarded on fit rejection and committed only after acceptance. */
@@ -27,6 +32,7 @@ export interface AiringPlan {
 	spans: AiringSpan[];
 	durationSeconds: number;
 	issues: RecordedTimelineIssue[];
+	skipTransitions?: SegmentTransitions;
 }
 
 /** Choose natural interior boundaries, or timed points when no usable chapters exist. */
@@ -51,6 +57,30 @@ function breakPoints(media: SchedulableMedia, interval: number): Array<{ point: 
 	return result;
 }
 
+/** Map sorted source cut points to elapsed playable time and discard cuts at or inside skips. */
+function retainedBreakPoints(
+	candidates: ReturnType<typeof breakPoints>,
+	retained: MarkerRange[],
+): Array<{ point: number; title: string; elapsedMs: number }> {
+	const points: Array<{ point: number; title: string; elapsedMs: number }> = [];
+	let completedMs = 0;
+	let spanIndex = 0;
+	for (const candidate of candidates) {
+		let span = retained[spanIndex];
+		while (span && candidate.point >= span.end) {
+			completedMs += spanDurationMilliseconds(span.start, span.end);
+			span = retained[++spanIndex];
+		}
+		if (!span) {
+			break;
+		}
+		if (candidate.point > span.start) {
+			points.push({ ...candidate, elapsedMs: completedMs + spanDurationMilliseconds(span.start, candidate.point) });
+		}
+	}
+	return points;
+}
+
 /** Expand one primary candidate with pre/mid/post stages using isolated filler state and diagnostics. */
 export function planAiring(
 	media: SchedulableMedia,
@@ -61,6 +91,7 @@ export function planAiring(
 	fillerConsumerKey: string,
 	timeZone = 'UTC',
 	rolls: { pre?: FillerSettings & { programId: string; consumerKey: string; presetId?: string }; post?: FillerSettings & { programId: string; consumerKey: string; presetId?: string }; seed?: string } = {},
+	markers: MarkerRange[] = [],
 ): AiringPlan {
 	const context: SelectionContext = { ...sourceContext, mediaDuration: undefined,
 		issues: [], issueKeys: new Set(), issueIndex: new Map(), blockedPrograms: new Set(sourceContext.blockedPrograms) };
@@ -83,26 +114,28 @@ export function planAiring(
 			elapsedMilliseconds += spanDurationMilliseconds(start, finish);
 		}
 	};
-	const points = config ? breakPoints(media, config.fallbackIntervalSeconds) : [];
+	const retained = retainedMarkerSpans(media.durationSeconds!, markers);
+	const points = config ? retainedBreakPoints(breakPoints(media, config.fallbackIntervalSeconds), retained) : [];
 	if (config && (media.chapterLimitExceeded || (media.chapters?.length ?? 0) > MAX_MID_ROLL_POINTS
 		|| (!media.chapters?.length && media.durationSeconds! / config.fallbackIntervalSeconds > MAX_MID_ROLL_POINTS + 1))) {
 		addIssue(context, { code: 'mid-roll-points-limited', message: 'Mid-roll break points were limited to 256 for this item.',
 			programId: primaryProgramId, mediaItemId: media.id });
 	}
 
-	// Evaluate guided conditions before selection so spacing follows points accepted by the whole rule.
+	// Evaluate conditions on retained footage before placing filler at the original source offsets.
+	const totalMs = retained.reduce((sum, span) => sum + spanDurationMilliseconds(span.start, span.end), 0);
 	let matchedPoints = 0;
-	let lastPoint = 0;
+	let lastPointMs = 0;
 	const accepted: number[] = [];
-	for (const [index, { point, title }] of points.entries()) {
+	for (const [index, { point, title, elapsedMs }] of points.entries()) {
 		const match = matchesMidRollPredicate(config!.predicate, { total_points: points.length, matched_points: matchedPoints,
-			total_duration: media.durationSeconds!, total_progress: point / media.durationSeconds!,
-			remaining_duration: spanDurationMilliseconds(point, media.durationSeconds!) / 1_000, point, num: index + 1,
-			last_mid_filler: spanDurationMilliseconds(lastPoint, point) / 1_000, title });
+			total_duration: totalMs / 1_000, total_progress: elapsedMs / totalMs,
+			remaining_duration: (totalMs - elapsedMs) / 1_000, point: elapsedMs / 1_000, num: index + 1,
+			last_mid_filler: (elapsedMs - lastPointMs) / 1_000, title });
 		if (match) {
 			accepted.push(point);
 			matchedPoints += 1;
-			lastPoint = point;
+			lastPointMs = elapsedMs;
 		}
 	}
 
@@ -126,6 +159,12 @@ export function planAiring(
 			span.fillerPresetId = settings.presetId;
 			spans.push(span);
 		}
+		const head = result.spans[0];
+		const tail = result.spans.at(-1);
+		if (head && tail) {
+			head.fillerStart = true;
+			tail.fillerFinish = true;
+		}
 		state = result.state;
 		elapsedMilliseconds += durationMilliseconds(result.durationSeconds);
 		if (fillerBudgetShortfall(result.initialProgress, result.progress, context.fillerShortfallWarningThresholdPercent)) {
@@ -137,15 +176,30 @@ export function planAiring(
 	if (rolls.pre) {
 		insert(rolls.pre, rolls.pre.consumerKey, 'pre', 'pre-roll');
 	}
-	let sourceStart = 0;
-	for (const point of accepted) {
-		appendPrimary(sourceStart, point);
-		sourceStart = point;
-		insert(config!, fillerConsumerKey, String(point), 'mid-roll');
+	let pointIndex = 0;
+	for (const span of retained) {
+		let sourceStart = span.start;
+		while (pointIndex < accepted.length && accepted[pointIndex]! < span.end) {
+			const point = accepted[pointIndex++]!;
+			appendPrimary(sourceStart, point);
+			sourceStart = point;
+			insert(config!, fillerConsumerKey, String(point), 'mid-roll');
+		}
+		appendPrimary(sourceStart, span.end);
 	}
-	appendPrimary(sourceStart, media.durationSeconds!);
 	if (rolls.post) {
 		insert(rolls.post, rolls.post.consumerKey, 'post', 'post-roll');
+	}
+	if (markers.length) {
+		const duration = durationMilliseconds(media.durationSeconds!) / 1_000;
+		const starts = new Set(retained.filter(span => span.start > 0).map(span => span.start));
+		const finishes = new Set(retained.filter(span => span.end < duration).map(span => span.end));
+		for (const span of spans) {
+			if (span.role === 'primary') {
+				span.markerStart = starts.has(span.sourceStartSeconds);
+				span.markerFinish = finishes.has(span.sourceFinishSeconds);
+			}
+		}
 	}
 	return { spans, durationSeconds: elapsedMilliseconds / 1_000, issues: context.issues };
 }

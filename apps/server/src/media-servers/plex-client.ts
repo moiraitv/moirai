@@ -2,7 +2,7 @@ import type { MediaFetch } from './http.js';
 import { MediaServerRequestError, mediaServerUrl, readJson } from './http.js';
 import { validatedMediaClientIdentifier, validatedMediaToken } from './credentials.js';
 import { PLEX_PRODUCT, plexAuthHeaders } from './plex-auth.js';
-import { MediaListingBudget } from './listing-budget.js';
+import { MediaScanBudget } from './listing-budget.js';
 import type {
 	MediaServerConnection,
 	MediaServerInspection,
@@ -76,15 +76,23 @@ export class PlexClient {
 		};
 	}
 
-	/** Page one library section into normalized movies, episodes, or other videos. */
+	/** Page playable items and join show GUIDs separately from episode GUIDs. */
 	async listItems(remoteLibraryId: string, typeKey: RemoteLibraryType, signal?: AbortSignal): Promise<RemoteMediaItem[]> {
 		if (typeKey === 'music-videos') {
 			return [];
 		}
 
+		const section = `/library/sections/${encodeURIComponent(remoteLibraryId)}/all`;
 		const plexType = typeKey === 'shows' ? 4 : 1;
-		const rows = await this.pages(`/library/sections/${encodeURIComponent(remoteLibraryId)}/all?type=${plexType}&includeGuids=1&includeChapters=1`, signal);
-		return rows.flatMap((row) => projectItem(row, typeKey));
+		const budget = new MediaScanBudget();
+		const rows = await this.pages(`${section}?type=${plexType}&includeGuids=1&includeChapters=1`, budget, signal);
+		const series = typeKey === 'shows' && rows.some(row => row.grandparentRatingKey)
+			? await this.pages(`${section}?type=2&includeGuids=1`, budget, signal).catch(() => {
+				signal?.throwIfAborted();
+				return undefined;
+			}) : [];
+		const seriesIds = series && new Map(series.map(row => [row.ratingKey!, projectGuids(row)]));
+		return rows.flatMap(row => projectItem(row, typeKey, seriesIds));
 	}
 
 	/** Report whether one rating key still exists. Network failures throw. */
@@ -123,10 +131,10 @@ export class PlexClient {
 	 * An empty library and a short page with no total are complete. An empty page before a
 	 * reported total, or a total smaller than the rows read, fails the scan so removals stay unconfirmed.
 	 */
-	private async pages(pathname: string, signal?: AbortSignal): Promise<PlexMetadata[]> {
+	private async pages(pathname: string, budget: MediaScanBudget, signal?: AbortSignal): Promise<PlexMetadata[]> {
 		const items: PlexMetadata[] = [];
 		let start = 0;
-		const budget = new MediaListingBudget();
+		const acceptPage = budget.beginListing();
 		for (;;) {
 			budget.nextPage();
 			const response = await this.fetch(this.url(pathname), {
@@ -156,7 +164,7 @@ export class PlexClient {
 			}
 			const page = metadata ?? [];
 
-			budget.acceptPage(page.map((row) => row?.ratingKey), total);
+			acceptPage(page.map((row) => row?.ratingKey), total);
 			if (page.length === 0) {
 				if (total === undefined || total === items.length) {
 					return items;
@@ -311,7 +319,7 @@ function projectLibrary(directory: PlexDirectory): RemoteLibraryListing[] {
 }
 
 /** Map one Plex metadata row onto a catalog item, dropping rows without a file. */
-function projectItem(row: PlexMetadata, typeKey: RemoteLibraryType): RemoteMediaItem[] {
+function projectItem(row: PlexMetadata, typeKey: RemoteLibraryType, seriesIds: Map<string, RemoteMediaItem['externalIds']> | undefined): RemoteMediaItem[] {
 	if (!row.ratingKey || !row.title) {
 		return [];
 	}
@@ -332,6 +340,7 @@ function projectItem(row: PlexMetadata, typeKey: RemoteLibraryType): RemoteMedia
 
 	const kind = typeKey === 'shows' ? 'episode' : typeKey === 'other' ? 'other' : 'movie';
 	const showId = row.grandparentRatingKey;
+	const showExternalIds = showId ? seriesIds?.get(showId) : undefined;
 	return [{
 		id: row.ratingKey,
 		etag: String(row.updatedAt ?? row.addedAt ?? row.ratingKey),
@@ -347,6 +356,7 @@ function projectItem(row: PlexMetadata, typeKey: RemoteLibraryType): RemoteMedia
 			plot: null,
 			posterPath: imagePath(row.grandparentThumb),
 			fanartPath: imagePath(row.grandparentArt),
+			...(showExternalIds !== undefined && { externalIds: showExternalIds }),
 		} : null,
 		seasonNumber: kind === 'episode' && typeof row.parentIndex === 'number' ? row.parentIndex : null,
 		seasonTitle: row.parentTitle ?? null,
@@ -362,7 +372,7 @@ function projectItem(row: PlexMetadata, typeKey: RemoteLibraryType): RemoteMedia
 			role: role.role ?? null,
 			sortOrder: index,
 		}] : []),
-		externalIds: (row.Guid ?? []).flatMap(projectGuid),
+		externalIds: projectGuids(row),
 		parts,
 		posterPath: imagePath(row.thumb),
 		landscapePath: null,
@@ -389,8 +399,8 @@ function imagePath(value: string | undefined): string | null {
 }
 
 /** Translate Plex guid strings such as imdb://tt1 into catalog external ids. */
-function projectGuid(guid: { id?: string }): Array<{ provider: string; value: string }> {
-	const id = guid.id ?? '';
+function projectGuid(guid: { id?: string }): RemoteMediaItem['externalIds'] {
+	const id = typeof guid?.id === 'string' ? guid.id : '';
 	const separator = id.indexOf('://');
 	if (separator <= 0) {
 		return [];
@@ -403,6 +413,11 @@ function projectGuid(guid: { id?: string }): Array<{ provider: string; value: st
 	}
 
 	return [{ provider, value }];
+}
+
+/** Read external GUIDs from an item or a series listing row. */
+function projectGuids(row: PlexMetadata): RemoteMediaItem['externalIds'] {
+	return Array.isArray(row.Guid) ? row.Guid.flatMap(projectGuid) : [];
 }
 
 /** Parse a Plex container-total header. An empty header is not zero. */

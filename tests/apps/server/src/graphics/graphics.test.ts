@@ -14,9 +14,9 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import Database from 'better-sqlite3';
-import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsSampleStart, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, remotePlaybackReference, resolveGraphicsGeometry, sampleWeatherView, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, weatherGraphicLayout, XMLTV_EPG_DAYS, type GraphicsLayer, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
+import { BUILTIN_GUIDE_TEMPLATE, channelCreateSchema, channelScheduleConfigSchema, graphicsSampleStart, graphicsShapeSvg, MAX_GRAPHICS_GRADIENT_STOPS, programCreateSchema, remotePlaybackReference, resolveGraphicsGeometry, sampleWeatherView, scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, weatherGraphicLayout, XMLTV_EPG_DAYS, type GraphicsDocument, type GraphicsLayer, type SchedulableMedia, type TimelineSegment } from '@moirai/shared';
 import { ETV_PLAYOUT_VERSION, toEtvPlayout } from '@moirai/ersatztv-contract';
-import { graphicsAnchoredOpacity, graphicsPreviewContextQuerySchema, graphicsPreviewContextSchema, graphicsPreviewSchema, graphicsSampleFrame, graphicsSampleTiming } from '@moirai/shared';
+import { graphicsAnchoredOpacity, graphicsAnchoredStart, graphicsMarkerAnchors, graphicsPreviewContextQuerySchema, graphicsPreviewContextSchema, graphicsPreviewSchema, graphicsSampleFrame, graphicsSampleTiming, segmentFadePresetIds } from '@moirai/shared';
 import { Temporal } from '@js-temporal/polyfill';
 import { applyNextMigration, readMigrationJournal } from '@server/db/migrations.js';
 import { createDatabase } from '@server/db/index.js';
@@ -83,6 +83,24 @@ it.each(['item-end', 'slot-end'] as const)('samples a visible gallery frame for 
 	const timing = { mode: 'once', anchor, phase: 1000, fade: 1000, hold: 6000 } as const;
 	const at = graphicsSampleFrame(timing)!;
 	expect(graphicsAnchoredOpacity(timing, graphicsSampleTiming(at), at)).toBeCloseTo(0.5);
+});
+
+it.each(graphicsMarkerAnchors)('samples %s on both sample items', anchor => {
+	const timing = { mode: 'once', anchor, phase: 1000, fade: 500, hold: 2000 } as const;
+	const at = graphicsSampleFrame(timing)!;
+	const period = graphicsSampleTiming(0).item!.finish;
+	expect(graphicsAnchoredOpacity(timing, graphicsSampleTiming(at), at)).toBe(1);
+	expect(graphicsAnchoredOpacity(timing, graphicsSampleTiming(at + period), at + period)).toBe(1);
+	expect(graphicsAnchoredOpacity(timing, {}, at)).toBe(0);
+});
+
+it('omits an offset that lands in removed source footage', () => {
+	const bounds = { markers: { intro: { start: 1000, end: 2000 }, spans: [
+		{ sourceStart: 0, start: 0, finish: 4000 }, { sourceStart: 8000, start: 4000, finish: 10_000 },
+	] } };
+	const timing = { mode: 'once', anchor: 'intro-start', phase: 4000, fade: 1000, hold: 2000 } as const;
+	expect(graphicsAnchoredStart(timing, bounds)).toBeUndefined();
+	expect(graphicsAnchoredStart({ ...timing, phase: 8000 }, bounds)).toBe(5000);
 });
 
 it('seeks to the committed primary ending on a 25-hour local day', async () => {
@@ -222,6 +240,89 @@ it('publishes media endings and one slot appearance on committed primary content
 			start: at + 3000, finish: at + 8000, appearanceOrigin: at + 2000 }, at + 3000)!;
 		expect(appearance).toMatchObject({ start: at + 3000, origin: at + 2000 });
 		expect(weatherOpacity(appearance, at + 3000)).toBe(1);
+	}
+	finally {
+		await state.close();
+	}
+});
+
+it('publishes detected marker timing once across midnight and filler and omits skipped and truncated boundaries', async () => {
+	const state = await fixture();
+	try {
+		const { repository, root, db } = state;
+		const midnight = Temporal.Now.plainDateISO('UTC').add({ days: 1 }).toZonedDateTime('UTC').toInstant();
+		const at = midnight.epochMilliseconds;
+		const stamp = (seconds: number) => new Date(at + seconds * 1000).toISOString();
+		const mediaItemId = randomUUID();
+		db.$client.exec("INSERT INTO libraries (id, name, type_key, source_type, source_config) VALUES ('movies', 'Movies', 'movies', 'on-disk', '{}')");
+		db.$client.prepare(`INSERT INTO media_items (id, library_id, stable_key, kind, title, sort_title, relative_path, playback_path,
+			metadata_status, metadata, fingerprint, duration_milliseconds) VALUES (?, 'movies', 'feature', 'movie', 'Feature', 'Feature',
+			'feature.mp4', '/media/feature.mp4', 'complete', '{}', 'fixture', 26000)`).run(mediaItemId);
+		const markers = repository.introCreditMarkers;
+		const media = markers.media([mediaItemId])[0]!;
+		const anchors = ['intro-start', 'intro-end', 'credits-start', 'credits-end'] as const;
+		const layers = anchors.map((anchor, index) => ({ ...shapedFixture.layers[0]!, id: randomUUID(),
+			timing: { mode: 'once', anchor, phase: [0, 1000, 1000, 2000][index]!, fade: 500, hold: index === 0 ? 13_000 : 1500 } as const }));
+		const preset = repository.graphics.save({ name: 'Detected anchors', yaml: JSON.stringify({ version: 1, layers }) });
+		const channel = await repository.createChannel(channelCreateSchema.parse({ number: '9', name: 'Markers', graphicsPresetId: preset.id }));
+		const owner = { channelId: channel.id, slotId: randomUUID(), templateId: randomUUID() };
+		const first = segment(at - 8000, at + 2000, { ...owner, mediaItemId, sourceFinishSeconds: 10 });
+		const airing = { id: first.id, primarySegmentId: first.id, start: stamp(-8), finish: stamp(21),
+			primaryStart: stamp(-8), primaryFinish: stamp(21), truncated: false };
+		first.airing = airing;
+		const filler = segment(at + 2000, at + 5000, { ...owner, airing, role: 'filler', mediaItemId: randomUUID(), sourceFinishSeconds: 3 });
+		const continued = segment(at + 5000, at + 21_000, { ...owner, airing, mediaItemId, sourceStartSeconds: 10, sourceFinishSeconds: 26 });
+		const cut = segment(at + 21_000, at + 37_000, { ...owner, mediaItemId, sourceStartSeconds: 6, sourceFinishSeconds: 22, truncated: true });
+		const segments = [first, filler, continued, cut];
+		repository.commitMaterializedTimeline({
+			channelId: channel.id, windowStart: stamp(-8), windowEnd: stamp(37), replaceFrom: stamp(-8), continuationAt: stamp(37),
+			inputFingerprint: 'detected markers', baseState: [], finalState: [], issues: [], committedAt: stamp(-8),
+			segments: segments.map(segment => ({ segment, mediaSnapshot: null, stateDelta: [] })),
+		});
+		const prepare = (committed = segments) => preparePlayoutGraphicsLabels(repository, channel, committed, 'UTC', 'http://localhost', 1000);
+		const cold = (await prepare())!;
+		expect(cold.markerDemand).toEqual([{ id: mediaItemId, kind: 'intro' }, { id: mediaItemId, kind: 'credits' }]);
+		expect(cold.segments.every(segment => segment.timingBounds?.markers === undefined)).toBe(true);
+		markers.store(media, 'credits', 'missing', [], Date.now() + 60_000);
+		expect((await prepare())?.markerDemand).toEqual([{ id: mediaItemId, kind: 'intro' }]);
+		markers.store(media, 'intro', 'local-chapter', [{ start: 2, end: 6 }]);
+		markers.store(media, 'credits', 'local-chapter', [{ start: 23, end: 26 }, { start: 13, end: 16 }]);
+
+		const prepared = (await prepare())!;
+		expect(prepared.markerDemand).toBeUndefined();
+		const timingBounds = prepared.segments.find(segment => segment.id === continued.id)!.timingBounds!;
+		expect(layers.map(layer => graphicsAnchoredStart(layer.timing, timingBounds))).toEqual([
+			at - 6000, at - 3000, at + 9000, at + 19_000,
+		]);
+		expect(graphicsAnchoredStart({ ...layers[0]!.timing, phase: 9000 }, timingBounds)).toBe(at + 6000);
+		const later = (await prepare(segments.slice(1)))!;
+		expect(later.segments.find(segment => segment.id === continued.id)?.timingBounds).toEqual(timingBounds);
+		const preview = await resolveGraphicsPreviewPosition(repository, channel, 17_250, 'UTC', 'http://localhost', false, 3, true, true);
+		const previewTiming = graphicsPreviewContextSchema.parse(preview.preview).timing!;
+		expect(graphicsAnchoredOpacity(layers[2]!.timing, previewTiming, 17_250)).toBe(0.5);
+		expect(graphicsAnchoredOpacity(layers[0]!.timing, previewTiming, 11_000)).toBe(0);
+		const legacyPreview = await resolveGraphicsPreviewPosition(repository, channel, 17_250, 'UTC', 'http://localhost', false, 3, true);
+		expect(legacyPreview.preview.timing?.markers).toBeUndefined();
+
+		const inputs = new Map([midnight.subtract({ hours: 24 }), midnight].map(day => {
+			const date = day.toString().slice(0, 10);
+			return [`${date}.json`, JSON.stringify(toEtvPlayout(segments.flatMap(segment => playoutItems(segment, day, day.add({ hours: 24 }), date))))];
+		}));
+		const snapshots = await GraphicsSnapshots.open(path.join(root, 'snapshots'));
+		const result = await decorateGraphics(root, prepared.presets, channel, prepared.segments, inputs, () => false, snapshots);
+		expect(result.issue).toBeUndefined();
+		const items = [...result.files.values()].flatMap(file => JSON.parse(file).items as Array<{
+			start: string; graphics?: Array<{ timing: NonNullable<ReturnType<typeof graphicsTiming>> }>;
+		}>);
+		const atStart = (seconds: number) => items.find(item => Date.parse(item.start) === at + seconds * 1000);
+		expect(atStart(-8)?.graphics?.map(layer => layer.timing.phase_offset_ms)).toEqual([2000, 5000]);
+		expect(atStart(0)?.graphics?.map(layer => layer.timing.clock)).toEqual(['wall']);
+		expect(atStart(2)?.graphics).toBeUndefined();
+		const [carry, ...afterBreak] = atStart(5)!.graphics!;
+		expect(carry?.timing.clock).toBe('wall');
+		expect(carry?.timing.phase_offset_ms).toBe((at - 6000) % carry!.timing.frequency_ms);
+		expect(afterBreak.map(layer => layer.timing.phase_offset_ms)).toEqual([4000, 14_000]);
+		expect(atStart(21)?.graphics?.map(layer => layer.timing.phase_offset_ms)).toEqual([8000]);
 	}
 	finally {
 		await state.close();
@@ -1652,9 +1753,12 @@ it.skipIf(!engine || !existsSync(engine))('renders the protected examples throug
 		const config = loadConfig({ dataDir: state.root, playbackEnginePath: engine! });
 		const documents = graphicsExamples.map(preset => parseGraphics(preset.yaml));
 		const blank = await renderGraphicsPreview(config, state.repository, { version: 1, layers: [] }, null, 5000);
-		for (const document of documents) {
-			const visible = await renderGraphicsPreview(config, state.repository, document!, null, 5000);
-			expect(visible.equals(blank)).toBe(false);
+		for (const [index, document] of documents.entries()) {
+			const { id, name } = graphicsExamples[index]!;
+			const fade = id === segmentFadePresetIds.leave || id === segmentFadePresetIds.enter;
+			const elapsed = fade ? graphicsSampleFrame(document.layers[0]!.timing)! : 5000;
+			const visible = await renderGraphicsPreview(config, state.repository, document, null, elapsed);
+			expect(visible.equals(blank), name).toBe(false);
 		}
 		const lowerThird = documents[1]!;
 		const hidden = await renderGraphicsPreview(config, state.repository, lowerThird, null, 0);
@@ -1761,6 +1865,42 @@ it.skipIf(!engine || !existsSync(engine))('renders selected channel video with p
 		}, channel, 4500);
 		expect(fromEnd.equals(afterSplit)).toBe(true);
 		await expect(renderGraphicsPreview(config, state.repository, draft, channel, 8000)).rejects.toThrow(/No committed programme video/);
+	}
+	finally {
+		await state.close();
+	}
+}, 40_000);
+
+it.skipIf(!engine || !existsSync(engine))('renders intro timing on a channel frame when the marker is cached', async () => {
+	const state = await fixture();
+	try {
+		const { repository, db, root } = state;
+		const config = loadConfig({ dataDir: root, playbackEnginePath: engine! });
+		const channel = await repository.createChannel(channelCreateSchema.parse({ number: '1', name: 'Preview station' }));
+		const video = path.join(root, 'red.mp4');
+		const mediaItemId = randomUUID();
+		db.$client.exec("INSERT INTO libraries (id, name, type_key, source_type, source_config) VALUES ('movies', 'Movies', 'movies', 'on-disk', '{}')");
+		db.$client.prepare(`INSERT INTO media_items (id, library_id, stable_key, kind, title, sort_title, relative_path, playback_path,
+			metadata_status, metadata, fingerprint, duration_milliseconds) VALUES (?, 'movies', 'red', 'movie', 'Red', 'Red',
+			'red.mp4', ?, 'complete', '{}', 'fixture', 10000)`).run(mediaItemId, video);
+		await runGraphicsProcess('ffmpeg', [
+			'-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=320x180:r=30',
+			'-t', '10', '-c:v', 'libx264', video,
+		], { timeout: 10_000 });
+		const start = Date.now() + 120_000;
+		vi.spyOn(repository, 'listMaterializedTimelineSegments').mockResolvedValue([{
+			segment: segment(start, start + 8000, { channelId: channel.id, mediaItemId, playbackPath: video, sourceStartSeconds: 2 }),
+			mediaSnapshot: null,
+			stateDelta: [],
+		}]);
+
+		const [watermark] = parseGraphics(graphicsExamples[0]!.yaml).layers;
+		const draft: GraphicsDocument = { version: 1, layers: [{ ...watermark!, timing: { mode: 'once', anchor: 'intro-end', phase: 2000, fade: 100, hold: 1200 } }] };
+		const blank = await renderGraphicsPreview(config, repository, draft, channel, 4500);
+		const markers = repository.introCreditMarkers;
+		markers.store(markers.media([mediaItemId])[0]!, 'intro', 'local-chapter', [{ start: 4, end: 8 }]);
+		const visible = await renderGraphicsPreview(config, repository, draft, channel, 4500);
+		expect(visible.equals(blank)).toBe(false);
 	}
 	finally {
 		await state.close();

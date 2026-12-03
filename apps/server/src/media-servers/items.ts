@@ -44,6 +44,8 @@ export interface RemoteParent {
 	plot: string | null;
 	posterPath: string | null;
 	fanartPath: string | null;
+	/** Omitted when series enrichment was unavailable. An empty list is an observed absence. */
+	externalIds?: RemoteMediaItem['externalIds'];
 }
 
 /** Optional provider facts used by shared filters and presentation without extra item requests. */

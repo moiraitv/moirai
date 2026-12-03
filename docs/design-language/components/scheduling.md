@@ -53,6 +53,12 @@ committed Guide into this editor. The [fresh mobile editor evidence](../images/s
 shows the existing surface; the reference catalog preserves its entry point without recreating the
 scheduling engine.
 
+## Filler type settings
+
+Slot filler, Template default filler, and Channel default filler share the same timeline and radio cards. Selecting a gap in the timeline or a card shows that type’s settings in the panel below. Keep the radio indicator and keyboard arrow behavior. On a single row, extend the selected card’s mint outline and tinted surface into the panel’s top edge. In the two-row phone layout, keep the selected card outlined and repeat its accent on the panel’s top edge.
+
+Use a 16px inset (`--space-4`) on every side of the settings panel. Place the settings heading first, then the preset summary and fields. Keep settings that apply across filler types, including segment transitions, below the panel with a divider. [Source component](../../../apps/web/src/components/schedules/FillerAssignmentsEditor.vue) · [Template default filler example](../../../apps/docs/src/public/screenshots/template-mid-roll.png)
+
 ## Guide data boundary
 
 The [Guide layout](../images/layouts/guide.png) retains the compact IPTV feed bar, M3U/XMLTV copy buttons, week

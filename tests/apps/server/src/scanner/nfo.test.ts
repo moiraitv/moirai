@@ -124,6 +124,21 @@ describe('parseKodiNfo', () => {
 		});
 	});
 
+	it('imports underscore-form provider IDs from a show sidecar', () => {
+		const result = parseKodiNfo(`<tvshow>
+			<title>Example Show</title>
+			<imdbid></imdbid><imdb_id>tt1234567</imdb_id>
+			<tmdbid>42</tmdbid><tmdb_id>99</tmdb_id>
+			<uniqueid type="tvdb" default="true">84</uniqueid><tvdb_id>84</tvdb_id>
+		</tvshow>`);
+
+		expect(result.externalIds).toEqual([
+			{ provider: 'tvdb', value: '84', isDefault: true },
+			{ provider: 'imdb', value: 'tt1234567', isDefault: false },
+			{ provider: 'tmdb', value: '42', isDefault: false },
+		]);
+	});
+
 	it('imports nested community ratings and keeps the user rating distinct', () => {
 		const result = parseKodiNfo(`<movie>
 			<ratings>

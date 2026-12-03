@@ -1,5 +1,5 @@
 import { Temporal } from '@js-temporal/polyfill';
-import type { ScheduleTemplate, ScheduleSlot, SelectionStateRecord, TimelineAiring, TimelineSegment } from '@moirai/shared';
+import type { ScheduleTemplate, ScheduleSlot, SegmentTransitions, SelectionStateRecord, TimelineAiring, TimelineSegment } from '@moirai/shared';
 import type { AiringPlan, AiringSpan } from './mid-roll.js';
 import { changedStateRecords, type SelectionResult } from './selection.js';
 import { segment, stableSegmentId } from './timeline-segment.js';
@@ -50,11 +50,12 @@ export function commitAiring(
 	template: ScheduleTemplate,
 	slot: ScheduleSlot,
 	layerId: string | null,
+	fillerTransitions: SegmentTransitions | undefined,
 ): void {
 	const spans: AiringSpan[] = plan?.spans ?? [{ media: selected.media, role: 'primary' as const, programId: slot.programId!,
 		sourceStartSeconds: 0, sourceFinishSeconds: selected.media.durationSeconds!, truncated: false, stateDelta: [] }];
 	const anchorId = stableSegmentId([context.channelId, slot.id, 'primary', selected.media.id, start.toString()]);
-	const airing = spans.some(span => span.role === 'filler') ? groupedAiring(spans, anchorId, start, finish) : null;
+	const airing = (spans.length > 1 || spans.some(span => span.role === 'filler')) ? groupedAiring(spans, anchorId, start, finish) : null;
 	let spanStart = start;
 	let committedPrimary = false;
 	const primaryDelta = changedStateRecords(context.state, selected.state);
@@ -64,6 +65,11 @@ export function commitAiring(
 		}
 		const naturalEnd = spanStart.add({ milliseconds: spanDurationMilliseconds(span.sourceStartSeconds, span.sourceFinishSeconds) });
 		const spanEnd = Temporal.Instant.compare(naturalEnd, finish) > 0 ? finish : naturalEnd;
+		const startEdge = span.markerStart && plan?.skipTransitions ? { skip: plan.skipTransitions }
+			: span.fillerStart && fillerTransitions ? { filler: fillerTransitions } : undefined;
+		const fillerEndsHere = span.role === 'filler' && (span.fillerFinish || spanEnd.epochMilliseconds === finish.epochMilliseconds);
+		const finishEdge = spanEnd === naturalEnd && span.markerFinish && plan?.skipTransitions ? { skip: plan.skipTransitions }
+			: fillerEndsHere && fillerTransitions ? { filler: fillerTransitions } : undefined;
 		const entry = segment({ channelId: context.channelId, templateId: template.id, slotId: slot.id,
 			scheduleLayerId: layerId, role: span.role, fillerStage: span.fillerStage, fillerPresetId: span.fillerPresetId, programId: span.programId, mediaItemId: span.media.id,
 			title: span.media.title, playbackPath: span.media.playbackPath,
@@ -73,6 +79,7 @@ export function commitAiring(
 			truncated: span.truncated || Temporal.Instant.compare(spanEnd, naturalEnd) < 0, airing,
 			programAncestry: span.role === 'primary' ? selected.programAncestry : span.programAncestry,
 			sequenceEntryPath: span.role === 'primary' ? selected.sequenceEntryPath : span.sequenceEntryPath,
+			...(startEdge || finishEdge ? { transitionEdges: { start: startEdge, finish: finishEdge } } : {}),
 		});
 		const firstPrimary = span.role === 'primary' && !committedPrimary;
 		const delta = firstPrimary ? primaryDelta : span.stateDelta;

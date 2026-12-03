@@ -854,3 +854,130 @@
 	padding: 0;
 	border: 0;
 }
+
+.media-marker-cache {
+	margin-top: 16px;
+
+	summary {
+		cursor: pointer;
+		color: var(--muted-strong);
+		font-weight: 600;
+	}
+}
+
+.media-marker-timeline {
+	--media-marker-intro-color: #63c7e5;
+	--media-marker-credits-color: #c8a5f9;
+	display: grid;
+	gap: 10px;
+	margin-top: 14px;
+}
+
+.media-marker-scale {
+	display: flex;
+	justify-content: space-between;
+	color: var(--muted-strong);
+	font-size: 0.8rem;
+	font-variant-numeric: tabular-nums;
+	margin-bottom: -4px;
+}
+
+.media-marker-row {
+	display: grid;
+	gap: 6px;
+
+	.field-hint {
+		margin: 0;
+	}
+}
+
+.media-marker-track {
+	position: relative;
+	isolation: isolate;
+	overflow: hidden;
+	height: 18px;
+	border: 1px solid var(--line-bright);
+	border-radius: var(--radius-control);
+	background: var(--panel-2);
+}
+
+.media-marker-label {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+}
+
+.media-marker-source {
+	color: var(--muted-strong);
+	font-size: 0.82rem;
+}
+
+.media-marker-swatch {
+	width: 8px;
+	height: 8px;
+	border-radius: 2px;
+}
+
+.media-marker-swatch,
+.media-marker-block {
+	&.is-intro {
+		background: var(--media-marker-intro-color);
+	}
+
+	&.is-credits {
+		background: var(--media-marker-credits-color);
+	}
+}
+
+.media-marker-block {
+	position: absolute;
+	inset-block: 0;
+
+	// Credits paint over the intro block. Repaint its upper half so an overlap shows both colors.
+	&.is-intro::after {
+		content: '';
+		position: absolute;
+		z-index: 1;
+		inset: 0;
+		inset-block-end: 50%;
+		background: inherit;
+	}
+}
+
+.media-marker-ranges,
+.media-marker-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 12px;
+}
+
+.media-marker-actions {
+	margin-block-start: 12px;
+}
+
+.media-marker-cache .media-marker-feedback {
+	margin-block-start: 12px;
+}
+
+.media-marker-progress {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+
+	.loading-spinner {
+		flex: 0 0 auto;
+		width: 16px;
+		height: 16px;
+		border-width: 2px;
+	}
+}
+
+.media-marker-ranges {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	color: var(--muted-strong);
+	font-size: 0.82rem;
+	font-variant-numeric: tabular-nums;
+}

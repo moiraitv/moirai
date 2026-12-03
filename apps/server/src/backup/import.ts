@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
-import { canonicalIdentityKey, SAMPLE_WEATHER_NAME, weatherSourceConfigSchema, customGraphicsConfigSchema, backupSettingsSchema, playbackSettingsSchema, CHANNEL_LOGO_MAX_BYTES, GUIDE_ARTWORK_MAX_BYTES, FALLBACK_FILLER_MAX_BYTES } from '@moirai/shared';
+import { canonicalIdentityKey, SAMPLE_WEATHER_NAME, INTRO_CREDIT_MARKER_SETTINGS_KEY, weatherSourceConfigSchema, customGraphicsConfigSchema, backupSettingsSchema, playbackSettingsSchema, CHANNEL_LOGO_MAX_BYTES, GUIDE_ARTWORK_MAX_BYTES, FALLBACK_FILLER_MAX_BYTES } from '@moirai/shared';
 import { backupAiPreferences } from '../ai/settings.js';
 import { validateChannelLogo } from '../artwork/channel-logo-store.js';
 import { normalizeGuideArtwork } from '../artwork/guide-artwork-store.js';
@@ -110,6 +110,9 @@ export async function prepareDatabase(config: BackupPaths, staging: string, mani
 			}
 			else if (row.key === 'playback') {
 				playbackSettingsSchema.parse(JSON.parse(row.value));
+			}
+			else if (row.key === INTRO_CREDIT_MARKER_SETTINGS_KEY) {
+				z.boolean().parse(JSON.parse(row.value));
 			}
 			else {
 				throw new BackupContentError('Backup contains an unsupported settings key');

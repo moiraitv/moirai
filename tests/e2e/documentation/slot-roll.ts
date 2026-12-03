@@ -28,7 +28,7 @@ test('saves roll frequency at each assignment level', { tag: '@docs-screenshot' 
 	await closing.getByRole('combobox', { name: 'Preset' }).selectOption(closingId);
 	await closing.getByRole('combobox', { name: 'Source Program' }).selectOption(sequenceProgramIds[1]!);
 	await expect(frequency).toHaveValue('once-per-slot');
-	await page.setViewportSize({ width: 1440, height: 1000 });
+	await page.setViewportSize({ width: 1440, height: 1200 });
 	await captureSection(page, defaults, 'template-slot-roll.png');
 
 	await editor.getByRole('button', { name: 'Advanced scheduling behavior' }).click();

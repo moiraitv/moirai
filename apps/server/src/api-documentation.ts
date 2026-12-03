@@ -25,6 +25,7 @@ const csrfProtectedMethods = new Set(['delete', 'patch', 'post', 'put']);
 /** Event names and operator-facing explanations included in AsyncAPI HTML. */
 const liveEventDescriptions = [
 	['system.ready', 'Confirms the connection and supplies its stable connection identifier.'],
+	['background-activity.changed', 'Prompts Status to reload its background activity snapshot.'],
 	['library.changed', 'Reports library configuration, watcher, source-detection, or reconciliation changes.'],
 	['embeddings.changed', 'Reports coalesced local media and refinement embedding preparation progress and missing model status.'],
 	['scan.changed', 'Reports scan lifecycle, progress, counts, and programming impact.'],

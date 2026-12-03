@@ -465,7 +465,9 @@ export const scheduleTemplates = sqliteTable('schedule_templates', {
 	defaultMidRoll: text('default_mid_roll', { mode: 'json' }).$type<MidRollConfig | null>(),
 	defaultPreRoll: text('default_pre_roll', { mode: 'json' }).$type<FillerAssignment | null>(),
 	defaultPostRoll: text('default_post_roll', { mode: 'json' }).$type<FillerAssignment | null>(),
+	fillerTransitions: text('filler_transitions', { mode: 'json' }).$type<import('@moirai/shared').SegmentTransitions>(),
 	graphicsAssignment: text('graphics_assignment', { mode: 'json' }).$type<import('@moirai/shared').GraphicsAssignment>(),
+	introCreditSkipping: text('intro_credit_skipping', { mode: 'json' }).$type<import('@moirai/shared').IntroCreditSkipping>(),
 	...timestamps,
 }, (table) => [uniqueIndex('schedule_templates_name_key_unique').on(table.nameKey)]);
 
@@ -486,11 +488,15 @@ export const scheduleSlots = sqliteTable(
 		startSeconds: integer('start_seconds').notNull(),
 		programId: text('program_id').references(() => schedulingPrograms.id, { onDelete: 'restrict' }),
 		stateScope: text('state_scope').$type<ScheduleSlot['stateScope']>().notNull(),
+		introCreditSkipping: text('intro_credit_skipping', { mode: 'json' }).$type<import('@moirai/shared').IntroCreditSkipping>(),
+		skipIntro: integer('skip_intro', { mode: 'boolean' }).notNull().default(false),
+		skipCredits: integer('skip_credits', { mode: 'boolean' }).notNull().default(false),
 		startEligibility: text('start_eligibility', { mode: 'json' })
 			.$type<ScheduleSlot['startEligibility']>()
 			.notNull(),
 		guide: text('guide', { mode: 'json' }).$type<ScheduleSlot['guide']>().notNull().default({ mode: 'items' }),
 		filler: text('filler', { mode: 'json' }).$type<ScheduleSlot['filler']>().notNull(),
+		fillerTransitions: text('filler_transitions', { mode: 'json' }).$type<import('@moirai/shared').SegmentTransitions>(),
 		midRoll: text('mid_roll', { mode: 'json' }).$type<ScheduleSlot['midRoll']>().notNull().default({ mode: 'inherit' }),
 		preRoll: text('pre_roll', { mode: 'json' }).$type<ScheduleSlot['preRoll']>().notNull().default({ mode: 'inherit' }),
 		postRoll: text('post_roll', { mode: 'json' }).$type<ScheduleSlot['postRoll']>().notNull().default({ mode: 'inherit' }),
@@ -658,6 +664,7 @@ export const materializedTimelineSegments = sqliteTable(
 		programAncestry: text('program_ancestry', { mode: 'json' }).$type<string[]>().notNull().default([]),
 		externalSourceType: text('external_source_type').$type<import('@moirai/shared').ExternalMediaSourceType>(),
 		fillerPresetId: text('filler_preset_id'),
+		transitionEdges: text('transition_edges', { mode: 'json' }).$type<import('@moirai/shared').SegmentTransitionEdges>(),
 		mediaItemId: text('media_item_id'),
 		role: text('role').$type<'primary' | 'filler' | 'dead-air'>().notNull(),
 		title: text('title').notNull(),

@@ -13,8 +13,9 @@ if (process.argv.includes('-protocols')) {
 const buffer = Buffer.alloc(fstatSync(4).size);
 readSync(4, buffer, 0, buffer.length, 0);
 const { scenario, log } = JSON.parse(buffer.toString());
-const chapters = process.argv.some(arg => arg.includes(':chapter='));
-appendFileSync(log, `${chapters ? 'chapters' : 'metadata'}\n`);
+const fields = process.argv[process.argv.indexOf('-show_entries') + 1];
+const chapters = fields.includes(':chapter=');
+appendFileSync(log, `${chapters ? 'chapters' : fields.includes('stream_tags=') ? 'playback' : 'metadata'}\n`);
 if (scenario === 'abort') {
 	process.on('SIGTERM', () => setTimeout(() => process.exit(0), 150));
 	setInterval(() => undefined, 1_000);

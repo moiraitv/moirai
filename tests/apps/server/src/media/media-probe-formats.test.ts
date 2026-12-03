@@ -108,14 +108,22 @@ describe('real media probing', () => {
 		expect(result).toMatchObject({ chapterLimitExceeded: true, chapters: [] });
 	});
 
-	it('keeps the output limit when requesting all stream tags', async () => {
+	it('recovers playback facts when arbitrary stream tags exceed the output limit', async () => {
 		const input = encode('small.mkv', ['-c:v', 'libx264', '-c:a', 'aac']);
 		const metadata = path.join(root, 'large-metadata.txt');
 		await writeFile(metadata, `;FFMETADATA1\n[STREAM]\nCOMMENT=${'x'.repeat(300_000)}\n`);
 		const file = path.join(root, 'large-tags.mkv');
 		execFileSync(ffmpeg, ['-v', 'error', '-i', input, '-f', 'ffmetadata', '-i', metadata,
-			'-map', '0', '-map_metadata:s:v:0', '1:s:0', '-c', 'copy', file]);
-		await expect(probe.probe(root, file)).rejects.toMatchObject({ code: 'invalid-output' });
+			'-map', '0', '-map_metadata:s:v:0', '1:s:0', '-metadata:s:a:0', 'language=eng', '-c', 'copy', file]);
+		const result = await probe.probe(root, file);
+		expect(result.durationMilliseconds).toBeGreaterThanOrEqual(2_000);
+		expect(result).toMatchObject({
+			chapterLimitExceeded: true,
+			streams: [
+				{ type: 'video', codec: 'h264', durationMilliseconds: 2_000 },
+				{ type: 'audio', codec: 'aac', language: 'eng' },
+			],
+		});
 	});
 });
 

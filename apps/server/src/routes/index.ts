@@ -1,3 +1,5 @@
+import { registerIntroCreditMarkerRoutes } from './intro-credit-markers.js';
+import type { IntroCreditMarkerService } from '../media/intro-credit-markers/service.js';
 import { registerDataSourceRoutes } from './data-sources.js';
 import type { WeatherRegistry } from '../weather/registry.js';
 import { registerGraphicsRoutes } from './graphics.js';
@@ -49,9 +51,12 @@ import { registerExternalResolverRoutes } from './external-resolvers.js';
 import { registerExternalMediaManagementRoutes } from './external-media.js';
 import type { ExternalMediaService } from '../media/external-media-service.js';
 import { registerSystemRoutes } from './system.js';
+import type { BackgroundActivity } from '../operations/background-activity.js';
 
 /** Services captured by HTTP handlers after route registration. */
 export interface HttpRouteDependencies {
+	backgroundActivity: BackgroundActivity;
+	introCreditMarkers: IntroCreditMarkerService;
 	externalMedia: ExternalMediaService;
 	backups: BackupService;
 	restartAfterRestore?: () => Promise<void>;
@@ -97,6 +102,7 @@ export function registerHttpRoutes(
 	registerGraphicsRoutes(app, dependencies);
 	registerCustomGraphicsRoutes(app, dependencies.customGraphics);
 	registerDataSourceRoutes(app, dependencies.weatherRegistry);
+	registerIntroCreditMarkerRoutes(app, dependencies);
 	registerMidRollPresetRoutes(app, dependencies);
 	registerLibraryRoutes(app, dependencies);
 	registerMediaServerRoutes(app, dependencies);

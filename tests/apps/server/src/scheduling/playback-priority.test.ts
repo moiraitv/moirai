@@ -159,3 +159,26 @@ it('reserves bounded live capacity when ordinary admission is full, including a 
 		await settled;
 	}
 });
+
+it('releases an in-flight marker wait when live preparation is admitted', async () => {
+	const owner = pool(2);
+	const lookup = vi.fn(async (_demand, waitMs: number, signal?: AbortSignal) => {
+		expect(waitMs).toBeGreaterThan(0);
+		await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+		return false;
+	});
+	const materialization = owner.materialize('UTC', async () => {}, () => {}, 1, [], lookup);
+	const worker = workers[0]!;
+	const job = worker.messages[0]!;
+	worker.emit('message', { id: job.id, requestId: 7, waitMs: 1_000, demand: [{ id: 'media', kind: 'intro' }] });
+	const live = owner.playoutRead({ kind: 'playout-preparation', channelId: 'channel', timeZone: 'UTC', startDate: '2026-10-02', days: 3 }, true);
+	const settled = Promise.allSettled([materialization, live]);
+	try {
+		await vi.waitFor(() => expect(worker.messages.at(-1)).toMatchObject({ kind: 'marker-result', requestId: 7, changed: false }));
+		expect(workers[1]!.messages[0]?.kind).toBe('playout-read');
+	}
+	finally {
+		await owner.close();
+		await settled;
+	}
+});

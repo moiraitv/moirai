@@ -39,7 +39,7 @@ If there are no channels, you'll need to create one before previewing. A failed 
 
 ## Use Program metadata
 
-Fields set in a Program’s [Guide and graphics metadata](/scheduling/programs#guide-and-graphics-metadata) section are available as `program.metadata` on listings. Each item uses the fields of the Program that selected it, with fields inherited from enclosing Sequences. A Block listing uses the Program assigned to the slot, while a Filler listing uses the filler’s Program when available. Missing custom fields render as blank text.
+Fields set under [Metadata](/scheduling/programs#guide-and-graphics-metadata) in a Program’s **Guide and Graphics** section are available as `program.metadata` on listings. Each item uses the fields of the Program that selected it, with fields inherited from enclosing Sequences. A Block listing uses the Program assigned to the slot, while a Filler listing uses the filler’s Program when available. Missing custom fields render as blank text.
 
 For example, to prefix a movie title with its showcase actor, replace the title in the Movie tab with the line below. Movies without a value still show their regular title.
 

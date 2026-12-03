@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { eligibleSequenceEntries, type ChannelSchedule, type ScheduleTemplate, type SchedulingCatalog, type SchedulingProgram, type SchedulableMedia } from '@moirai/shared';
+import { eligibleSequenceEntries, normalizeIntroCreditSkipping, type ChannelSchedule, type IntroCreditSkipping, type ScheduleTemplate, type SchedulingCatalog, type SchedulingProgram, type SchedulableMedia } from '@moirai/shared';
 import { referencedMidRollPresetIds } from './mid-roll-presets.js';
 import { semanticSchedulingFingerprint } from '../semantic/fingerprint.js';
 import { templatePlaybackInput } from './template-playback.js';
@@ -188,6 +188,7 @@ export function inputFingerprint(
 	programs: SchedulingProgram[],
 	catalog: SchedulingCatalog,
 	context: InputFingerprintContext = new InputFingerprintContext(),
+	channelIntroCreditSkipping?: IntroCreditSkipping,
 ): string {
 	// Restrict templates and recursively referenced programs to this channel schedule.
 	const virtualTemplates = directProgramTemplates(schedule.channelId, schedule, programs);
@@ -251,11 +252,13 @@ export function inputFingerprint(
 
 	const scope = context.scope(catalog, libraryIds, itemIds, groupIds);
 	const fillerPresetIds = referencedMidRollPresetIds(selectedTemplates, [schedule]);
+	const channelSkipping = normalizeIntroCreditSkipping(channelIntroCreditSkipping);
 
 	// Hash stable authored inputs and catalog eligibility data together.
 	return context.fingerprint({
 		duplicateAvoidancePolicy: DUPLICATE_AVOIDANCE_POLICY_VERSION,
 		...(fillerPresetIds.length ? { fillerProvenance: 1 } : {}),
+		...(channelSkipping ? { channelIntroCreditSkipping: channelSkipping } : {}),
 		schedule: { ...schedule, avoidCrossChannelDuplicates: schedule.avoidCrossChannelDuplicates ?? true },
 		templates: selectedTemplates.map(template => context.playback(template)),
 		programs: selectedPrograms.map(program => {

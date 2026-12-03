@@ -5,7 +5,7 @@ import { open } from 'node:fs/promises';
 import { MediaPreviewError, parseMediaRange } from '../media/media-preview.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { graphicsAssetSchema, graphicsDraftSchema, graphicsPresetSchema, graphicsPreviewContextQuerySchema, graphicsPreviewContextSchema, graphicsPreviewSchema, graphicsRenderLayers } from '@moirai/shared';
+import { graphicsAssetSchema, graphicsDraftSchema, graphicsLayerMarkerAnchor, graphicsPresetSchema, graphicsPreviewContextQuerySchema, graphicsPreviewContextSchema, graphicsPreviewSchema, graphicsRenderLayers } from '@moirai/shared';
 import type { HttpRouteDependencies } from './index.js';
 import { apiOperation, emptyResponseSchema, idParamsSchema, responseContent } from './contracts.js';
 import { parseId } from './params.js';
@@ -123,7 +123,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 				const saved = await repository.graphics.save(draft, id);
 				if (update) {
 					const channels = await repository.listChannels();
-					const scopedChannels = new Set<string>();
+					const scopedChannels = new Set(repository.graphics.channelsUsingTransition(saved.id));
 					for (const [key, assignment] of repository.graphics.assignments()) {
 						if ('presetId' in assignment && assignment.presetId === saved.id) {
 							const [scope, id] = key.split(':') as [string, string];
@@ -264,6 +264,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 
 	app.get('/api/v1/graphics/preview-context', { schema: apiOperation({
 		operationId: 'readGraphicsPreviewContext', tags, summary: 'Read graphics template values at a committed channel position',
+		description: 'Set timing=true for scheduled timing bounds and markers=true for cached intro and credits coordinates.',
 		querystring: graphicsPreviewContextQuerySchema,
 		response: { 200: responseContent('Path-free preview context with a broadcast position when resolved', 'application/json', graphicsPreviewContextSchema) },
 		errors: [400, 404, 500, 503],
@@ -303,6 +304,7 @@ export function registerGraphicsRoutes(app: FastifyInstance, dependencies: Pick<
 						kind: 'graphics-context', channelId, elapsedMs, timeZone: config.timeZone, publicUrl: config.publicUrl,
 						guideDays: config.guideDays, render: true, includeContext: graphicsRenderLayers(document.layers).some(layer => needsGraphicsContext(layer) || needsCustomGraphicsContext(layer)),
 						...(document.layers.some(layer => !layer.hidden && layer.timing.mode === 'once' && layer.timing.anchor) && { timing: 'true' }),
+						...(document.layers.some(graphicsLayerMarkerAnchor) && { markers: 'true' }),
 					}, signal);
 					position = (JSON.parse(body) as GraphicsPreviewPosition | null) ?? undefined;
 				}

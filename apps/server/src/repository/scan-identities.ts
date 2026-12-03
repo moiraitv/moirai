@@ -1,6 +1,29 @@
 import { preserveMusicGroupIdentities } from './music-group-identities.js';
+import { remoteSeriesConflicts } from '../media-servers/series-conflicts.js';
+import { mediaExternalIdSchema } from '@moirai/shared/api-contracts';
 import type { mediaGroups } from '../db/schema.js';
-import type { DiscoveredGroup, DiscoveredItem } from './contracts.js';
+import type { CatalogConflictObservation, DiscoveredGroup, DiscoveredItem } from './contracts.js';
+
+/** Keep saved provider IDs for unchanged remote shows when enrichment could not be read. */
+export function retainRemoteSeriesIds(
+	groups: DiscoveredGroup[],
+	existingGroups: Array<typeof mediaGroups.$inferSelect>,
+): CatalogConflictObservation[] | undefined {
+	const unenriched = groups.filter(group => group.kind === 'show' && group.metadata.externalIds === undefined);
+	if (!unenriched.length) {
+		return undefined;
+	}
+
+	const previous = new Map(existingGroups.filter(group => group.kind === 'show')
+		.map(group => [group.sourceKey ?? group.stableKey, group.metadata.externalIds]));
+	for (const group of unenriched) {
+		const ids = mediaExternalIdSchema.array().safeParse(previous.get(group.sourceKey ?? group.stableKey));
+		if (ids.success) {
+			group.metadata.externalIds = ids.data;
+		}
+	}
+	return remoteSeriesConflicts(groups);
+}
 
 /**
  * Preserve group IDs when an indexed source folder can be matched unambiguously.

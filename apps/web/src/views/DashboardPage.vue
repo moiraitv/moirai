@@ -8,6 +8,7 @@ import type { DataConflict, Library as LibraryRecord } from '@moirai/shared';
 import { api } from '../api';
 import { channelLogoUrl } from '../channel-logo';
 import LoadingState from '../components/LoadingState.vue';
+import BackgroundActivityPanel from '../components/BackgroundActivityPanel.vue';
 import PageHeader from '../components/PageHeader.vue';
 import PlaybackNowPlaying from '../components/PlaybackNowPlaying.vue';
 import StatusPill from '../components/StatusPill.vue';
@@ -55,6 +56,7 @@ const POSITION_CLOCK_INTERVAL_MS = 1_000;
 const mediaCount = computed(() =>
 	libraries.value.reduce((total, library) => total + library.itemCount, 0));
 const channelsById = computed(() => new Map(channels.value.map((channel) => [channel.id, channel])));
+const overviewReady = computed(() => loaded.value && channelsLoaded.value && summaryLoaded.value);
 
 /** Format active playback capacity with a noun matching the active count. */
 function playbackCapacity(): string {
@@ -197,7 +199,27 @@ onUnmounted(() => {
 			"
 			label="Loading overview…"
 		/>
-		<template v-else-if="loaded && channelsLoaded && summaryLoaded">
+		<template v-else-if="overviewReady">
+			<div class="status-metrics">
+				<article class="status-metric">
+					<span class="status-metric-icon green"><Library :size="17" aria-hidden="true" /></span>
+					<span class="status-metric-label">Libraries</span>
+					<strong class="status-metric-value">{{ libraries.length }}</strong>
+					<small>{{ countLabel(mediaCount, 'indexed item') }}</small>
+				</article>
+				<article class="status-metric">
+					<span class="status-metric-icon blue"><TvMinimal :size="17" aria-hidden="true" /></span>
+					<span class="status-metric-label">Channels</span>
+					<strong class="status-metric-value">{{ channels.length }}</strong>
+					<small>Configured for playout</small>
+				</article>
+				<article class="status-metric">
+					<span class="status-metric-icon purple"><RadioTower :size="17" aria-hidden="true" /></span>
+					<span class="status-metric-label">IPTV service</span>
+					<strong class="status-metric-value status-metric-service">{{ playback?.status ?? 'Checking' }}</strong>
+					<small>{{ playbackCapacity() }}</small>
+				</article>
+			</div>
 			<div class="section-heading status-session-heading">
 				<div>
 					<p class="eyebrow">On demand</p>
@@ -276,24 +298,9 @@ onUnmounted(() => {
 					<p>A channel worker starts when an IPTV client tunes to that channel.</p>
 				</div>
 			</div>
-			<div class="metric-grid">
-				<article class="metric">
-					<span class="metric-icon green"><Library :size="20" /></span><span>Libraries</span
-					><strong>{{ libraries.length }}</strong
-					><small>{{ countLabel(mediaCount, 'indexed item') }}</small>
-				</article>
-				<article class="metric">
-					<span class="metric-icon blue"><TvMinimal :size="20" /></span><span>Channels</span
-					><strong>{{ channels.length }}</strong
-					><small>Configured for playout</small>
-				</article>
-				<article class="metric">
-					<span class="metric-icon purple"><RadioTower :size="20" /></span
-					><span>IPTV service</span
-					><strong class="metric-status">{{ playback?.status ?? 'Checking' }}</strong
-					><small class="playback-capacity">{{ playbackCapacity() }}</small>
-				</article>
-			</div>
+		</template>
+		<BackgroundActivityPanel :libraries="libraries" :channels="channels" />
+		<template v-if="overviewReady">
 			<div class="section-heading">
 				<div>
 					<p class="eyebrow">Live index</p>

@@ -14,6 +14,9 @@ import { guideTimelinePreview } from '../guide/preview.js';
 import { schedulingRootProgramIds } from './catalog.js';
 import { resolveProgramSchedule } from './direct-program-templates.js';
 import { generateTimelineDetailed, type GenerateTimelineInput } from './engine.js';
+import { markerEligible } from './marker-spans.js';
+import { scheduleUsesMarkers } from './skipping-policy.js';
+import { IntroCreditMarkerRepository } from '../repository/intro-credit-markers.js';
 import { libraryTypeMediaKind } from './quick-setup-resources.js';
 import { schedulingProgramStatuses } from './status.js';
 import { publicTimelineIssue } from './timeline-issues.js';
@@ -90,6 +93,12 @@ export class PreviewExecutor {
 				? await this.channel(job.request)
 				: job.request.kind === 'sequence' ? await this.sequence(job.request) : await this.quickSetup(job.request);
 			prepared.input.fillerShortfallWarningThresholdPercent = settings.fillerShortfallWarningThresholdPercent;
+			const input = prepared.input;
+			if (scheduleUsesMarkers(input.schedule, [input.template, ...(input.templates ?? [])], input.programs, input.channelIntroCreditSkipping)) {
+				input.markers = new IntroCreditMarkerRepository(this.db).snapshot(
+					input.catalog.media.filter(markerEligible).map(item => item.id),
+				);
+			}
 		}
 		finally {
 			if (snapshot) {
@@ -109,7 +118,8 @@ export class PreviewExecutor {
 	/** Load saved programs and selection state for an unsaved layered schedule. */
 	private async channel(request: Extract<PreviewRequest, { kind: 'channel' }>): Promise<PreparedPreview> {
 		const { input, timeZone } = request;
-		if (!(await this.channels.getChannel(input.channelId))) {
+		const channel = await this.channels.getChannel(input.channelId);
+		if (!channel) {
 			throw Object.assign(new Error('Channel not found'), { statusCode: 404, expose: true });
 		}
 
@@ -134,7 +144,8 @@ export class PreviewExecutor {
 		const catalog = await this.scheduling.withSchedulingCursorAliases(baseCatalog, state);
 		return {
 			input: { channelId: input.channelId, timeZone, startDate: input.startDate, days: input.days,
-				schedule, template, templates: resolved.templates, programs, catalog, state },
+				schedule, template, templates: resolved.templates, programs, catalog, state,
+				channelIntroCreditSkipping: channel.introCreditSkipping },
 			project: (generated) => guideTimelinePreview(generated, resolved.templates, programs),
 		};
 	}

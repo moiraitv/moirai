@@ -5,10 +5,10 @@ import { validateGuideTemplateReference } from './guide-templates.js';
 import { validateCreditReference } from './subtitle-validation.js';
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
-import type { Channel, ChannelCreate, ChannelUpdate } from '@moirai/shared';
-import { canonicalChannelNumberKey, effectiveChannelTvgId } from '@moirai/shared';
+import type { Channel, ChannelCreate, ChannelUpdate, IntroCreditSkipping } from '@moirai/shared';
+import { canonicalChannelNumberKey, effectiveChannelTvgId, introCreditSkippingChanged, normalizeIntroCreditSkipping } from '@moirai/shared';
 import type { MoiraiDatabase } from '../db/index.js';
-import { channels } from '../db/schema.js';
+import { channels, channelSchedules } from '../db/schema.js';
 import { ResourceIdentityConflictError } from './resource-identity.js';
 import { currentTimestamp } from '../time.js';
 
@@ -39,6 +39,15 @@ export class ChannelRepository {
 		}));
 	}
 
+	/** Load only authored skip policies for scheduled channels in one batched read. */
+	async listChannelIntroCreditSkipping(): Promise<Map<string, IntroCreditSkipping>> {
+		const rows = await this.db.select({ id: channels.id,
+			raw: sql<string>`json_extract(${channels.config}, '$.introCreditSkipping')` })
+			.from(channelSchedules).innerJoin(channels, eq(channels.id, channelSchedules.channelId))
+			.where(sql`json_type(${channels.config}, '$.introCreditSkipping') = 'object'`);
+		return new Map(rows.map(row => [row.id, JSON.parse(row.raw) as IntroCreditSkipping]));
+	}
+
 	/** Return a channel by identifier. */
 	async getChannel(id: string): Promise<Channel | null> {
 		const [row] = await this.db.select().from(channels).where(eq(channels.id, id));
@@ -60,6 +69,8 @@ export class ChannelRepository {
 
 	/** Create a channel with its stable Moirai XMLTV identifier. */
 	async createChannel(input: ChannelCreate, useDefaultProfile = false): Promise<Channel> {
+		input = { ...input, introCreditSkipping: normalizeIntroCreditSkipping(input.introCreditSkipping) };
+		new GraphicsRepository(this.db).validateTransitions([input.introCreditSkipping?.transitions]);
 		validateGraphicsReference(this.db, input.graphicsPresetId);
 		validateCreditReference(this.db, input.subtitlePreferences);
 		validateGuideTemplateReference(this.db, input);
@@ -106,7 +117,9 @@ export class ChannelRepository {
 		void _id;
 		void _createdAt;
 		void _updatedAt;
-		const config = { ...currentConfig, ...input } as ChannelCreate;
+		const config = { ...currentConfig, ...input,
+			introCreditSkipping: normalizeIntroCreditSkipping(input.introCreditSkipping ?? current.introCreditSkipping) } as ChannelCreate;
+		new GraphicsRepository(this.db).validateTransitions([config.introCreditSkipping?.transitions]);
 		validateGraphicsReference(this.db, input.graphicsPresetId);
 		if (input.subtitlePreferences !== undefined) {
 			validateCreditReference(this.db, input.subtitlePreferences);
@@ -114,6 +127,7 @@ export class ChannelRepository {
 		validateGuideTemplateReference(this.db, config);
 		const effectiveTvgId = effectiveChannelTvgId({ id, number: config.number });
 		const numberKey = canonicalChannelNumberKey(config.number);
+		const updatedAt = currentTimestamp();
 
 		this.db.transaction((tx) => {
 			const numberConflict = tx
@@ -132,10 +146,14 @@ export class ChannelRepository {
 					name: config.name,
 					effectiveTvgId,
 					config: applyEncodingProfile(tx, config),
-					updatedAt: currentTimestamp(),
+					updatedAt,
 				})
 				.where(eq(channels.id, id))
 				.run();
+			// Catalog recovery must honor the usual cutover for an authored Channel default.
+			if (introCreditSkippingChanged(current.introCreditSkipping, config.introCreditSkipping)) {
+				tx.update(channelSchedules).set({ updatedAt }).where(eq(channelSchedules.channelId, id)).run();
+			}
 		});
 
 		return this.getChannel(id);
