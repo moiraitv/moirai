@@ -46,6 +46,13 @@ export class ViewingPreferenceObserver {
 		}
 	}
 
+	/** Drain pending observations before discarding the old timeline and its viewing durations. */
+	async resetChannel(channelId: string): Promise<void> {
+		await this.queues.get(channelId);
+		this.segmentCache.delete(channelId);
+		this.encounters.delete(channelId);
+	}
+
 	/** Queue one request observation so concurrent segment requests cannot double-score an item. */
 	observe(channelId: string, client: PlaybackClientActivity, nowMs = Date.now()): void {
 		if (!this.enabled) {

@@ -48,14 +48,18 @@ export async function guideRead(repository: Repository, request: GuideReadReques
 		});
 	}
 
-	const [channels, materialized, templates] = await timeAsyncPhase('read', () => Promise.all([
-		repository.listChannels(),
+	const allChannels = await timeAsyncPhase('read', () => repository.listChannels());
+	const channels = request.kind === 'xmltv' ? allChannels.filter(channel => channel.enabled !== false) : allChannels;
+	const [materialized, templates] = await timeAsyncPhase('read', () => Promise.all([
 		readCommittedScheduleGuide(
 			repository,
 			request.timeZone,
 			request.startDate,
 			request.days,
-			{ includeMediaCatalog: true, guideDays: request.guideDays ?? XMLTV_EPG_DAYS },
+			{
+				includeMediaCatalog: true, guideDays: request.guideDays ?? XMLTV_EPG_DAYS,
+				...(request.kind === 'xmltv' && { channelIds: new Set(channels.map(channel => channel.id)) }),
+			},
 		),
 		repository.guideTemplates.sourcesById(),
 	]));
@@ -93,7 +97,7 @@ export async function guideRead(repository: Repository, request: GuideReadReques
 	};
 	if (request.kind === 'xmltv') {
 		const body = await timeAsyncPhase('compute', () => buildXmltv(
-			channels.filter(channel => channel.enabled !== false),
+			channels,
 			materialized.guide,
 			materialized.catalog,
 			request.publicUrl,

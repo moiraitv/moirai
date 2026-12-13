@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readdir, rename, rm } from 'node:fs/promises';
+import { copyFile, cp, mkdir, realpath, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
@@ -28,21 +28,39 @@ function preserveAuthentication(config: AppConfig, staging: string): void {
 		restored.close();
 	}
 }
+/** Resolve existing ancestors even when restore will create the final directory. */
+async function physicalPath(filename: string): Promise<string> {
+	try {
+		return await realpath(filename);
+	}
+	catch (error) {
+		const parent = path.dirname(filename);
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === filename) {
+			throw error;
+		}
+		return path.join(await physicalPath(parent), path.basename(filename));
+	}
+}
+
 /** Reject overlapping storage roots before any destructive replacement or generated-data cleanup. */
-function validateDestinations(config: AppConfig): void {
-	const roots = [...Object.values(assetRoots(config)), config.artworkCacheDir, config.playbackStreamDir, config.playbackPlayoutDir].map(root => path.resolve(root));
-	const protectedPaths = [config.databasePath, config.backupDir, path.join(config.dataDir, 'restore-staging')].map(root => path.resolve(root));
-	for (const root of roots) {
-		if (protectedPaths.some(target => target === root || target.startsWith(`${root}${path.sep}`))
-			|| roots.some(other => other !== root && other.startsWith(`${root}${path.sep}`))
-			|| roots.filter(other => other === root).length > 1) {
-			throw new Error('Restore requires separate managed asset, generated data, database, backup, and staging locations');
+async function validateDestinations(config: AppConfig): Promise<void> {
+	const roots = [...Object.values(assetRoots(config)), config.artworkCacheDir, config.playbackStreamDir, config.playbackPlayoutDir];
+	const protectedPaths = [config.databasePath, config.backupDir, path.join(config.dataDir, 'restore-staging')];
+	const paths = [...roots, ...protectedPaths].map(root => path.resolve(root));
+
+	// Check both names and physical locations. Removing a symlink inside a managed root is destructive too.
+	for (const locations of [paths, await Promise.all(paths.map(physicalPath))]) {
+		for (const [index, root] of locations.slice(0, roots.length).entries()) {
+			if (root === path.parse(root).root || locations.some((other, i) => i !== index
+				&& (other === root || other.startsWith(`${root}${path.sep}`)))) {
+				throw new Error('Restore requires separate managed asset, generated data, database, backup, and staging locations');
+			}
 		}
 	}
 }
 /** Persist restore intent only after validation and a successful pre-restore recovery archive. */
 export async function stageRestore(config: AppConfig, staging: string): Promise<void> {
-	validateDestinations(config);
+	await validateDestinations(config);
 	await atomicJson(path.join(config.dataDir, 'restore-journal.json'), { staging, authenticationCaptured: false });
 }
 /** Replace a destination file via a temporary sibling, including across independently mounted volumes. */
@@ -65,7 +83,7 @@ export async function resumeRestore(config: AppConfig): Promise<boolean> {
 	if (!journal) {
 		return false;
 	}
-	validateDestinations(config);
+	await validateDestinations(config);
 	const stagingRoot = path.join(config.dataDir, 'restore-staging');
 	if (path.dirname(journal.staging) !== stagingRoot) {
 		throw new Error('Restore journal points outside private staging');

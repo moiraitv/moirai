@@ -777,9 +777,9 @@ export abstract class ScanRepository {
 		}
 
 		const intervalMilliseconds = REMOVAL_CONFIRMATION_INTERVAL_MINUTES * 60_000;
-		const nextCheckAt = new Date(Math.min(...rows.map(
-			(row) => Date.parse(row.lastCountedAt ?? row.firstMissingAt) + intervalMilliseconds,
-		))).toISOString();
+		const earliest = rows.reduce((minimum, row) =>
+			Math.min(minimum, Date.parse(row.lastCountedAt ?? row.firstMissingAt)), Infinity);
+		const nextCheckAt = new Date(earliest + intervalMilliseconds).toISOString();
 		return {
 			revision: state.revision,
 			nextCheckAt,

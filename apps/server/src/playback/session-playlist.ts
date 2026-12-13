@@ -1,3 +1,6 @@
+/** The worker pads segment counters to six digits and continues into wider sequence numbers. */
+export const SESSION_SEGMENT = /^live\d{6,20}\.(?:ts|vtt)$/u;
+
 /**
  * Keep the public HLS timeline for one channel across worker restarts. Video and subtitle
  * playlists share offsets and retain only the highest published sequence counters.
@@ -27,7 +30,7 @@ export class SessionPlaylistContinuity {
 				media += Number(line.slice('#EXT-X-MEDIA-SEQUENCE:'.length));
 				lines.push(`#EXT-X-MEDIA-SEQUENCE:${media}`, `#EXT-X-DISCONTINUITY-SEQUENCE:${discontinuity}`);
 			}
-			else if (/^live\d{6}\.(?:ts|vtt)$/u.test(line)) {
+			else if (SESSION_SEGMENT.test(line)) {
 				media += 1;
 				lines.push(`${line}?generation=${generation}`);
 			}

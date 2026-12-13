@@ -172,8 +172,8 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 		&& resolveScheduleDay(input, Temporal.PlainDate.from(saved.date)).some((resolved) =>
 			resolved.template.id === saved.templateId && resolved.slot.id === saved.slotId
 			&& resolved.layerId === saved.scheduleLayerId
-			&& instantFor(Temporal.PlainDate.from(saved.date), resolved.startSeconds, input.timeZone).toString() === saved.intervalStart
-			&& instantFor(Temporal.PlainDate.from(saved.date), resolved.endSeconds, input.timeZone).toString() === saved.intervalEnd)
+			&& resolved.start.instant.toString() === saved.intervalStart
+			&& resolved.end.instant.toString() === saved.intervalEnd)
 		? saved : null;
 
 
@@ -187,11 +187,11 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 		const date = firstDate.add({ days: day });
 		for (const resolved of resolveScheduleDay(input, date)) {
 			const { slot, template, layerId, boundary, boundaryOrigin, boundaryLayerId } = resolved;
-			const nominalStart = instantFor(date, resolved.startSeconds, input.timeZone);
-			const nominalEnd = instantFor(date, resolved.endSeconds, input.timeZone);
+			const nominalStart = resolved.start.instant;
+			const nominalEnd = resolved.end.instant;
 			activeOccurrence = Temporal.Instant.compare(nominalStart, windowEnd) < 0
 				|| (carriedStart !== null && Temporal.Instant.compare(carriedStart, windowEnd) < 0)
-				? guideOccurrence(input.channelId, resolved, date, input.timeZone) : null;
+				? guideOccurrence(input.channelId, resolved) : null;
 			if (activeOccurrence) {
 				activeOccurrence.playbackComplete = false;
 				guideOccurrences.push(activeOccurrence);
@@ -300,7 +300,7 @@ export function generateTimelineDetailed(input: GenerateTimelineInput): Timeline
 			);
 			const slotPre = rolls?.pre?.frequency === 'once-per-slot' ? rolls.pre : undefined;
 			const slotPost = rolls?.post?.frequency === 'once-per-slot' ? rolls.post : undefined;
-			const identity = `${input.schedule.generationSeed ?? ''}:${input.channelId}:${template.id}:${slot.id}:${layerId ?? ''}:${date}:${resolved.startSeconds}:${resolved.endSeconds}`;
+			const identity = `${input.schedule.generationSeed ?? ''}:${input.channelId}:${template.id}:${slot.id}:${layerId ?? ''}:${date}:${resolved.start.seconds}:${resolved.end.seconds}`;
 			const startInside = replanning
 				|| (!resumedStage && initialCursor?.equals(cursor) && Temporal.Instant.compare(cursor, nominalStart) > 0);
 			let intro = slotPre && !startInside && (!resumedStage || resumedStage === 'intro')

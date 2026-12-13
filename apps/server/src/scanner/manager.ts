@@ -330,15 +330,15 @@ export class ScannerManager {
 
 	/** Reconcile only current tombstone paths without creating a scan-history record. */
 	private async performPresenceCheck(libraryId: string, signal: AbortSignal): Promise<void> {
-		const [library, batch] = await Promise.all([
-			this.repository.getLibraryScanTarget(libraryId),
-			this.repository.getMissingItemPresenceBatch(libraryId),
-		]);
-		if (!library || !batch) {
-			return;
-		}
-
 		try {
+			const [library, batch] = await Promise.all([
+				this.repository.getLibraryScanTarget(libraryId),
+				this.repository.getMissingItemPresenceBatch(libraryId),
+			]);
+			if (!library || !batch) {
+				return;
+			}
+
 			const adapter = this.sources.require(library.sourceType);
 			if (!adapter.checkPresence) {
 				this.launchScan(libraryId, 'periodic');

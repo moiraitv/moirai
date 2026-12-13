@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 import { z } from 'zod';
-import { audioPreferencesSchema, catalogProgramItemFilterSchema, excludedItemIdsSchema, subtitlePreferencesSchema } from '@moirai/shared';
+import { audioPreferencesSchema, catalogProgramItemFilterSchema, excludedItemIdsSchema, introCreditSkippingSchema, subtitlePreferencesSchema } from '@moirai/shared';
 import { api } from '../../api';
 import { useResourceDraft } from '../../composables/useResourceDraft';
 import { legacyAiProgramDraftSchema } from './ai-program-draft';
@@ -35,7 +35,7 @@ export function useProgramDraft<T extends { externalUrl: string; metadataRows: u
 		kind: 'program', identity,
 		nullableSchema: z.object({ form: z.object({
 			aiSelectionPrompt: z.string().nullable(), queryItemLimit: z.number().nullable(),
-			filter: catalogProgramItemFilterSchema,
+			filter: catalogProgramItemFilterSchema, introCreditSkipping: introCreditSkippingSchema,
 			audioPreferences: audioPreferencesSchema, subtitlePreferences: subtitlePreferencesSchema,
 		}) }),
 		// An unrelated draft must not reapply the address or metadata from an older saved Program.

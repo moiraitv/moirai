@@ -1425,6 +1425,9 @@ and omitted-field API parsing retain their existing behavior.
 A channel has an always-available base template or direct program. Conditional templates or programs stack above it and can use
 nested date, month, weekday, annual-range, and time-range predicates. A no-program slot is transparent:
 it falls through to the next lower layer. Its slot filler is therefore disabled.
+Local clock changes split the scheduling day into intervals with a constant UTC offset. Pairs of
+repeated time boundaries have distinct instants for playback, continuation, and guide listings.
+Skipped wall-clock times contribute no airtime.
 Direct program assignments resolve to stable, transient single-slot daily templates for preview,
 guide, and materialization. They use the standard new-template start and midnight boundary defaults
 without creating saved templates. Existing template assignments remain unchanged after upgrade.
@@ -2583,7 +2586,8 @@ active for two minutes before it is recorded. The initial item in a tune session
 points and later items contribute one. Per-item pre-roll, mid-roll, and post-roll spans belong to
 the primary airing's encounter, so breaks and resumed content do not earn additional scores. The observer caches
 the primary item through the airing's finish; joining during inserted filler requires one anchor
-lookup, while joining during primary content requires none. Only media and show references, encounter
+lookup, while joining during primary content requires none. Regenerating a channel drains its
+pending observations and clears its cached airing and encounter times before playback resumes. Only media and show references, encounter
 type, points, and time are persisted; network addresses and User-Agents are not. Effective scores use a 180-day
 half-life, and negligible events are pruned after two years. Administrators can inspect the strongest
 decayed preferences from a Current scores dialog on Settings, with artwork, hierarchy labels, and
@@ -2955,7 +2959,8 @@ approvals, and builds from source archives remain supported without Git history.
 
 The channel editor’s On/Off draft setting controls M3U and XMLTV publication. Disabled channels
 retain their configuration and internal schedules, but public feeds omit their channel entries and
-programming. The persisted `enabled` setting defaults to true for new and legacy channel configs.
+programming. XMLTV checks coverage and budgets segments only for published schedules.
+The persisted `enabled` setting defaults to true for new and legacy channel configs.
 
 Channel logos can be safe external HTTP(S) URLs or managed PNG files. Managed uploads support an
 unconstrained crop and never upscale beyond the source or channel resolution. Browser and server
@@ -3068,7 +3073,8 @@ remain required. Validation errors retain safe archive, schema, record, or asset
 workers, with request IDs and bounded diagnostics that exclude raw configuration values.
 
 Capture drains admitted configuration mutations before snapshotting the database and managed files,
-then releases protection before compression. Read-only draft schedule previews can run during
+then releases protection before compression. A disconnected client’s write remains active until its
+handler finishes. Read-only draft schedule previews can run during
 capture, including those submitted as POST requests. A confirmed restore requires a retained pre-restore
 backup, stops consumers and database writers, preserves destination administrator identities while
 invalidating sessions, and replaces configuration through a persisted commit-forward journal.
@@ -3077,7 +3083,9 @@ or delivery; failed preparation does not trigger a restart. Interrupted replacem
 migrations or consumers start. Fresh services restart in the same process; derived state is rebuilt.
 Managed asset directories retain their roots while their contents are replaced from immutable staging,
 so mounted asset volumes remain usable and interrupted copies can be retried. Generated directory
-contents are also cleared without removing their roots. Deployment settings and media paths are not
+contents are also cleared without removing their roots. Staging and resuming a restore check both
+configured paths and resolved symlink destinations for overlaps and reject filesystem roots as
+cleanup targets. Deployment settings and media paths are not
 remapped.
 Upgrade recovery runs before migrations and on version changes; failures warn but do not block
 startup. Restore preparation failures leave live configuration unchanged. Known storage errors retain

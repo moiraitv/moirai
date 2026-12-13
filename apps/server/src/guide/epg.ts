@@ -458,22 +458,20 @@ export class EpgService {
 			return { body: result.body, etag: result.etag!, startDate: result.startDate!, generatedAt: result.generatedAt! };
 		}
 
-		const [channels, materialized] = await Promise.all([
-			this.repository.listChannels(),
-			readCommittedGuideAfterMaterializing(
-				() => readCommittedScheduleGuide(
-					this.repository,
-					this.timeZone,
-					startDate,
-					this.guideDays,
-					{ includeMediaCatalog: true, guideDays: this.guideDays },
-				),
-				this.ensureMaterialized,
+		const channels = (await this.repository.listChannels()).filter(channel => channel.enabled !== false);
+		const materialized = await readCommittedGuideAfterMaterializing(
+			() => readCommittedScheduleGuide(
+				this.repository,
+				this.timeZone,
+				startDate,
+				this.guideDays,
+				{ includeMediaCatalog: true, guideDays: this.guideDays, channelIds: new Set(channels.map(channel => channel.id)) },
 			),
-		]);
+			this.ensureMaterialized,
+		);
 		const templates = await this.repository.guideTemplates.sourcesById();
 		const body = await buildXmltv(
-			channels.filter(channel => channel.enabled !== false),
+			channels,
 			materialized.guide,
 			materialized.catalog,
 			this.publicUrl,

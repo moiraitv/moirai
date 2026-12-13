@@ -676,8 +676,10 @@ function chooseContent(
 		value.remainingItemIds = value.remainingItemIds.filter((id) => availableIds.has(id));
 		const known = new Set(value.cycleItemIds);
 		const added = seededOrder(candidates.filter(candidate => !known.has(candidate.id)), strategy.seed, consumerKey, value.cycle);
-		value.remainingItemIds.push(...added.map((candidate) => candidate.id));
-		value.cycleItemIds.push(...added.map((candidate) => candidate.id));
+		for (const candidate of added) {
+			value.remainingItemIds.push(candidate.id);
+			value.cycleItemIds.push(candidate.id);
+		}
 		if (value.remainingItemIds.length === 0) {
 			value.cycle += 1;
 			value.remainingItemIds = seededOrder(candidates, strategy.seed, consumerKey, value.cycle).map(candidate => candidate.id);

@@ -13,6 +13,7 @@ import sensible from '@fastify/sensible';
 import { validatorCompiler } from 'fastify-type-provider-zod';
 import type { LiveEventPublisher } from '@server/operations/live-events.js';
 import type { HardwareAccelerationResolver } from '@server/playback/hardware-acceleration.js';
+import { ViewingPreferenceObserver } from '@server/playback/viewing-preference-observer.js';
 import { PlaybackEngine } from '@server/playback/playback-engine.js';
 import { supportsDiagnosticLaunchers } from '@server/playback/diagnostic-launchers.js';
 import { ETV_HLS_SEGMENT_MS } from '@moirai/ersatztv-contract';
@@ -118,7 +119,7 @@ it('accepts a ready marker after the base timeout when the channel requests extr
 	}
 });
 
-it('continues both public HLS timelines when a replacement worker reuses counters and segment names', async () => {
+it.each(['000000', '1000000'])('continues both public HLS timelines when a worker reuses segment %s', async counter => {
 	const root = await mkdtemp(path.join(tmpdir(), 'moirai-session-generation-'));
 	const app = Fastify();
 	const channelId = randomUUID();
@@ -138,8 +139,8 @@ it('continues both public HLS timelines when a replacement worker reuses counter
 	const internals = engine as unknown as { sessions: Map<string, unknown> };
 	const directory = path.join(root, channelId);
 	const sessionUrl = `/iptv/session/${channelId}`;
-	const video = 'live000000.ts';
-	const subtitle = 'live000000.vtt';
+	const video = 'live' + counter + '.ts';
+	const subtitle = 'live' + counter + '.vtt';
 	const publish = async (text: string, sequence: number, discontinuity: number, marker: boolean, generation = randomUUID()) => {
 		const manifest = (file: string) => ['#EXTM3U', `#EXT-X-MEDIA-SEQUENCE:${sequence}`,
 			...(discontinuity ? [`#EXT-X-DISCONTINUITY-SEQUENCE:${discontinuity}`] : []),
@@ -877,4 +878,42 @@ it.each([false, true])('keeps startup and unchanged-session fallback diagnostics
 	finally {
 		await rm(root, { recursive: true, force: true });
 	}
+});
+
+it('qualifies viewing against the replacement airing after regeneration', async () => {
+	let mediaItemId = 'old';
+	const start = Date.parse('2026-01-01T00:00:00Z');
+	const recordViewingPreference = vi.fn();
+	const repository = {
+		listMaterializedTimelineSegments: async () => [{ segment: {
+			id: mediaItemId, mediaItemId, role: 'primary', finish: '2026-01-01T01:00:00Z',
+		} }],
+		recordViewingPreference,
+	} as unknown as Repository;
+	const logger = { warn: vi.fn() } as unknown as FastifyBaseLogger;
+	const observer = new ViewingPreferenceObserver(repository, logger, true);
+	const engine = new PlaybackEngine(
+		repository,
+		{ syncChannel: vi.fn() } as unknown as PlayoutSynchronizer,
+		{ publish: vi.fn() },
+		logger,
+		{} as HardwareAccelerationResolver,
+		'/engine',
+		'/streams',
+		'http://localhost',
+		1000,
+		1000,
+	);
+	Object.assign(engine, { viewingPreferences: observer });
+	observer.observe('channel', { key: 'viewer', started: true }, start);
+	await new Promise(resolve => setImmediate(resolve));
+
+	await engine.regenerateSchedule('channel', async () => {
+		mediaItemId = 'new';
+	});
+	for (const seconds of [30, 90, 150]) {
+		observer.observe('channel', { key: 'viewer', started: false }, start + seconds * 1000);
+	}
+	await new Promise(resolve => setImmediate(resolve));
+	expect(recordViewingPreference).toHaveBeenCalledExactlyOnceWith('new', 2, 'initial', new Date(start + 150_000).toISOString());
 });

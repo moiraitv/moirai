@@ -42,3 +42,30 @@ it('filters disabled channels from XMLTV worker jobs and restores them when enab
 		database.close();
 	}
 });
+
+it('excludes failed hidden schedules from XMLTV while retaining internal coverage checks', async () => {
+	const database = createDatabase(':memory:', path.resolve('drizzle'));
+	try {
+		const repository = new Repository(database.db);
+		await repository.createChannel(channelCreateSchema.parse({ number: '1', name: 'Published' }));
+		const hidden = await repository.createChannel(channelCreateSchema.parse({ number: '2', name: 'Hidden', enabled: false }));
+		const library = await repository.createLibrary({ name: 'Movies', typeKey: 'movies', sourceType: 'on-disk',
+			sourceConfig: { scanRoot: '/media', playbackRoot: null }, enabled: true, watcherEnabled: false, scanIntervalMinutes: 15 });
+		const program = await repository.createProgram({ name: 'Movies', config: { type: 'content',
+			source: { type: 'library-query', libraryId: library.id, kinds: ['movie'], genres: [] }, strategy: { type: 'sequential' } } });
+		await repository.setChannelSchedule(hidden.id, { defaultTemplateId: null, defaultProgramId: program.id, layers: [], defaultFiller: null });
+		await repository.markTimelineFailed(hidden.id, 'No coverage', new Date().toISOString());
+
+		const request = { timeZone: 'UTC', publicUrl: 'https://moirai.test', startDate: new Date().toISOString().slice(0, 10), days: 1 };
+		const xmltv = await guideRead(repository, { ...request, kind: 'xmltv' });
+		expect(xmltv.body).toContain('Published');
+		expect(xmltv.body).not.toContain('Hidden');
+		const unavailable = { statusCode: 503, channelIds: [hidden.id] };
+		await expect(guideRead(repository, { ...request, kind: 'guide' })).rejects.toMatchObject(unavailable);
+		await repository.updateChannel(hidden.id, { enabled: true });
+		await expect(guideRead(repository, { ...request, kind: 'xmltv' })).rejects.toMatchObject(unavailable);
+	}
+	finally {
+		database.close();
+	}
+});

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
-import { programConfigSchema, type SchedulingProgram } from '@moirai/shared';
+import { REMOVAL_CONFIRMATION_INTERVAL_MINUTES, programConfigSchema, type SchedulingProgram } from '@moirai/shared';
 import { createDatabase } from '@server/db/index.js';
 import { schedulingPrograms } from '@server/db/schema.js';
 import { Repository } from '@server/repository/index.js';
@@ -109,3 +109,17 @@ it('marks and heals a large missing library without losing its removal safeguard
 	expect(database.sqlite.prepare("SELECT count(*) AS count FROM media_items WHERE availability = 'available'").get()).toEqual({ count: 33_000 });
 	expect(database.sqlite.prepare('SELECT count(*) AS count FROM media_removal_tombstones').get()).toEqual({ count: 0 });
 }, 20_000);
+
+it('schedules the earliest presence check across a library larger than the argument limit', async () => {
+	const count = 150_000;
+	const { database, repository } = fixture(count);
+	database.sqlite.prepare("UPDATE libraries SET reconciliation_status = 'removal-approval-required', reconciliation_revision = ?").run(randomUUID());
+	database.sqlite.prepare(`INSERT INTO media_removal_tombstones
+		(item_id, library_id, source_identity_hash, first_missing_at, last_missing_at, last_counted_at)
+		SELECT id, library_id, 'source', ?, ?, CASE WHEN id = 'item-500' THEN NULL ELSE ? END FROM media_items`)
+		.run(timestamp, timestamp, '2026-09-11T00:10:00.000Z');
+
+	const batch = await repository.getMissingItemPresenceBatch(libraryId);
+	expect(batch?.targets).toHaveLength(count);
+	expect(batch?.nextCheckAt).toBe(new Date(Date.parse(timestamp) + REMOVAL_CONFIRMATION_INTERVAL_MINUTES * 60_000).toISOString());
+}, 30_000);

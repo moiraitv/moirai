@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { Temporal } from '@js-temporal/polyfill';
 import type { ChannelSchedule, GuideOccurrence, ScheduleTemplate, TimelineSegment } from '@moirai/shared';
-import { instantFor, resolveScheduleDay, type ResolvedScheduleSlot } from '../scheduling/schedule-day.js';
+import { resolveScheduleDay, type ResolvedScheduleSlot } from '../scheduling/schedule-day.js';
 import type { MaterializedSegmentRecord } from '../repository/contracts.js';
 
 /** Capture nominal identity independently of the content chosen for this occurrence. */
-export function guideOccurrence(channelId: string, resolved: ResolvedScheduleSlot, date: Temporal.PlainDate, timeZone: string): GuideOccurrence {
-	const start = instantFor(date, resolved.startSeconds, timeZone).toString();
-	const finish = instantFor(date, resolved.endSeconds, timeZone).toString();
+export function guideOccurrence(channelId: string, resolved: ResolvedScheduleSlot): GuideOccurrence {
+	const start = resolved.start.instant.toString();
+	const finish = resolved.end.instant.toString();
 	const { template, slot, layerId } = resolved;
 	return {
 		id: createHash('sha256').update(JSON.stringify([channelId, template.id, slot.id, layerId, start, finish])).digest('hex'),
@@ -158,7 +158,7 @@ export function recoverGuideOccurrences(
 	for (let offset = -1; offset <= days; offset += 1) {
 		const day = date.add({ days: offset });
 		for (const resolved of resolveScheduleDay({ schedule, template, templates, timeZone }, day)) {
-			candidates.push(guideOccurrence(schedule.channelId, resolved, day, timeZone));
+			candidates.push(guideOccurrence(schedule.channelId, resolved));
 		}
 	}
 

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, writeFile, rm, cp, readdir, stat, rename } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, cp, readdir, stat, rename, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -1108,4 +1108,20 @@ it('isolates damaged archives while retaining healthy recovery points and deleti
 	finally {
 		value.database.close();
 	}
+});
+
+it('rejects filesystem roots and backup aliases before staging or resuming a restore', async () => {
+	const root = await mkdtemp(path.join(os.tmpdir(), 'moirai-restore-paths-'));
+	roots.push(root);
+	const config = loadConfig({ dataDir: root, backupDir: path.join(root, 'archives') });
+	const staging = path.join(root, 'restore-staging', 'pending');
+	await mkdir(config.backupDir);
+	const recovery = path.join(config.backupDir, 'recovery.zip');
+	await writeFile(recovery, 'recovery');
+	await expect(stageRestore({ ...config, playbackStreamDir: path.parse(root).root }, staging)).rejects.toThrow(/separate/);
+	await stageRestore(config, staging);
+	await symlink(config.backupDir, config.playbackStreamDir, 'dir');
+	await expect(resumeRestore(config)).rejects.toThrow(/separate/);
+	await expect(stageRestore(config, staging)).rejects.toThrow(/separate/);
+	expect(await readFile(recovery, 'utf8')).toBe('recovery');
 });

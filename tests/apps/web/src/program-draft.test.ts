@@ -63,6 +63,23 @@ it('retains requested result counts even when the server-save dirty state is cle
 	expect(reopened.form.aiResultLimit).toBe(AI_RESULT_COUNTS[0]);
 });
 
+it.each(['enter', 'leave'])('recovers a cleared %s transition and other pending Program edits', async side => {
+	const saved = { introCreditSkipping: { transitions: { [side]: crypto.randomUUID() } } };
+	const pending = { name: 'Edited', introCreditSkipping: { transitions: { [side]: null } } };
+	const first = editor();
+	Object.assign(first.form, saved);
+	await first.draft.open('v1', () => {});
+	Object.assign(first.form, pending);
+	expect(await first.draft.flush()).toBe(true);
+	first.scope.stop();
+
+	const reopened = editor();
+	Object.assign(reopened.form, saved);
+	await reopened.draft.open('v1', () => {});
+	expect(reopened.draft.recovered.value).toBe(true);
+	expect(reopened.form).toMatchObject(pending);
+});
+
 it('restores cleared Program limits, prompts, filters, and inherited preferences', async () => {
 	const saved = { aiSelectionPrompt: 'Earlier selection', queryItemLimit: 10,
 		filter: { releaseYearFrom: 2000 }, audioPreferences: { language: 'eng' },

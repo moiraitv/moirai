@@ -204,3 +204,22 @@ it('does not repeatedly iterate growing library or group arrays during indexing'
 	}
 	expect(visits).toBeLessThanOrEqual(items.length * 3);
 });
+
+it('starts an unlimited Shuffle cycle larger than the argument limit', () => {
+	const items = Array.from({ length: 150_000 }, (_, index) => media(String(index), 30));
+	const c = context(items);
+	c.programs.set('program', { id: 'program', name: 'Program', createdAt: c.now, updatedAt: c.now,
+		config: { type: 'content', source: { type: 'library-query', libraryId: 'library', kinds: [], genres: [] },
+			strategy: { type: 'shuffle', seed: 'fixture' } } });
+
+	const selection = selectProgram('program', 'consumer', new Map(), c)!;
+	vi.mocked(createHash).mockClear();
+	const cycle = selection.state.get('consumer')!.value;
+	if (cycle.type !== 'shuffle') {
+		throw new Error('Expected a Shuffle cycle');
+	}
+	expect(new Set(cycle.cycleItemIds).size).toBe(items.length);
+	expect(cycle.cycleItemIds[0]).toBe(selection.media.id);
+	expect(cycle.remainingItemIds).toHaveLength(items.length - 1);
+	expect(cycle.remainingItemIds).not.toContain(selection.media.id);
+}, 30_000);

@@ -12,14 +12,43 @@ export function instantFor(date: Temporal.PlainDate, seconds: number, timeZone: 
 	return dateTime.toZonedDateTime(timeZone, { disambiguation: 'compatible' }).toInstant();
 }
 
+/** A local clock boundary with its unambiguous position on the playback timeline. */
+interface DayPoint {
+	seconds: number;
+	instant: Temporal.Instant;
+}
+
+/** Walk constant-offset spans so repeated times occur twice and skipped times never occur. */
+function dayPoints(date: Temporal.PlainDate, timeZone: string, boundaries: Set<number>): DayPoint[] {
+	const offsets = [...boundaries].sort((left, right) => left - right);
+	const end = date.add({ days: 1 }).toZonedDateTime(timeZone);
+	const points: DayPoint[] = [];
+	let span = date.toZonedDateTime(timeZone);
+	while (span.epochMilliseconds < end.epochMilliseconds) {
+		const transition = span.offsetNanoseconds === end.offsetNanoseconds ? null : span.getTimeZoneTransition('next');
+		const limit = Math.min(transition?.epochMilliseconds ?? Infinity, end.epochMilliseconds);
+		const seconds = span.hour * 3600 + span.minute * 60 + span.second;
+		points.push({ seconds, instant: span.toInstant() });
+		for (const offset of offsets) {
+			const at = span.epochMilliseconds + (offset - seconds) * 1000;
+			if (offset > seconds && at < limit) {
+				points.push({ seconds: offset, instant: Temporal.Instant.fromEpochMilliseconds(at) });
+			}
+		}
+		span = transition ?? end;
+	}
+	points.push({ seconds: SECONDS_PER_SCHEDULING_DAY, instant: end.toInstant() });
+	return points;
+}
+
 /** Effective slot after calendar predicates and template layering are resolved. */
 export interface ResolvedScheduleSlot {
 	template: ScheduleTemplate;
 	layerId: string | null;
 	layerIndex: number;
 	slot: ScheduleSlot;
-	startSeconds: number;
-	endSeconds: number;
+	start: DayPoint;
+	end: DayPoint;
 	boundary: ScheduleBoundary;
 	boundaryOrigin: 'template' | 'layer-entry' | 'layer-exit';
 	boundaryLayerId: string | null;
@@ -74,17 +103,12 @@ export function resolveScheduleDay(
 			boundaries.add(seconds);
 		}
 	}
-	const points = [...boundaries].sort((left, right) => left - right);
+	const points = dayPoints(date, input.timeZone, boundaries);
 
 	// Select the highest matching layer with programming, falling through no-program slots.
-	const selectionAt = (
-		selectionDate: Temporal.PlainDate,
-		startSeconds: number,
-	): Omit<
-		ResolvedScheduleSlot,
-		'startSeconds' | 'endSeconds' | 'boundary' | 'boundaryOrigin' | 'boundaryLayerId'
+	const selectionAt = ({ seconds: startSeconds, instant }: DayPoint): Pick<
+		ResolvedScheduleSlot, 'template' | 'layerId' | 'layerIndex' | 'slot'
 	> => {
-		const instant = instantFor(selectionDate, startSeconds, input.timeZone);
 		for (const [layerIndex, layer] of input.schedule.layers.entries()) {
 			const template = layer.templateId ? templateMap.get(layer.templateId) : undefined;
 			if (!template || !schedulePredicateMatches(layer.predicate, instant, input.timeZone)) {
@@ -110,9 +134,9 @@ export function resolveScheduleDay(
 		'boundary' | 'boundaryOrigin' | 'boundaryLayerId'
 	>[] = [];
 	for (let index = 0; index < points.length - 1; index += 1) {
-		const startSeconds = points[index]!;
-		const endSeconds = points[index + 1]!;
-		const selected = selectionAt(date, startSeconds);
+		const start = points[index]!;
+		const end = points[index + 1]!;
+		const selected = selectionAt(start);
 		const previous = preliminary.at(-1);
 		if (
 			previous
@@ -120,16 +144,16 @@ export function resolveScheduleDay(
 			&& previous.layerId === selected.layerId
 			&& previous.slot.id === selected.slot.id
 		) {
-			previous.endSeconds = endSeconds;
+			previous.end = end;
 		}
 		else {
-			preliminary.push({ ...selected, startSeconds, endSeconds });
+			preliminary.push({ ...selected, start, end });
 		}
 	}
 
 	// Replace template boundaries with entry or exit policies at layer transitions.
 	return preliminary.map((current, index) => {
-		const next = preliminary[index + 1] ?? selectionAt(date.add({ days: 1 }), 0);
+		const next = preliminary[index + 1] ?? selectionAt({ instant: current.end.instant, seconds: 0 });
 		let boundary = templateBoundary(current.template, current.slot);
 		let boundaryOrigin: ResolvedScheduleSlot['boundaryOrigin'] = 'template';
 		let boundaryLayerId = current.layerId;
@@ -141,7 +165,7 @@ export function resolveScheduleDay(
 					'entry',
 					current.slot.id,
 					next.slot.id,
-					current.endSeconds,
+					current.end.seconds,
 				);
 				boundaryOrigin = 'layer-entry';
 				boundaryLayerId = next.layerId;
@@ -153,14 +177,14 @@ export function resolveScheduleDay(
 					'exit',
 					current.slot.id,
 					next.slot.id,
-					current.endSeconds,
+					current.end.seconds,
 				);
 				boundaryOrigin = 'layer-exit';
 			}
 		}
 		return {
 			...current,
-			boundary: { ...boundary, targetSeconds: current.endSeconds },
+			boundary: { ...boundary, targetSeconds: current.end.seconds },
 			boundaryOrigin,
 			boundaryLayerId,
 		};

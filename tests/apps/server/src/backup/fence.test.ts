@@ -1,3 +1,4 @@
+import { request } from 'node:http';
 import Fastify from 'fastify';
 import sensible from '@fastify/sensible';
 import { expect, it } from 'vitest';
@@ -104,6 +105,50 @@ it('matches encoded backup routes by their registered template and rejects deliv
 		expect((await app.inject('/segment.ts')).statusCode).toBe(200);
 	}
 	finally {
+		await app.close();
+	}
+});
+
+function deferred() {
+	let resolve!: () => void;
+	const promise = new Promise<void>(done => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
+it.each([false, true])('drains a disconnected write only after its handler finishes (explicit reply %s)', async explicit => {
+	const app = Fastify();
+	await app.register(sensible);
+	const fence = new BackupFence();
+	fence.register(app);
+	const started = deferred();
+	const closed = deferred();
+	const finish = deferred();
+	app.post('/write', async (_request, reply) => {
+		reply.raw.once('close', () => closed.resolve());
+		started.resolve();
+		await finish.promise;
+		return explicit ? reply.send({}) : {};
+	});
+	const address = await app.listen({ host: '127.0.0.1', port: 0 });
+	const client = request(address + '/write', { method: 'POST', headers: { 'content-type': 'application/json' } });
+	client.on('error', () => {});
+	try {
+		client.end('{}');
+		await started.promise;
+		client.destroy();
+		await closed.promise;
+		const capture = fence.capture();
+		await expect(Promise.race([capture, Promise.resolve(null)])).resolves.toBeNull();
+		finish.resolve();
+		const unlock = await capture;
+		unlock();
+		expect((await app.inject({ method: 'POST', url: '/write' })).statusCode).toBe(200);
+	}
+	finally {
+		client.destroy();
+		finish.resolve();
 		await app.close();
 	}
 });

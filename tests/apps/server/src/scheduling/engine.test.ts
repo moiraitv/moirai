@@ -152,6 +152,31 @@ it('resolves a live conditional Program between the two parts of the live base',
 	]);
 });
 
+it.each([
+	{ date: '2026-11-01', start: 5400, end: 6300, expected: [['08:30', '08:45'], ['09:30', '09:45']] },
+	{ date: '2026-11-01', start: 5400, end: 8100, expected: [['08:30', '09:00'], ['09:30', '10:15']] },
+	{ date: '2026-03-08', start: 9000, end: 11700, expected: [['10:00', '10:15']] },
+])('resolves local time ranges and guide occurrences across the $date clock change at $start–$end', ({ date, start, end, expected }) => {
+	const base = program(403, { type: 'external-media', sourceType: 'rtsp-live' });
+	const overlay = program(404, { type: 'external-media', sourceType: 'hls-live' });
+	const daily = template([{ programId: base.id, startSeconds: 0 }]);
+	const conditional = template([{ programId: overlay.id, startSeconds: 0 }], null, 101);
+	const args = input([base, overlay], [], daily, { templates: [daily, conditional], timeZone: 'America/Los_Angeles', startDate: date });
+	args.schedule.layers = [{
+		id: uuid(500), templateId: conditional.id, programId: null,
+		predicate: { type: 'time-range', startSeconds: start, endSeconds: end, negated: false },
+		entryBoundary: { policy: 'hard', maxDriftSeconds: 0, fallback: 'reject-start' },
+		exitBoundary: { policy: 'hard', maxDriftSeconds: 0, fallback: 'reject-start' },
+	}];
+
+	const result = generateTimelineDetailed(args);
+	const intervals = expected.map(pair => pair.map(time => date + 'T' + time + ':00Z'));
+	const occurrences = result.guideOccurrences.filter(item => item.programId === overlay.id);
+	expect(result.segments.filter(item => item.programId === overlay.id).map(item => [item.start, item.finish])).toEqual(intervals);
+	expect(occurrences.map(item => [item.start, item.finish])).toEqual(intervals);
+	expect(new Set(occurrences.map(item => item.id)).size).toBe(intervals.length);
+});
+
 function template(
 	slotFixtures: SlotFixture[],
 	defaultFiller: ScheduleTemplate['defaultFiller'] = null,

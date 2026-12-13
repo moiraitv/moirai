@@ -219,7 +219,7 @@ describe('ScannerManager', () => {
 		vi.useRealTimers();
 	});
 
-	it('starts one normal scan when a targeted check finds a missing file again', async () => {
+	it.each(['watcher', 'periodic'] as const)('starts a %s scan for a returned file or failed presence read', async trigger => {
 		vi.useFakeTimers();
 		const startedAt = new Date('2026-08-26T00:00:00.000Z');
 		vi.setSystemTime(startedAt);
@@ -237,7 +237,7 @@ describe('ScannerManager', () => {
 		};
 		const completed = {
 			...running,
-			trigger: 'watcher' as const,
+			trigger,
 			status: 'complete' as const,
 			completedAt: new Date().toISOString(),
 			removedItemIds: [],
@@ -254,7 +254,7 @@ describe('ScannerManager', () => {
 				restoredItemIds: [],
 				pendingRemovalCount: 1,
 			}),
-			beginScan: vi.fn().mockResolvedValue({ ...running, trigger: 'watcher' }),
+			beginScan: vi.fn().mockResolvedValue({ ...running, trigger }),
 			reconcileScan: vi.fn().mockResolvedValue(completed),
 			invalidateSchedulingCatalog: vi.fn(),
 		} as unknown as Repository;
@@ -274,9 +274,15 @@ describe('ScannerManager', () => {
 		const manager = new ScannerManager(repository, { publish: vi.fn() }, sourceRegistry());
 
 		await manager.refreshLibrary(library.id);
+		if (trigger === 'periodic') {
+			// Scheduling sees a due batch, then fetching it for reconciliation fails.
+			vi.mocked(repository.getMissingItemPresenceBatch).mockResolvedValueOnce(batch)
+				.mockRejectedValueOnce(new Error('Database unavailable'));
+		}
 		await vi.advanceTimersByTimeAsync(30 * 60_000);
 		await vi.waitFor(() => expect(repository.beginScan).toHaveBeenCalledOnce());
-		expect(repository.beginScan).toHaveBeenCalledWith(library.id, 'watcher');
+		expect(repository.beginScan).toHaveBeenCalledWith(library.id, trigger);
+		expect(mocks.checkPresence).toHaveBeenCalledTimes(trigger === 'periodic' ? 0 : 1);
 
 		await manager.close();
 		vi.useRealTimers();

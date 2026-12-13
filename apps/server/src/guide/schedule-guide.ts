@@ -220,6 +220,7 @@ export function invalidateCommittedGuideCache(): void {
 }
 
 /** Read the durable guide without advancing selection state or regenerating overlapping rows.
+ * Scope public feeds to published channels before budgeting segments or checking coverage.
  * Pass `includeMediaCatalog` when XMLTV needs committed media snapshots in `catalog.media`.
  */
 export async function readCommittedScheduleGuide(
@@ -227,7 +228,7 @@ export async function readCommittedScheduleGuide(
 	timeZone: string,
 	startDate: string,
 	days: number,
-	options: { includeMediaCatalog?: boolean; guideDays?: number } = {},
+	options: { includeMediaCatalog?: boolean; guideDays?: number; channelIds?: ReadonlySet<string> } = {},
 ): Promise<MaterializedGuide> {
 	// Restrict reads to the durable rolling window maintained by the materializer.
 	const requestedStart = Temporal.PlainDate.from(startDate);
@@ -245,13 +246,17 @@ export async function readCommittedScheduleGuide(
 	const rangeStart = requestedStart.toZonedDateTime(timeZone).toInstant().toString();
 	const requestedRangeEnd = requestedEnd.toZonedDateTime(timeZone).toInstant().toString();
 
-	const [schedules, catalog, statuses, templates] = await Promise.all([
+	const [allSchedules, catalog, statuses, templates] = await Promise.all([
 		repository.listChannelSchedules(),
 		repository.getSchedulingCatalog([]),
 		repository.listTimelineMaterializations(),
 		repository.listScheduleTemplates(),
 	]);
+	const published = options.channelIds;
+	const schedules = published ? allSchedules.filter(schedule => published.has(schedule.channelId)) : allSchedules;
+	const channelIds = schedules.map(schedule => schedule.channelId);
 	const cacheKey = [
+		JSON.stringify(channelIds),
 		timeZone,
 		startDate,
 		String(days),
@@ -264,13 +269,13 @@ export async function readCommittedScheduleGuide(
 	if (cached && cached.generation === generation && cached.key === cacheKey) {
 		return cached.value;
 	}
-	const requestedRows = await repository.listMaterializedTimelineSegmentsForGuide(
+	const requestedRows = channelIds.length ? await repository.listMaterializedTimelineSegmentsForGuide(
 		rangeStart,
 		requestedRangeEnd,
 		MAX_GUIDE_TIMELINE_SEGMENTS + 1,
-		schedules.map((schedule) => schedule.channelId),
+		channelIds,
 		Boolean(options.includeMediaCatalog),
-	);
+	) : [];
 	// Resolve source labels and unnamed block titles in one lookup when needed.
 	const needsProgramNames = requestedRows.some(row => row.segment.role === 'primary' && row.segment.programId !== null) || templates.some((template) => template.slots.some((slot) =>
 		slot.programId && slot.guide?.mode === 'block' && !slot.guide.title.trim()));
