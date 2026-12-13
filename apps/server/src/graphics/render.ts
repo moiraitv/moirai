@@ -114,7 +114,7 @@ export async function prepareGraphicsLayer(root: string, layer: GraphicsLayer, a
 		source = await snapshots.use(`${key}.png`, async destination => {
 			const data = await sharp(Buffer.from(svg)).timeout({ seconds: 1 }).png().toBuffer();
 			await publishGraphicsFile(destination, data);
-		});
+		}, root);
 	}
 	else {
 		const scope = new Context(context, liquid.options, {}, { liquid });
@@ -145,7 +145,7 @@ export async function prepareGraphicsLayer(root: string, layer: GraphicsLayer, a
 			}
 			assertGraphicsScale({ width, height }, layer.width, output);
 			await publishGraphicsFile(destination, data);
-		});
+		}, JSON.stringify([root, layer.width, output.width, output.height]));
 		await validateGraphicsScale(source, false, ffprobe, layer.width, output);
 	}
 

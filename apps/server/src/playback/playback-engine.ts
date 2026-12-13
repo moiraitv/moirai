@@ -506,6 +506,7 @@ export class PlaybackEngine {
 
 					effectiveChannel.subtitleMode = this.playout.subtitleMode(currentChannel);
 					const externalMedia = Boolean(this.externalRecovery && this.playout.hasExternalMedia(channel.id));
+					const liveSource = externalMedia ? this.playout.liveExternalMediaTypeAt(channel.id, Date.now()) : undefined;
 					const showFallbackError = this.showFallbackError && (supportsDiagnosticLaunchers || !externalMedia);
 					let config = `${JSON.stringify(toEtvChannelConfig(effectiveChannel, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
 					const configDigest = this.configDigest(currentChannel, config);
@@ -513,8 +514,9 @@ export class PlaybackEngine {
 					await rm(outputFolder, { recursive: true, force: true });
 					await mkdir(outputFolder, { recursive: true });
 					const env = { ...process.env };
-					if (supportsDiagnosticLaunchers && (showFallbackError || env.FFREPORT !== undefined)) {
-						const diagnostics = await createDiagnosticLaunchers(effectiveChannel, this.playout.channelFolder(channel.id), outputFolder, showFallbackError);
+					const diagnosticsEnabled = showFallbackError || env.FFREPORT !== undefined;
+					if (supportsDiagnosticLaunchers && (diagnosticsEnabled || liveSource === 'hls-live')) {
+						const diagnostics = await createDiagnosticLaunchers(effectiveChannel, this.playout.channelFolder(channel.id), outputFolder, showFallbackError, diagnosticsEnabled);
 						config = `${JSON.stringify(toEtvChannelConfig({ ...effectiveChannel, ...diagnostics }, playoutFolder, showFallbackError, idleTimeoutSeconds))}\n`;
 					}
 					else if (externalMedia) {
@@ -539,7 +541,7 @@ export class PlaybackEngine {
 						channel: currentChannel,
 						generation: randomUUID(),
 						sourceDiagnosticsEnabled: showFallbackError || env.FFREPORT !== undefined,
-						liveExternalMedia: externalMedia && this.playout.hasLiveExternalMediaAt(channel.id, Date.now()),
+						liveExternalMedia: liveSource !== undefined,
 						subtitleMode: effectiveChannel.subtitleMode,
 						child,
 						clients: recentClients ?? new PlaybackClientTracker(),

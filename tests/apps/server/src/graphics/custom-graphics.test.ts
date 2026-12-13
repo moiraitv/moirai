@@ -409,6 +409,87 @@ it('prepares intermediate periodic appearances in order while the encoder is ahe
 	}
 });
 
+it.each([false, true])('settles dense Custom Layer demand and admits later appearances as time advances (idle %s)', async idle => {
+	const id = randomUUID();
+	const start = 1_000_000;
+	let now = start;
+	const definition = { version: 1, controller: new AbortController(),
+		record: { id, nameKey: 'scoreboard', config: { ...config, refresh: { mode: 'appearance' as const } }, credentials: null } };
+	const renders: string[] = [];
+	const refreshes = new CustomGraphicsRefreshes({ get: () => definition, timeZone: 'UTC' }, () => true, () => now, async () => null, async (_, context, response, at) => {
+		renders.push(context.channel.name + ':' + at);
+		return Buffer.from(String(at));
+	});
+	const placements = ['One', 'Two', 'Three'].map(name => target(
+		name,
+		id,
+		start,
+		{ mode: 'periodic', clock: 'content', frequency: 1000, phase: 0, fade: 100, hold: 300 },
+	));
+	try {
+		for (const placement of placements) {
+			delete placement.cursor;
+			if (idle) {
+				placement.idle = true;
+			}
+			refreshes.watch(placement);
+		}
+		for (let i = 0; i < 150; i++) {
+			await tick(refreshes);
+		}
+		expect(renders).toHaveLength(128);
+		expect(new Set(renders).size).toBe(renders.length);
+		for (const placement of placements) {
+			const near = weatherAppearance(placement, start + 30_000)!;
+			expect(refreshes.image(placement, near)?.png.toString()).toBe(String(near.start));
+		}
+
+		now += 45_000;
+		for (let i = 0; i < 6; i++) {
+			await tick(refreshes);
+		}
+		for (const placement of placements) {
+			expect(refreshes.image(placement, weatherAppearance(placement, now)!)?.png.toString()).toBe(String(now));
+		}
+	}
+	finally {
+		refreshes.close();
+	}
+});
+
+it('defers large upcoming images until their bytes fit without rerendering nearer appearances', async () => {
+	const id = randomUUID();
+	const start = 1_000_000;
+	let now = start;
+	const definition = { version: 1, controller: new AbortController(),
+		record: { id, nameKey: 'scoreboard', config: { ...config, refresh: { mode: 'appearance' as const } }, credentials: null } };
+	const pixels = Buffer.alloc(8 * 1024 * 1024);
+	const render = vi.fn<typeof renderCustomGraphics>(async () => pixels);
+	const refreshes = new CustomGraphicsRefreshes({ get: () => definition, timeZone: 'UTC' }, () => true, () => now, async () => null, render);
+	const placement = target('One', id, start, { mode: 'periodic', clock: 'content', frequency: 1000, phase: 0, fade: 100, hold: 300 });
+	delete placement.cursor;
+	try {
+		refreshes.watch(placement);
+		for (let i = 0; i < 10; i++) {
+			await tick(refreshes);
+		}
+		const attempts = render.mock.calls.map(([, , , at]) => at);
+		expect(new Set(attempts).size).toBe(attempts.length);
+		const near = weatherAppearance(placement, start + 3000)!;
+		const deferred = weatherAppearance(placement, start + 4000)!;
+		expect(refreshes.image(placement, near)?.at).toBe(start);
+		expect(refreshes.image(placement, deferred)).toBe(refreshes.image(placement, near));
+
+		now += 2000;
+		await tick(refreshes);
+		expect(refreshes.image(placement, deferred)?.at).toBe(now);
+		expect(refreshes.image(placement, near)?.at).toBe(start);
+	}
+	finally {
+		refreshes.close();
+	}
+});
+
 it('holds the first successful image while other appearances churn the cache', async () => {
 	const id = randomUUID();
 	const start = 1_000_000;

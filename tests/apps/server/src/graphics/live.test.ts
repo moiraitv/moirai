@@ -12,6 +12,7 @@ import { loadConfig } from '@server/config.js';
 import { createDatabase } from '@server/db/index.js';
 import { Repository } from '@server/repository/index.js';
 import { graphicsExamples } from '@server/graphics/examples.js';
+import { canvasReadAheadMs } from '@server/graphics/canvas-pacing.js';
 import { graphicsFolder, runGraphicsProcess, storeGraphicsAsset } from '@server/graphics/assets.js';
 import { openGraphicsClock, type GraphicsClock } from '@server/graphics/clock.js';
 import { renderGraphicsPreview } from '@server/graphics/preview.js';
@@ -105,12 +106,15 @@ it.skipIf(!engine || !existsSync(engine)).each([
 		const start = today.toZonedDateTime('UTC').toInstant().toString();
 		const finish = today.add({ days: 2 }).toZonedDateTime('UTC').toInstant().toString();
 		const begin = new Date(Date.now() - (withCustom === 'periodic' ? 25_000 : 1_000)).toISOString();
-		const end = new Date(Date.parse(begin) + 86_000).toISOString();
+		// The worker reports completed items. Keep always-on paced canvases within one window
+		// so the completion check doesn't require encoding the rest of a long item in real time.
+		const durationMs = weatherMode === 'current' || clockMode === 'live' ? canvasReadAheadMs(channel.readySegmentCount) : 86_000;
+		const end = new Date(Date.parse(begin) + durationMs).toISOString();
 		const common = {
 			channelId: channel.id, scheduleLayerId: null, templateId: randomUUID(), slotId: randomUUID(),
 			programId: program.id, mediaItemId: null, title: 'Feature', sourceStartSeconds: 0, sourceFinishSeconds: null, truncated: false,
 		};
-		const primary = { ...common, id: randomUUID(), role: 'primary', start: begin, finish: end, playbackPath: media, sourceFinishSeconds: 86 } as const;
+		const primary = { ...common, id: randomUUID(), role: 'primary', start: begin, finish: end, playbackPath: media, sourceFinishSeconds: durationMs / 1000 } as const;
 		const segments: TimelineSegment[] = [
 			{ ...common, id: randomUUID(), role: 'dead-air', start, finish: begin, playbackPath: null },
 			primary,

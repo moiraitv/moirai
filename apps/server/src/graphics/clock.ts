@@ -9,7 +9,9 @@ import { z } from 'zod';
 import { graphicsClockSize, graphicsClockSvg, graphicsTimeFormatter, resolveGraphicsGeometry, type Channel, type GraphicsLayer } from '@moirai/shared';
 import type { EtvCanvasGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { publishGraphicsFile } from './assets.js';
+import { canvasReadAheadMs, remainingCanvasLeadMs, waitForCanvasFrame } from './canvas-pacing.js';
 import { clipGraphicsCanvasPng, graphicsCanvasCrop, graphicsCanvasPlacement, graphicsCanvasVisibleSize } from './canvas-placement.js';
+import { configureGraphicsFonts } from './fonts.js';
 import type { GraphicsSnapshots } from './snapshots.js';
 import { outputGeometry, type GraphicsPrimary } from './transforms.js';
 
@@ -33,6 +35,7 @@ export class GraphicsClockSizeError extends Error {
 const clockRequest = z.object({
 	start: z.number().int().min(0).max(8_640_000_000_000_000 - maximumDuration),
 	duration: z.number().int().positive().max(maximumDuration),
+	readAheadMs: z.number().int().positive(),
 	width: z.number().int().min(2).max(graphicsClockRasterLimit.width),
 	height: z.number().int().min(2).max(graphicsClockRasterLimit.height),
 	color: z.string().regex(/^#[0-9a-f]{6}$/i),
@@ -49,13 +52,17 @@ const clockRequest = z.object({
 type ClockRequest = z.infer<typeof clockRequest>;
 
 /** Stream the timed badge as APNG without launching a second FFmpeg for each viewer. */
-async function* clockFrames(settings: ClockRequest, offset: number, formatter: Intl.DateTimeFormat, signal: AbortSignal) {
-	const start = settings.start + offset;
-	// Supply a final frame past the item end so downstream framesync covers the tail.
-	const end = Math.ceil((settings.start + settings.duration) / 1000) * 1000 + 1000;
+async function* clockFrames(settings: ClockRequest, start: number, finish: number, formatter: Intl.DateTimeFormat, signal: AbortSignal, sample: boolean) {
+	// Supply a final frame past the requested window so downstream framesync covers the tail.
+	const end = Math.ceil(finish / 1000) * 1000 + 1000;
 	const visible = graphicsCanvasVisibleSize(settings);
+	const began = performance.now();
+	const lead = remainingCanvasLeadMs(start, settings.readAheadMs);
 	let sequence = 0;
 	for (let instant = start; instant <= end && !signal.aborted; instant = Math.floor(instant / 1000) * 1000 + 1000) {
+		if (!sample && instant - start > lead) {
+			await waitForCanvasFrame(began + (instant - start) - lead, signal);
+		}
 		const first = sequence === 0;
 		const svg = graphicsClockSvg(settings, formatter.format(instant), settings.width, settings.height, settings.opacity);
 		const png = await clipGraphicsCanvasPng(await sharp(Buffer.from(svg)).ensureAlpha().png({ compressionLevel: 1 }).toBuffer(), settings);
@@ -141,8 +148,9 @@ export async function prepareClockStill(
 	};
 }
 
-/** Open the private clock renderer after verifying its badge rasterizer. */
-export async function openGraphicsClock(timeZone: string) {
+/** Open the private clock renderer. Offline gallery samples can render without live pacing. */
+export async function openGraphicsClock(timeZone: string, sample = false) {
+	configureGraphicsFonts();
 	await sharp(Buffer.from(graphicsClockSvg({ color: '#FFFFFF', background: '#000000', backgroundOpacity: 100 }, '00:00:00'))).png().toBuffer();
 
 	const secret = randomBytes(32);
@@ -172,12 +180,16 @@ export async function openGraphicsClock(timeZone: string) {
 			return;
 		}
 
+		const start = settings.start + offset;
+		const duration = Number(request.headers['x-etv-duration-ms']);
+		const finish = Math.min(settings.start + settings.duration, start + (Number.isSafeInteger(duration) && duration > 0 ? duration : settings.duration));
 		response.writeHead(200, { 'Content-Type': 'image/apng', 'Cache-Control': 'no-store' });
 		response.flushHeaders();
 		const controller = new AbortController();
 		active.add(controller);
 		response.once('close', () => controller.abort());
-		void pipeline(Readable.from(clockFrames(settings, offset, formatter, controller.signal)), response, { signal: controller.signal }).catch(() => response.destroy()).finally(() => active.delete(controller));
+		void pipeline(Readable.from(clockFrames(settings, start, finish, formatter, controller.signal, sample)), response, { signal: controller.signal })
+			.catch(() => response.destroy()).finally(() => active.delete(controller));
 	});
 
 	/** Authenticate a bounded render request without storing state for every published item. */
@@ -202,7 +214,7 @@ export async function openGraphicsClock(timeZone: string) {
 
 	return {
 		/** Produce an internal source descriptor with probe metadata and no disk lease. */
-		async layer(layer: ClockLayer, start: number, duration: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string): Promise<EtvCanvasGraphicsLayer | null> {
+		async layer(layer: ClockLayer, start: number, duration: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, readySegmentCount?: number): Promise<EtvCanvasGraphicsLayer | null> {
 			const region = await clockRegion(layer, video, primary, probe);
 			if (!region) {
 				return null;
@@ -210,7 +222,7 @@ export async function openGraphicsClock(timeZone: string) {
 			const { x, y, width, height, crop } = region;
 			const settings = clockRequest.parse({
 				...layer.badge, start, duration, width, height, crop,
-				opacity: layer.opacity,
+				opacity: layer.opacity, readAheadMs: canvasReadAheadMs(readySegmentCount),
 			});
 			const visible = graphicsCanvasVisibleSize(settings);
 			return {

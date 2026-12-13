@@ -15,6 +15,7 @@ export async function createDiagnosticLaunchers(
 	playoutFolder: string,
 	outputFolder: string,
 	showError: boolean,
+	wrapProbe = true,
 ): Promise<PlaybackBinaries> {
 	const compiled = new URL('./diagnostic-process.js', import.meta.url);
 	const source = existsSync(compiled) ? compiled : new URL('./diagnostic-process.ts', import.meta.url);
@@ -22,15 +23,16 @@ export async function createDiagnosticLaunchers(
 	const ffmpegPath = path.resolve(folder, 'ffmpeg-diagnostics');
 	const ffprobePath = path.resolve(folder, 'ffprobe-diagnostics');
 	const card = showError ? path.resolve(outputFolder, 'fallback.ass') : undefined;
-	const launchers = [
-		[ffmpegPath, binaries.ffmpegPath ?? 'ffmpeg', card],
-		[ffprobePath, binaries.ffprobePath ?? 'ffprobe', undefined],
-	] as const;
+	// The live HLS buffer adjustment only needs FFmpeg. Keep the startup probe direct.
+	const launchers = [[ffmpegPath, binaries.ffmpegPath ?? 'ffmpeg', card] as const];
+	if (wrapProbe) {
+		launchers.push([ffprobePath, binaries.ffprobePath ?? 'ffprobe', undefined]);
+	}
 	await mkdir(folder, { recursive: true, mode: 0o700 });
 	await Promise.all(launchers.map(([filename, executable, fallbackCard]) => writeFile(
 		filename,
 		`#!/usr/bin/env node\n(async () => {\n\tconst { runDiagnosticProcess } = await import(${JSON.stringify(source.href)});\n\trunDiagnosticProcess(${JSON.stringify(executable)}, ${JSON.stringify(fallbackCard)});\n})();\n`,
 		{ mode: 0o700 },
 	)));
-	return { ffmpegPath, ffprobePath };
+	return { ffmpegPath, ffprobePath: wrapProbe ? ffprobePath : binaries.ffprobePath };
 }

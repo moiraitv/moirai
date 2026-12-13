@@ -6,6 +6,23 @@ import { fileURLToPath } from 'node:url';
 import { graphicsFontAlias, type GraphicsAsset } from '@moirai/shared';
 import { graphicsAssetPath, runGraphicsProcess } from './assets.js';
 
+/**
+ * Prefer the Fontconfig cache on macOS before the first Pango render. The native font
+ * backend can spend seconds discovering fonts on each new Sharp worker during a tune.
+ * Keep explicit backend selections and the platform default without a Fontconfig install.
+ */
+export function configureGraphicsFonts(): void {
+	if (process.platform !== 'darwin' || process.env.PANGOCAIRO_BACKEND !== undefined) {
+		return;
+	}
+
+	const configs = process.env.FONTCONFIG_FILE ? [process.env.FONTCONFIG_FILE]
+		: ['/opt/homebrew/etc/fonts/fonts.conf', '/usr/local/etc/fonts/fonts.conf', '/etc/fonts/fonts.conf'];
+	if (configs.some(file => existsSync(file))) {
+		process.env.PANGOCAIRO_BACKEND = 'fontconfig';
+	}
+}
+
 /** Escape private paths embedded in a Fontconfig XML document. */
 function xmlText(value: string): string {
 	return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');

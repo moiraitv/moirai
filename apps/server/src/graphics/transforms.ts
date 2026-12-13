@@ -182,8 +182,12 @@ export function transformedGraphics(root: string, layers: readonly GraphicsLayer
 			return null;
 		}
 		const hash = createHash('sha256').update(JSON.stringify([3, layer.kind === 'shape' ? layer.shape : path.basename(loaded.source), size, geometry.matrix, crop, loaded.alphaDecoder])).digest('hex');
-		const source = await snapshots.use(`${hash}.${loaded.animated ? 'mkv' : 'png'}`, async destination =>
-			await transformAsset(destination, loaded.source, layer, geometry, crop, loaded.animated, ffmpeg ?? await graphicsDecoder(ffprobe), loaded.alphaDecoder));
+		const source = await snapshots.use(
+			`${hash}.${loaded.animated ? 'mkv' : 'png'}`,
+			async destination =>
+				await transformAsset(destination, loaded.source, layer, geometry, crop, loaded.animated, ffmpeg ?? await graphicsDecoder(ffprobe), loaded.alphaDecoder),
+			loaded.animated ? undefined : root,
+		);
 		const timing = graphicsTiming(layer.timing, duration);
 		return {
 			kind: 'media', source: { source_type: 'local', path: source }, location: 'top_left',

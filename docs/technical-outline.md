@@ -2143,6 +2143,12 @@ renders a card and suppresses FFmpeg reports for commands that contain those val
 the external schedule window leaves compatible workers running. On other runtimes, workers with
 external media in the published playout disable detailed cards and reports.
 
+On runtimes with executable replacement, a tune into live HLS also uses the FFmpeg launcher.
+For a signed live HLS primary input with `-shortest`, it limits FFmpeg's stream synchronization
+buffer to one second unless Next already supplied a limit. This avoids reading ten seconds
+ahead and waiting for a playlist refresh during startup. The channel's output segment count,
+canvas read-ahead and the direct FFprobe path without diagnostics are unchanged.
+
 New channels default to Moirai's `Automatic` hardware-acceleration setting. On a cache miss,
 Moirai runs bounded one-frame FFmpeg encoder probes for the configured codec, bit depth, and output
 dimensions, preferring discrete devices and then platform-integrated backends. The
@@ -2202,7 +2208,10 @@ playout. Hidden attachment targets retain their bounds for visible dependents. H
 Custom Layers create no render demand. Live clocks
 use bounded, signed loopback alpha streams positioned as Next canvas regions. Clock previews and
 streams share a 1024 × 288 pixel badge limit. They advance from the scheduled item time plus the
-playback offset. Clock layers that have yet to be prepared are deferred when the graphics budget
+playback offset. Live rendering ends at the requested window plus a final synchronization frame.
+Clocks allow 30 seconds of lead or the startup buffer plus one segment, whichever is larger,
+counting video already buffered before the clock opens. Gallery clips render without pacing.
+Clock layers that have yet to be prepared are deferred when the graphics budget
 expires. Shapes support solid fills and linear and radial gradients with fixed endpoints and up to 16
 intermediate color and opacity stops at distinct percentage positions. The gradient strip supports
 pointer and keyboard editing. Radial gradients fit the shape's fill bounds and fade from its center
@@ -2275,8 +2284,11 @@ or over-budget graphics produce a preparation warning while the underlying conte
 playable. Scaled overlays must fit the configured output frame, and video and APNG uploads must pass bounded
 decoding before they can be assigned. APNG uploads are identified by their animation control chunk
 even when named with a PNG extension. Font uploads and restores use Fontconfig to verify character
-coverage. The editor loads managed browser font faces and remeasures text on load. Server text uses
-a disposable renderer with file-specific family aliases and a five-second process limit.
+coverage. The editor loads managed browser font faces and remeasures text on load. Server text with
+custom faces uses a disposable renderer with file-specific family aliases and a five-second process
+limit. On macOS, the server selects Fontconfig before the clock preflight when a configuration
+is available, allowing Sharp workers to use cached font discovery on cold tunes. An explicit
+`PANGOCAIRO_BACKEND` takes precedence.
 Software scaling uses accurate bicubic rounding for overlays, main video, and image subtitles.
 Timed fades require a positive duration. Selection controls remain usable at zero preview opacity.
 Preview samples opacity at the selected timestamp and can show wall-clock layers outside their
@@ -2302,7 +2314,9 @@ revision keeps its snapshot files leased through playback of that item.
 Playout uses
 immutable snapshots so retiring a managed original cannot invalidate a published item. Each channel
 retains up to 512 snapshots. It reclaims expired snapshots at the worker’s completed playout cursor
-and removes unreferenced files when idle. In-flight work is shared across passes, and completed
+and removes unreferenced files when idle. Concurrent preparations of matching static artwork
+share one build within the same asset library. Each channel keeps its own link or atomic copy.
+In-flight work is shared across passes, and completed
 snapshots that miss publication remain available until reuse or eviction under the channel cap. The preview
 runs a short disposable Next channel with a sample backdrop, optional committed channel metadata
 and video-track selection, and temporary graphics files. External previews capture a single frame
@@ -2353,7 +2367,9 @@ Signed loopback canvases retain original appearance timing across seeks and RTSP
 background coordinator shares GET responses by definition revision, resolves pixels for each
 committed item and context, and bounds render concurrency and cached bytes. Each publication starts
 warming current and upcoming Custom Layers, including at boot. Idle channels use one of the two
-render slots and keep upcoming images warm within at least a 60-second window. Opening and
+render slots and look ahead at least 60 seconds. When the 128-image or 32 MiB cache fills,
+nearer appearances take priority over later ones. Deferred work can resume as playback advances
+and older images become eligible for eviction. Opening and
 full-opacity rasters use the bounded poster cache. Publication, definition edits, reader demand,
 and job completion wake the coordinator. Between those events, it waits for the next appearance,
 authored refresh, or context expiry. A tune can join or promote that work before the
@@ -2453,14 +2469,21 @@ Larger regions use static artwork. Raster dimensions are capped at 4,096 pixels 
 centered in the authored weather box. Timed overlays sample each fade and hold at their original
 boundaries. Items, existing chunks, and RTSP joins omit weather when their playback window contains
 no appearance. Gallery and live APNGs use small transparent hold packets for unchanged frames.
+Live weather inputs render the opening frame immediately at the requested offset. They pace
+subsequent frames against elapsed time, allowing 30 seconds of read-ahead or the channel's
+startup buffer plus one HLS segment, whichever is larger. When Next opens a future item, time
+already buffered counts toward that allowance. A full buffer leaves the new input at real-time
+pace. Disconnecting cancels pending waits. Offline samples render without this limit.
 Live streams share a 24 MiB decoded raster cache and a 32 MiB encoded cache, with 8 MiB reserved for
 posters. Once opening posters are ready, idle weather preparation can use the same slot to decode
-one WebP loop. The separate 24 MiB animation cache retains forecast loops at their fitted sizes
-when smaller than the bundled artwork, so several forecast days can share the budget. It can
-also retain source-size loops across viewers and output sizes. New loops can reclaim space from
-artwork out of demand and unused for 15 seconds. Playback reads individual poses on a cache
-miss. Next composites the signed APNG canvas using the
-channel's selected pipeline, including VAAPI or Quick Sync where the filter graph supports it.
+one WebP loop. The separate 24 MiB animation cache retains current and forecast loops at their
+fitted sizes when smaller than the bundled artwork, avoiding repeated resizes during startup.
+Full-opacity poses at the fitted size bypass the raster cache so a single pose cannot keep an
+evicted loop in memory. Single illustrations use transparent padding to skip blending over an
+empty canvas. The animation cache can also retain source-size loops across viewers and output
+sizes. New loops can reclaim space from artwork out of demand and unused for 15 seconds.
+Playback reads individual poses on a cache miss. Next composites the signed APNG canvas using
+the channel's selected pipeline, including VAAPI or Quick Sync where the filter graph supports it.
 Up to six renders can run, including up to four animation poses. At most eight distinct
 posters can wait for admission. A newly needed poster can wait up to 1.5 seconds. After a miss,
 the renderer skips further waits for those readings until a matching frame is ready. The renderer

@@ -5,15 +5,16 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
-import { BUILTIN_ENCODING_PROFILES, CHANNEL_STARTUP_SEGMENTS, resolveGraphicsGeometry, type Channel, type GraphicsContext } from '@moirai/shared';
-import { ETV_HLS_SEGMENT_MS, type EtvCanvasGraphicsLayer, type EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
+import { BUILTIN_ENCODING_PROFILES, resolveGraphicsGeometry, type Channel, type GraphicsContext } from '@moirai/shared';
+import type { EtvCanvasGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { DeadlineWakeup } from '../deadline-wakeup.js';
 import { CustomGraphicsError } from '../repository/custom-graphics.js';
 import { weatherAppearance, weatherOpacity, type WeatherAppearance } from '../weather/demand.js';
 import { apngFrameChunks, pngChunk } from './apng.js';
 import { publishGraphicsFile } from './assets.js';
+import { canvasReadAheadMs, waitForCanvasFrame } from './canvas-pacing.js';
 import { clipGraphicsCanvasPng, graphicsCanvasPlacement, graphicsCanvasVisibleSize, type GraphicsCanvasSize } from './canvas-placement.js';
-import { CustomGraphicsRefreshes, customCanvasLeadMs, customGraphicsHorizon, type CustomGraphicsImage, type CustomGraphicsTarget } from './custom-refresh.js';
+import { CustomGraphicsRefreshes, customGraphicsHorizon, type CustomGraphicsImage, type CustomGraphicsTarget } from './custom-refresh.js';
 import type { CustomGraphicsRuntime } from './custom-runtime.js';
 import { graphicsTiming } from './render.js';
 import type { GraphicsSnapshots } from './snapshots.js';
@@ -207,10 +208,7 @@ async function* frames(
 	const began = performance.now();
 	for (const span of schedule) {
 		for (let at = span.start; at < span.finish && !signal.aborted; at += span.step) {
-			const due = at - openedAt - readAheadMs;
-			for (let remaining = due - (performance.now() - began); remaining > 0; remaining = due - (performance.now() - began)) {
-				await delay(remaining, undefined, { signal });
-			}
+			await waitForCanvasFrame(began + (at - openedAt) - readAheadMs, signal);
 			if (target) {
 				target.cursor = at;
 			}
@@ -366,7 +364,7 @@ export async function openCustomGraphicsCanvas(
 			return key;
 		}
 		const bytes = Buffer.byteLength(input);
-		const imminent = start <= now + customGraphicsHorizon(Math.max(initialLead, customCanvasLeadMs));
+		const imminent = start <= now + customGraphicsHorizon(initialLead);
 		const share = imminent ? 1 : contextLimit.futureShare;
 		if (contexts.size >= contextLimit.count * share || contextBytes + bytes > contextLimit.bytes * share) {
 			return undefined;
@@ -402,7 +400,7 @@ export async function openCustomGraphicsCanvas(
 	/** Find on-air and imminent placements without probing the source or starting an endpoint request. */
 	function* nearby(channelId: string, now: number, revisit?: (at: number) => void): Generator<Descriptor> {
 		const descriptors = committed.get(channelId) ?? [];
-		const horizon = customGraphicsHorizon(Math.max(customCanvasLeadMs, descriptors[0]?.initialLead ?? 0));
+		const horizon = customGraphicsHorizon(descriptors[0]?.initialLead);
 		const through = now + horizon;
 		for (const descriptor of descriptors) {
 			if (descriptor.start > through) {
@@ -427,7 +425,7 @@ export async function openCustomGraphicsCanvas(
 		for (const descriptor of nearby(channelId, now)) {
 			const context = contexts.get(descriptor.contextKey)?.context;
 			if (context) {
-				const target = { ...descriptor, context, cursor: now, readAheadMs: Math.max(customCanvasLeadMs, descriptor.initialLead) };
+				const target = { ...descriptor, context, cursor: now, readAheadMs: descriptor.initialLead };
 				releases.push(refreshes.watch(target));
 				void refreshes.prepareOpening(target);
 			}
@@ -461,7 +459,7 @@ export async function openCustomGraphicsCanvas(
 				}
 			}
 			else if (context) {
-				const target: CustomGraphicsTarget = { ...descriptor, context, readAheadMs: Math.max(customCanvasLeadMs, descriptor.initialLead),
+				const target: CustomGraphicsTarget = { ...descriptor, context, readAheadMs: descriptor.initialLead,
 					...(idle && { idle: true }) };
 				placements.set(descriptor, { target, controller: new AbortController(), release: refreshes.watch(target) });
 			}
@@ -584,7 +582,7 @@ export async function openCustomGraphicsCanvas(
 		}
 		const finish = Math.min(settings.finish, start + (Number.isSafeInteger(duration) && duration > 0 ? duration : maxDuration));
 		const openedAt = Date.now();
-		const readAheadMs = Math.max(customCanvasLeadMs, settings.initialLead, start - openedAt + 2_000);
+		const readAheadMs = Math.max(settings.initialLead, start - openedAt + 2_000);
 		const controller = new AbortController();
 		const context = contexts.get(settings.contextKey)?.context;
 		const target = context && { ...settings, context, cursor: start, readAheadMs };
@@ -638,7 +636,7 @@ export async function openCustomGraphicsCanvas(
 				return null;
 			}
 			const box = await customRegion(layer, channel.video, primary, probe);
-			const initialLead = ((channel.readySegmentCount ?? CHANNEL_STARTUP_SEGMENTS.default) + 1) * ETV_HLS_SEGMENT_MS;
+			const initialLead = canvasReadAheadMs(channel.readySegmentCount);
 			if (!box) {
 				return null;
 			}

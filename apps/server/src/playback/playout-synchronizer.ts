@@ -319,10 +319,10 @@ export class PlayoutSynchronizer {
 		return this.externalChannels.has(channelId);
 	}
 
-	/** Report whether a channel launch starts inside a live source's published window. */
-	hasLiveExternalMediaAt(channelId: string, now: number): boolean {
-		return this.externalChannels.get(channelId)?.some(({ sourceType, start, finish }) =>
-			sourceType !== 'http-file' && start <= now && now < finish) ?? false;
+	/** Identify the live input at launch without probing the source or rereading the schedule. */
+	liveExternalMediaTypeAt(channelId: string, now: number): ExternalMediaSourceType | undefined {
+		return this.externalChannels.get(channelId)?.find(({ sourceType, start, finish }) =>
+			sourceType !== 'http-file' && start <= now && now < finish)?.sourceType;
 	}
 
 	/** Check the old source near the worker's cursor immediately before replacing its documents. */

@@ -2,6 +2,7 @@ import { customGraphicsInterval, type GraphicsContext, type GraphicsLayer } from
 import { DeadlineWakeup } from '../deadline-wakeup.js';
 import { CustomGraphicsError } from '../repository/custom-graphics.js';
 import { weatherAppearance, type WeatherAppearance } from '../weather/demand.js';
+import { canvasReadAheadMs } from './canvas-pacing.js';
 import { fetchCustomGraphics, renderCustomGraphics, type CustomGraphicsDefinition, type CustomGraphicsResponse, type CustomGraphicsRuntime } from './custom-runtime.js';
 
 /** Custom placement in one original, committed engine item. */
@@ -34,6 +35,7 @@ interface Entry {
 	image?: CustomGraphicsImage;
 	previous?: CustomGraphicsImage;
 	appearanceStart?: number;
+	requiredBytes?: number;
 	heldStart?: number;
 	issue?: string;
 	idle?: true;
@@ -58,11 +60,9 @@ const graceMs = 120_000;
 const refreshWakeSpacingMs = 200;
 /** Prepare the next appearance before its first frame whenever the stream is already open. */
 export const customCanvasWarmMs = 5_000;
-/** Match the playout encoder's read-ahead with room for an initial burst. */
-export const customCanvasLeadMs = 30_000;
 
 /** Warm at least the next minute without changing the encoder's frame delivery pace. */
-export function customGraphicsHorizon(readAheadMs = customCanvasLeadMs): number {
+export function customGraphicsHorizon(readAheadMs = canvasReadAheadMs()): number {
 	return Math.max(60_000, readAheadMs + customCanvasWarmMs);
 }
 
@@ -369,12 +369,14 @@ export class CustomGraphicsRefreshes {
 			: now < previous.at + refresh.seconds * 1000)) {
 			return undefined;
 		}
-		if (!previous && !this.makeRoom(1, 0, target.idle)) {
+		const request = { key, start: appearance.start };
+		if ((!previous || previous.requiredBytes) && !this.makeRoom(previous ? 0 : 1, previous?.requiredBytes ?? 0, target.idle, request)) {
 			return undefined;
 		}
 		const controller = new AbortController();
 		const entry: Entry = { ...previous, key, scope, at: now, controller,
 			...(refresh.mode === 'appearance' && { appearanceStart: appearance.start }) };
+		delete entry.requiredBytes;
 		if (target.idle) {
 			entry.idle = true;
 		}
@@ -392,7 +394,13 @@ export class CustomGraphicsRefreshes {
 				const prior = refresh.mode === 'interval' ? intervalImage(entry, refresh.seconds, onFailure === 'last-known', this.now()) : undefined;
 				const addedImages = Number(Boolean(prior)) - Number(Boolean(entry.previous));
 				const addedBytes = png.length - (entry.previous?.png.length ?? 0) - (prior ? 0 : entry.image?.png.length ?? 0);
-				if (!this.makeRoom(addedImages, addedBytes, entry.idle)) {
+				if (!this.makeRoom(addedImages, addedBytes, entry.idle, request)) {
+					// Defer speculative renders until the same image could actually fit.
+					if (refresh.mode === 'appearance' && png.length <= capacity.bytes) {
+						entry.requiredBytes = png.length;
+						entry.at = -Infinity;
+						return;
+					}
 					throw new CustomGraphicsError('The Custom Layer image cache is full.');
 				}
 				if (prior) {
@@ -457,15 +465,16 @@ export class CustomGraphicsRefreshes {
 		}
 	}
 
-	/** Reserve cache space without replacing an image that is still held for an appearance. */
-	private makeRoom(addedEntries: number, addedBytes: number, idle = false): boolean {
-		const fits = (): boolean => this.entries.size + this.previousImages + addedEntries <= capacity.images
-			&& this.bytes + addedBytes <= capacity.bytes;
-		if (fits()) {
+	/** Reclaim expired and distant images without displacing nearer work on every scheduler wake. */
+	private makeRoom(addedEntries: number, addedBytes: number, idle = false, request?: { key: string; start: number }): boolean {
+		let imagesNeeded = this.entries.size + this.previousImages + addedEntries - capacity.images;
+		let bytesNeeded = this.bytes + addedBytes - capacity.bytes;
+		if (imagesNeeded <= 0 && bytesNeeded <= 0) {
 			return true;
 		}
 		const now = this.now();
 		const live = new Set<string>();
+		const earliest = new Map<string, number>();
 		const protectedKeys = new Set<string>();
 		for (const target of this.targets) {
 			const definition = this.runtime.get(target.layer.customLayerId);
@@ -487,6 +496,7 @@ export class CustomGraphicsRefreshes {
 					continue;
 				}
 				const key = this.key(scope, 'appearance', appearance);
+				earliest.set(scope, Math.min(earliest.get(scope) ?? Infinity, appearance.start));
 				protectedKeys.add(key);
 				if (target.idle) {
 					const next = weatherAppearance(target, appearance.finish);
@@ -501,14 +511,29 @@ export class CustomGraphicsRefreshes {
 				}
 			}
 		}
+		// Current readers and opening frames can displace speculative work. Within each
+		// priority, admit a future appearance only in place of a strictly later one.
+		const cutoff = request && !protectedKeys.has(request.key) ? request.start : -Infinity;
+		const upcoming = (entry: Entry): number => entry.appearanceStart !== undefined
+			&& entry.appearanceStart >= (earliest.get(entry.scope) ?? Infinity) ? entry.appearanceStart : Infinity;
 		const entries = [...this.entries.values()];
-		entries.sort((left, right) => Number(live.has(left.scope)) - Number(live.has(right.scope)));
+		entries.sort((left, right) => Number(live.has(left.scope)) - Number(live.has(right.scope))
+			|| upcoming(right) - upcoming(left));
+		// A large deferred image may still be too big after reclaiming every candidate.
+		// Leave those candidates intact until the whole request can be admitted.
+		const victims: Entry[] = [];
 		for (const entry of entries) {
-			if (entry.controller || protectedKeys.has(entry.key) || idle && live.has(entry.scope)) {
+			if (entry.controller || entry.key === request?.key || protectedKeys.has(entry.key) || idle && live.has(entry.scope)
+				|| upcoming(entry) <= cutoff || !entry.image && imagesNeeded <= 0) {
 				continue;
 			}
-			this.evict(entry);
-			if (fits()) {
+			victims.push(entry);
+			imagesNeeded -= 1 + Number(Boolean(entry.previous));
+			bytesNeeded -= (entry.image?.png.length ?? 0) + (entry.previous?.png.length ?? 0);
+			if (imagesNeeded <= 0 && bytesNeeded <= 0) {
+				for (const victim of victims) {
+					this.evict(victim);
+				}
 				return true;
 			}
 		}

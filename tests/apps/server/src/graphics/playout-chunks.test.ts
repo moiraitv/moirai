@@ -637,7 +637,8 @@ it.skipIf(!engine || !existsSync(engine)).each([
 			writeFile(path.join(playout, `${setup.start}_${setup.finish}.json`), JSON.stringify(document)),
 		]);
 		await runGraphicsProcess(engine!, ['run', configFile, '--output-folder', output, '--number', setup.channel.number, '--troubleshoot'], {
-			timeout: 20_000, maxBuffer: 2 * 1024 * 1024,
+			// A full buffer paces the canvas in real time on top of worker startup and encoding.
+			timeout: duration + 20_000, maxBuffer: 2 * 1024 * 1024,
 		});
 
 		const segments = (await playlistRuns(output)).flat();
@@ -664,7 +665,7 @@ it.skipIf(!engine || !existsSync(engine)).each([
 		await weather?.close();
 		await setup.cleanup();
 	}
-}, 35_000);
+}, 51_000);
 
 it.skipIf(!engine || !existsSync(engine))('decodes the selected tracks across a cut and fades out at the original cutoff', { timeout: 30_000 }, async () => {
 	const rapid = { ...shape(40), anchor: 'bottom_right' } as const;

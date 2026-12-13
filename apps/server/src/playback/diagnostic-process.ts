@@ -25,6 +25,23 @@ export function redactPlaybackDiagnostic(message: string, truncated = false): st
 	});
 }
 
+/**
+ * Limit FFmpeg's audio/video synchronization queue for Moirai's live HLS input. The default
+ * ten-second lead can exhaust the source playlist before the first output segment is ready.
+ * Preserve Next's explicit hardware-specific limits and leave other inputs alone.
+ */
+function limitLiveHlsBuffer(args: string[]): void {
+	const shortest = args.indexOf('-shortest');
+	const input = args.indexOf('-i');
+	if (shortest < 0 || input < 0 || args.includes('-shortest_buf_duration')) {
+		return;
+	}
+
+	if (/^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/internal\/external-media\/index\.m3u8\?/u.test(args[input + 1] ?? '')) {
+		args.splice(shortest + 1, 0, '-shortest_buf_duration', '1');
+	}
+}
+
 /** Resolve a configured executable as a shell-free PATH lookup before replacing the launcher. */
 function executablePath(executable: string): string {
 	if (executable.includes(path.sep)) {
@@ -76,6 +93,7 @@ function sanitizeFallbackCard(filename: string): void {
 /** Preserve FFmpeg's native process lifecycle and omit reports only for argv containing credentials. */
 export function runDiagnosticProcess(executable: string, fallbackCard?: string): void {
 	const args = process.argv.slice(2);
+	limitLiveHlsBuffer(args);
 	const env = { ...process.env };
 	if (fallbackCard && args.some(argument => argument.includes('subtitles=') && argument.includes(path.basename(fallbackCard)))) {
 		sanitizeFallbackCard(fallbackCard);

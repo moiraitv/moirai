@@ -3,20 +3,83 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
-import { expect, it } from 'vitest';
-import { channelCreateSchema, graphicsTimeFormatter } from '@moirai/shared';
+import { expect, it, vi } from 'vitest';
+import { CHANNEL_STARTUP_SEGMENTS, channelCreateSchema, graphicsTimeFormatter } from '@moirai/shared';
+import * as pacing from '@server/graphics/canvas-pacing.js';
 import { loadConfig } from '@server/config.js';
 import { createDatabase } from '@server/db/index.js';
 import { GraphicsClockSizeError, graphicsClockRasterLimit, openGraphicsClock, prepareClockStill, type GraphicsClock } from '@server/graphics/clock.js';
 import { runGraphicsProcess } from '@server/graphics/assets.js';
 import { parseGraphics } from '@server/graphics/document.js';
 import { graphicsExamples } from '@server/graphics/examples.js';
+import { configureGraphicsFonts } from '@server/graphics/fonts.js';
 import { renderGraphicsSampleClip } from '@server/graphics/preview.js';
 import { GraphicsSnapshots } from '@server/graphics/snapshots.js';
 import { resumeRtspGraphics } from '@server/graphics/rtsp-playout.js';
 import { Repository } from '@server/repository/index.js';
 
 const engine = process.env.MOIRAI_TEST_GRAPHICS_ENGINE;
+
+it('selects Fontconfig only on a configured Mac and respects an explicit font backend', async () => {
+	const directory = await mkdtemp(path.join(os.tmpdir(), 'moirai-clock-fonts-'));
+	const config = path.join(directory, 'fonts.conf');
+	try {
+		vi.stubEnv('FONTCONFIG_FILE', config);
+		vi.stubEnv('PANGOCAIRO_BACKEND', undefined);
+		configureGraphicsFonts();
+		expect(process.env.PANGOCAIRO_BACKEND).toBeUndefined();
+
+		await writeFile(config, '<fontconfig/>');
+		configureGraphicsFonts();
+		expect(process.env.PANGOCAIRO_BACKEND).toBe(process.platform === 'darwin' ? 'fontconfig' : undefined);
+
+		vi.stubEnv('PANGOCAIRO_BACKEND', 'coretext');
+		configureGraphicsFonts();
+		expect(process.env.PANGOCAIRO_BACKEND).toBe('coretext');
+	}
+	finally {
+		vi.unstubAllEnvs();
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
+it.each([CHANNEL_STARTUP_SEGMENTS.min, CHANNEL_STARTUP_SEGMENTS.max])(
+	'limits a joined clock to the requested window and the remaining lead with %i startup segments',
+	async readySegmentCount => {
+		const [layer] = parseGraphics(graphicsExamples[4]!.yaml).layers;
+		if (layer?.kind !== 'clock') {
+			throw new Error('Expected the clock example');
+		}
+		const video = channelCreateSchema.parse({ number: '1', name: 'Test', video: { width: 320, height: 180 } }).video;
+		const service = await openGraphicsClock('UTC');
+		const start = Date.parse('2026-03-08T09:00:00Z');
+		const offset = 60_000;
+		const lead = pacing.canvasReadAheadMs(readySegmentCount);
+		const wall = vi.spyOn(Date, 'now').mockReturnValue(start + offset - lead + 5_000);
+		const elapsed = vi.spyOn(performance, 'now').mockReturnValue(0);
+		const wait = vi.spyOn(pacing, 'waitForCanvasFrame').mockResolvedValue(undefined);
+		try {
+			const canvas = await service.layer(layer, start, 3_600_000, video, undefined, 'ffprobe', readySegmentCount);
+			const response = await fetch(canvas!.source.uri, {
+				headers: { 'x-etv-offset-ms': String(offset), 'x-etv-duration-ms': '8000', connection: 'close' },
+				signal: AbortSignal.timeout(20_000),
+			});
+			expect(response.ok).toBe(true);
+			const png = Buffer.from(await response.arrayBuffer());
+			// Eight seconds plus the end boundary and the extra framesync frame.
+			expect(png.readUInt32BE(png.indexOf('acTL') + 4)).toBe(10);
+			expect(png.toString('latin1').split('fcTL')).toHaveLength(11);
+			expect(wait.mock.calls.map(([deadline]) => deadline)).toEqual([1000, 2000, 3000, 4000]);
+		}
+		finally {
+			wait.mockRestore();
+			elapsed.mockRestore();
+			wall.mockRestore();
+			await service.close();
+		}
+	},
+	30_000,
+);
 
 it('formats midnight and the spring-forward boundary in the broadcast zone', () => {
 	const format = graphicsTimeFormatter('America/Los_Angeles', true);

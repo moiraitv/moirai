@@ -276,7 +276,7 @@ export class WeatherRasterCache {
 async function resizeWeatherArt(source: Buffer, page: number, size: number, opacity: number, decoded?: ReturnType<WeatherAnimationCache['get']>): Promise<Buffer> {
 	let input: Buffer;
 	if (decoded?.width === size && decoded.height === size) {
-		input = opacity < 1 ? Buffer.from(decoded.pixels) : decoded.pixels;
+		input = Buffer.from(decoded.pixels);
 	}
 	else {
 		const image = decoded ? sharp(decoded.pixels, { raw: { width: decoded.width, height: decoded.height, channels: 4 } }) : sharp(source, { page });
@@ -351,15 +351,17 @@ export async function rasterWeather(
 
 		const art = assets.get(placement.name)!;
 		const frame = art.loop && motionFrame !== null ? motionFrame % art.frames : 0;
-		const key = `${placement.name}:${frame}:${size}:${opacity}`;
-		const render = () => resizeWeatherArt(
-			frame === 0 ? art.poster : art.loop!,
-			frame,
-			size,
-			opacity,
-			frame === 0 ? undefined : animation?.get(art.loop!, frame, size),
-		);
-		const pixels = await (cache?.get(key, size * size * 4, render) ?? render());
+		const decoded = frame === 0 ? undefined : animation?.get(art.loop!, frame, size);
+		let pixels: Buffer;
+		if (opacity === 1 && decoded?.width === size && decoded.height === size) {
+			// This view shares the full loop's backing store. Never retain it in the raster cache.
+			pixels = decoded.pixels;
+		}
+		else {
+			const key = `${placement.name}:${frame}:${size}:${opacity}`;
+			const render = () => resizeWeatherArt(frame === 0 ? art.poster : art.loop!, frame, size, opacity, decoded);
+			pixels = await (cache?.get(key, size * size * 4, render) ?? render());
+		}
 		return {
 			input: cropWeatherArt(pixels, size, x, y, overlayWidth, overlayHeight),
 			raw: { width: overlayWidth, height: overlayHeight, channels: 4 as const },
@@ -367,6 +369,14 @@ export async function rasterWeather(
 		};
 	}));
 	if (!svg) {
+		// A single illustration only needs transparent padding. Avoid blending an empty canvas.
+		const overlay = overlays[0];
+		if (overlays.length === 1 && overlay) {
+			const { input, raw, top, left } = overlay;
+			return sharp(input, { raw }).extend({
+				top, left, right: width - left - raw.width, bottom: height - top - raw.height, background: '#00000000',
+			}).timeout({ seconds: timeoutSeconds }).png({ compressionLevel: 1 }).toBuffer();
+		}
 		return sharp({ create: { width, height, channels: 4, background: '#00000000' } })
 			.composite(overlays.filter(overlay => overlay !== undefined))
 			.timeout({ seconds: timeoutSeconds }).png({ compressionLevel: 1 }).toBuffer();

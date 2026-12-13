@@ -283,7 +283,7 @@ async function renderPreview(config: AppConfig, repository: Repository, document
 				const zone = channel ? config.timeZone : 'UTC';
 				let clockGraphic;
 				if (clip) {
-					clock ??= await openGraphicsClock(zone);
+					clock ??= await openGraphicsClock(zone, true);
 					clockGraphic = await clock.layer(layer, virtualStart, renderDuration, video, primary, ffprobe);
 				}
 				else {

@@ -256,9 +256,9 @@ export async function decorateGraphics(
 							live,
 							async () => {
 								if (weather.layers) {
-									return weather.layers(layer, start, finish, channel.video, weatherPrimary, probe, origin);
+									return weather.layers(layer, start, finish, channel.video, weatherPrimary, probe, origin, channel.readySegmentCount);
 								}
-								const canvas = await weather.layer(layer, start, finish, channel.video, weatherPrimary, probe, origin);
+								const canvas = await weather.layer(layer, start, finish, channel.video, weatherPrimary, probe, origin, channel.readySegmentCount);
 								return canvas ? { canvases: [canvas], interval: undefined, size: undefined } : null;
 							},
 						);
@@ -294,7 +294,7 @@ export async function decorateGraphics(
 						if (!clock) {
 							throw new Error('Clock renderer unavailable');
 						}
-						const prepare = () => clock.layer(layer, Date.parse(item.start), duration, channel.video, primary, probe);
+						const prepare = () => clock.layer(layer, Date.parse(item.start), duration, channel.video, primary, probe, channel.readySegmentCount);
 						const needsProbe = !channel.video.width || !channel.video.height
 							|| (layer.withinSource && channel.video.scalingMode === 'scale_and_pad');
 						const canvas = needsProbe ? await prepareWithinBudget(started, live, prepare) : await prepare();

@@ -5,10 +5,11 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import sharp from 'sharp';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { availableWeatherFields, channelCreateSchema, formatWeatherReading, graphicsDocumentSchema, sampleWeatherView, weatherArtwork, weatherArtworkGeometry, weatherConditions, weatherDate, weatherGraphicLayout, weatherGraphicSvg, weatherLayouts, weatherPresentationSchema, weatherView, WEATHER_CURRENT_INSET_RATIO, WEATHER_LAST_KNOWN_MS, type WeatherArtworkPlacement, type WeatherCondition, type WeatherLayout, type WeatherSnapshot, type WeatherView } from '@moirai/shared';
-import { toEtvPlayout, validateEtvDocument } from '@moirai/ersatztv-contract';
+import { CHANNEL_STARTUP_SEGMENTS, availableWeatherFields, channelCreateSchema, formatWeatherReading, graphicsDocumentSchema, sampleWeatherView, weatherArtwork, weatherArtworkGeometry, weatherConditions, weatherDate, weatherGraphicLayout, weatherGraphicSvg, weatherLayouts, weatherPresentationSchema, weatherView, WEATHER_CURRENT_INSET_RATIO, WEATHER_LAST_KNOWN_MS, type WeatherArtworkPlacement, type WeatherCondition, type WeatherLayout, type WeatherSnapshot, type WeatherView } from '@moirai/shared';
+import { ETV_HLS_SEGMENT_MS, toEtvPlayout, validateEtvDocument } from '@moirai/ersatztv-contract';
 import { createWeatherSampleRenderer, openGraphicsWeather } from '@server/graphics/weather.js';
 import { loadWeatherArt, rasterWeather, WeatherAnimationCache, weatherArtworkFrames, weatherLoopFrameMs, weatherLoopFrames, WeatherRasterCache, weatherRasterBytes } from '@server/graphics/weather-art.js';
+import * as pacing from '@server/graphics/canvas-pacing.js';
 import * as weatherArt from '@server/graphics/weather-art.js';
 import { runGraphicsProcess } from '@server/graphics/assets.js';
 import { retryWeather, WeatherDemandCoordinator, weatherAppearance, WEATHER_ATTEMPT_MS, WEATHER_LEAD_MS, WEATHER_PREFETCH_MS, WEATHER_READY_LEAD_MS, type WeatherLayer } from '@server/weather/demand.js';
@@ -1213,6 +1214,80 @@ it('preserves late weather poses and their alpha when using a predecoded loop', 
 	expect(animation.get(loop, late)).toBeUndefined();
 });
 
+it('warms current conditions at the displayed icon size after preparing both posters', async () => {
+	const snapshot = observations(start);
+	const canvas = await openGraphicsWeather({ revision: 0, warm: () => {}, read: () => ({
+		snapshot, stale: false, refreshMinutes: config.refreshMinutes, recheckAt: snapshot.current!.expires,
+	}) });
+	const render = useFastWeatherRasters();
+	try {
+		const authored = { ...layer, timing: { mode: 'always' } as const };
+		const demand = { layer: authored, start, finish: start + 60_000, size: { width: 320, height: 120 }, components: true as const };
+		const prepare = () => canvas.preparePosters([{ demand, at: start }], true, start);
+		expect(await prepare()).toBeTruthy();
+		expect(await prepare()).toBeTruthy();
+		const [, , , , assets, , , options] = render.mock.calls.find(call => call[7]?.component === 'artwork')!;
+		const placement = options!.artwork![0]!;
+		const loop = assets.get(placement.name)!.loop!;
+		const size = Math.round(placement.size);
+		const warming = prepare();
+		expect(warming).toBeDefined();
+		await warming;
+		expect(options!.animation!.get(loop, 1, size)).toMatchObject({ width: size, height: size });
+	}
+	finally {
+		render.mockRestore();
+		await canvas.close();
+	}
+});
+
+it('uses a fitted pose at full opacity without pinning its entire animation in the raster cache', async () => {
+	const assets = await loadWeatherArt();
+	const view = weatherView(layer.weather, observations(start), start)!;
+	const name = weatherArtwork('rain', false);
+	const size = 96;
+	const artwork = [{ name, size, left: 0, top: 0 }];
+	const animation = new WeatherAnimationCache();
+	const cache = new WeatherRasterCache();
+	const retain = vi.spyOn(cache, 'get');
+	try {
+		const loop = assets.get(name)!.loop!;
+		await animation.prepare(loop, size);
+		const pose = animation.get(loop, 1, size)!;
+		expect(pose.pixels.buffer.byteLength).toBeGreaterThan(pose.pixels.length);
+		const png = await rasterWeather(layer.weather, view, size, size, assets, 1, 1, { component: 'artwork', artwork, animation, cache });
+		expect((await sharp(png).raw().toBuffer()).equals(pose.pixels)).toBe(true);
+		expect(retain).not.toHaveBeenCalled();
+	}
+	finally {
+		retain.mockRestore();
+		animation.close();
+	}
+});
+
+it('pads one clipped illustration without moving it or changing its faded alpha', async () => {
+	const assets = await loadWeatherArt();
+	const view = weatherView(layer.weather, observations(start), start)!;
+	const name = weatherArtwork('rain', false);
+	const size = 96;
+	const artwork = [{ name, size, left: -8, top: 4 }];
+	const png = await rasterWeather(layer.weather, view, 100, 90, assets, null, 0.5, { component: 'artwork', artwork });
+	const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+	expect(info).toMatchObject({ width: 100, height: 90, channels: 4 });
+	const source = await sharp(assets.get(name)!.poster).resize(size, size).ensureAlpha().raw().toBuffer();
+	const expected = Buffer.alloc(data.length);
+	for (let y = 4; y < info.height; y++) {
+		for (let x = 0; x < size - 8; x++) {
+			const from = ((y - 4) * size + x + 8) * 4;
+			const to = (y * info.width + x) * 4;
+			source.copy(expected, to, from, from + 3);
+			expected[to + 3] = Math.round(source[from + 3]! * 0.5);
+		}
+	}
+	expect(hasVisibleWeather(data)).toBe(true);
+	expect(data.equals(expected)).toBe(true);
+});
+
 it('keeps four fitted forecast loops ready together and preserves resized pixels', async () => {
 	const assets = await loadWeatherArt();
 	const size = 96;
@@ -1666,6 +1741,53 @@ it.each([1, 2])('holds the opening weather still on a join and advances by %i po
 		}
 	}
 }, 20_000);
+
+it.each([
+	{ readySegmentCount: CHANNEL_STARTUP_SEGMENTS.min, bufferedMs: 0 },
+	{ readySegmentCount: CHANNEL_STARTUP_SEGMENTS.max, bufferedMs: 0 },
+	{ readySegmentCount: CHANNEL_STARTUP_SEGMENTS.min, bufferedMs: 20_000 },
+	{ readySegmentCount: CHANNEL_STARTUP_SEGMENTS.max, bufferedMs: 20_000 },
+	{ readySegmentCount: CHANNEL_STARTUP_SEGMENTS.min, bufferedMs: 30_000 },
+])(
+	'paces resumed weather with $readySegmentCount startup segments and $bufferedMs ms already buffered',
+	async ({ readySegmentCount, bufferedMs }) => {
+		const offset = 45_000;
+		const join = start + 3_600_000 + offset;
+		const lead = Math.max(30_000, (readySegmentCount + 1) * ETV_HLS_SEGMENT_MS);
+		const finish = join + 2 * lead;
+		const video = channelCreateSchema.parse({ number: '1', name: 'Weather', video: { width: 160, height: 90 } }).video;
+		const read = vi.fn(() => undefined);
+		const canvas = await openGraphicsWeather({ revision: 0, warm: () => {}, read });
+		const now = join - bufferedMs;
+		const wall = vi.spyOn(Date, 'now').mockReturnValue(now);
+		const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+		const wait = vi.spyOn(pacing, 'waitForCanvasFrame');
+		const controller = new AbortController();
+		try {
+			const prepared = await canvas.layers({ ...layer, timing: { mode: 'always' } }, start, finish, video, undefined, 'ffprobe', undefined, readySegmentCount);
+			const readings = canvas.resume(prepared!.canvases[0]!, join - start - offset, finish)!;
+			const response = await fetch(readings.source.uri, { headers: { 'x-etv-offset-ms': String(offset) }, signal: controller.signal });
+			expect(response.ok).toBe(true);
+			await vi.waitFor(() => expect(wait).toHaveBeenCalled());
+			expect(read).toHaveBeenCalledWith(layer.weather, join);
+			expect(read).toHaveBeenLastCalledWith(layer.weather, now + lead);
+
+			clock.mockReturnValue(1_000);
+			await vi.waitFor(() => expect(read).toHaveBeenLastCalledWith(layer.weather, now + lead + 1_000), { timeout: 3_000 });
+			const signal = wait.mock.calls.at(-1)![1];
+			expect(signal.aborted).toBe(false);
+			controller.abort();
+			await vi.waitFor(() => expect(signal.aborted).toBe(true));
+		}
+		finally {
+			controller.abort();
+			wait.mockRestore();
+			clock.mockRestore();
+			wall.mockRestore();
+			await canvas.close();
+		}
+	},
+);
 
 it.each([false, true])('decodes separate readings and artwork across a condition change (seekable window %s)', async seekable => {
 	const boundary = start + 1_000;

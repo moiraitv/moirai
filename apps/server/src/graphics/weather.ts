@@ -12,6 +12,7 @@ import { DEFAULT_WEATHER_REFRESH_MINUTES, graphicsDocumentSchema, MOCK_WEATHER_S
 import type { EtvCanvasGraphicsLayer, EtvLocalCanvasGraphicsLayer, EtvMediaGraphicsLayer } from '@moirai/ersatztv-contract';
 import { publishGraphicsFile } from './assets.js';
 import { apngFrameChunks, pngChunk } from './apng.js';
+import { canvasReadAheadMs, remainingCanvasLeadMs, waitForCanvasFrame } from './canvas-pacing.js';
 import { clipGraphicsCanvasPng, graphicsCanvasCrop, graphicsCanvasPlacement, graphicsCanvasVisibleSize } from './canvas-placement.js';
 import type { GraphicsSnapshots } from './snapshots.js';
 import { outputGeometry, type GraphicsPrimary } from './transforms.js';
@@ -52,6 +53,7 @@ const descriptorSchema = z.object({
 	width: z.number().int().min(2).max(maxRasterDimension), height: z.number().int().min(2).max(maxRasterDimension),
 	crop: graphicsCanvasCrop.optional(),
 	resumeFrom: z.number().int().optional(),
+	readAheadMs: z.number().int().positive().optional(),
 	appearanceOrigin: z.number().int().optional(),
 	component: z.enum(weatherComponents).optional(), windowFinish: z.number().int().optional(),
 }).strict().refine(value => {
@@ -62,7 +64,7 @@ const descriptorSchema = z.object({
 type WeatherDescriptor = z.infer<typeof descriptorSchema> & { layer: WeatherLayer };
 /** A local sample uses fixture readings and can wait for every pose to finish. */
 type WeatherFrameSettings = WeatherDescriptor & { sample?: true };
-/** A continuous frame schedule segment, paced by the consumer. */
+/** A continuous frame schedule segment at one cadence. */
 interface FrameSpan {
 	start: number;
 	finish: number;
@@ -436,7 +438,7 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 		// Prioritize the earliest full-opacity frame for each authored layout and size.
 		const styles = new Set<string>();
 		const needed = new Map<string, () => Promise<Buffer>>();
-		const loops = new Map<Buffer, Set<number | undefined>>();
+		const loops = new Map<Buffer, Set<number>>();
 		for (const { demand, at } of targets) {
 			const settings = { ...demand, ...demand.size };
 			const pose = weatherPose(at, at, 1, settings.layer.opacity, 0);
@@ -469,8 +471,8 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 					for (const placement of placements) {
 						const source = assets.get(placement.name)?.loop;
 						if (source) {
-							const sizes = loops.get(source) ?? new Set<number | undefined>();
-							sizes.add(settings.layer.weather.presentation.mode === 'forecast' ? Math.max(1, Math.round(placement.size)) : undefined);
+							const sizes = loops.get(source) ?? new Set<number>();
+							sizes.add(Math.max(1, Math.round(placement.size)));
 							loops.set(source, sizes);
 						}
 					}
@@ -570,8 +572,15 @@ async function createWeatherFrames(serverTimeZone?: string, coordinator?: Weathe
 		const live = rasters && new LiveWeatherFrames(rasters, signal);
 		const styleKey = weatherStyleKey(settings);
 
+		// Next may already have buffered up to this join. Spend only the remaining lead here,
+		// opening immediately and pacing at real time if the buffer is already full.
+		const began = performance.now();
+		const readAheadMs = remainingCanvasLeadMs(start, settings.readAheadMs);
 		for (const span of schedule) {
 			for (let at = span.start; at < span.finish && !signal.aborted; at += span.step) {
+				if (!sample && at - start > readAheadMs) {
+					await waitForCanvasFrame(began + (at - start) - readAheadMs, signal);
+				}
 				const appearance = weatherAppearance(demand, at);
 				const fade = appearance ? weatherOpacity(appearance, at) : 0;
 				let png: Buffer | undefined;
@@ -794,18 +803,19 @@ export async function openGraphicsWeather(
 	return {
 		preparePosters,
 		/** Describe an alpha region at a resolved position in one engine item. */
-		async layer(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, appearanceOrigin?: number): Promise<EtvCanvasGraphicsLayer | null> {
+		async layer(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, appearanceOrigin?: number, readySegmentCount?: number): Promise<EtvCanvasGraphicsLayer | null> {
 			const box = await describe(layer, start, finish, video, primary, probe, appearanceOrigin);
-			return box ? canvas({ layer, start, finish, appearanceOrigin, width: box.width, height: box.height, crop: box.crop }, box.x, box.y) : null;
+			return box ? canvas({ layer, start, finish, appearanceOrigin, width: box.width, height: box.height, crop: box.crop,
+				readAheadMs: canvasReadAheadMs(readySegmentCount) }, box.x, box.y) : null;
 		},
 		/** Give forecast artwork its own native canvas while sampling the authored fades together. */
-		async layers(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, appearanceOrigin?: number) {
+		async layers(layer: WeatherLayer, start: number, finish: number, video: Channel['video'], primary: GraphicsPrimary | undefined, probe: string, appearanceOrigin?: number, readySegmentCount?: number) {
 			const box = await describe(layer, start, finish, video, primary, probe, appearanceOrigin);
 			if (!box) {
 				return null;
 			}
 			const { x, y, width, height, crop } = box;
-			const settings = { layer, start, finish, appearanceOrigin, width, height, crop };
+			const settings = { layer, start, finish, appearanceOrigin, width, height, crop, readAheadMs: canvasReadAheadMs(readySegmentCount) };
 			const size = { width, height, crop };
 			const current = layer.weather.presentation.mode === 'current';
 			const refreshable = current && layer.timing.mode === 'always' && width * height <= fullCadencePixels;

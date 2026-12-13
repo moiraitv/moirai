@@ -2287,6 +2287,49 @@ it('keeps the prepared clock and defers later clocks once the live budget expire
 	}
 });
 
+it('prepares matching cold shapes for six channels at once and prunes their files independently', async () => {
+	const state = await fixture();
+	try {
+		const channels = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+			GraphicsSnapshots.open(path.join(state.root, String(index), 'graphics'))));
+		const layers = await Promise.all(channels.map(snapshots => prepareGraphicsLayer(state.root, shapedFixture.layers[0]!, new Map(), sampleGraphicsContext, 5000, snapshots, { width: 1920, height: 1080 })));
+		const files = layers.map(layer => layer!.source.path);
+		expect(new Set(files).size).toBe(channels.length);
+		const original = await readFile(files[0]!);
+		await channels[0]!.prune(new Set());
+		expect(existsSync(files[0]!)).toBe(false);
+		for (const file of files.slice(1)) {
+			expect(await readFile(file)).toEqual(original);
+		}
+	}
+	finally {
+		await state.close();
+	}
+});
+
+it('releases each channel reservation after a shared build fails and shares the retry', async () => {
+	const directory = await mkdtemp(path.join(os.tmpdir(), 'moirai-shared-graphics-'));
+	try {
+		const channels = await Promise.all(['one', 'two'].map(name => GraphicsSnapshots.open(path.join(directory, name))));
+		const name = 'a'.repeat(64) + '.png';
+		const create = vi.fn(async (destination: string) => publishGraphicsFile(destination, Buffer.from('ready')))
+			.mockRejectedValueOnce(new Error('failed'));
+		const prepare = () => channels.map(channel => channel.use(name, create, directory));
+		const failed = await Promise.allSettled(prepare());
+		expect(failed.map(result => result.status)).toEqual(['rejected', 'rejected']);
+		expect(create).toHaveBeenCalledTimes(1);
+
+		const files = await Promise.all(prepare());
+		expect(create).toHaveBeenCalledTimes(2);
+		for (const file of files) {
+			expect(await readFile(file, 'utf8')).toBe('ready');
+		}
+	}
+	finally {
+		await rm(directory, { recursive: true, force: true });
+	}
+});
+
 it('shares an in-progress snapshot between preparation passes and exposes its completed file for retry', async () => {
 	const state = await fixture();
 	try {

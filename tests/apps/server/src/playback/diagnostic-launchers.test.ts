@@ -4,9 +4,44 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createDiagnosticLaunchers, supportsDiagnosticLaunchers } from '@server/playback/diagnostic-launchers.js';
+import { externalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
 import { expect, it } from 'vitest';
 
 const run = promisify(execFile);
+
+it.skipIf(!supportsDiagnosticLaunchers)('bounds live HLS sync buffering without changing other worker commands', { timeout: 20_000 }, async () => {
+	const root = await mkdtemp(path.join(tmpdir(), 'moirai-live-hls-launcher-'));
+	try {
+		const binaries = { ffmpegPath: process.execPath, ffprobePath: process.execPath };
+		const launcher = await createDiagnosticLaunchers(binaries, root, root, false, false);
+		expect(launcher.ffprobePath).toBe(binaries.ffprobePath);
+		const command = async (args: string[]) => {
+			const { stdout } = await run(launcher.ffmpegPath!, [
+				'-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', '--', ...args,
+			]);
+			return JSON.parse(stdout);
+		};
+
+		const uri = externalMediaWorkerUrl('http://127.0.0.1:32100', 'fixture', 'program', 'hls-live', 'item', Date.now() + 60_000);
+		const input = ['-i', uri, '-i', 'overlay.png'];
+		const output = ['-f', 'hls', 'out.m3u8'];
+		expect(await command([...input, '-shortest', ...output])).toEqual([
+			...input, '-shortest', '-shortest_buf_duration', '1', ...output,
+		]);
+
+		for (const args of [
+			[...input, '-shortest', '-shortest_buf_duration', '0.5', ...output],
+			[...input, ...output],
+			['-i', 'program.mp4', '-i', uri, '-shortest', ...output],
+			['-i', 'https://example.org/index.m3u8', '-shortest', ...output],
+		]) {
+			expect(await command(args)).toEqual(args);
+		}
+	}
+	finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
 
 it.skipIf(!supportsDiagnosticLaunchers)('retains reports for ordinary inputs and sanitizes a fallback card before rendering', { timeout: 20_000 }, async () => {
 	const root = await mkdtemp(path.join(tmpdir(), 'moirai-diagnostic-launchers-'));
