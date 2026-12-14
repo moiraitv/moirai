@@ -76,7 +76,13 @@ ${block ? 'setInterval(() => {}, 1000);' : ''}
 			throw error;
 		}
 	};
-	return { root, channel, guide, repository, remote, assets, requests };
+	// Wait for the simulated FFmpeg process to start before testing shutdown under load.
+	const waitForExtraction = () => vi.waitFor(async () => {
+		const started = await requests();
+		expect(started).toHaveLength(1);
+		return started[0]!.pid;
+	}, { timeout: 4000 });
+	return { root, channel, guide, repository, remote, assets, requests, waitForExtraction };
 }
 
 it('starts a cold live pass without fetching current, future, or expired remote subtitles', async () => {
@@ -139,8 +145,7 @@ it('publishes playout while a remote subtitle read is blocked and drains it at s
 	);
 	const periodic = synchronizer.syncChannel(f.channel.id);
 	try {
-		await vi.waitFor(async () => expect(await f.requests()).toHaveLength(1));
-		const pid = (await f.requests())[0]!.pid;
+		const pid = await f.waitForExtraction();
 		const folder = await periodic;
 		expect(JSON.parse(await readFile(path.join(folder, filename), 'utf8'))).toEqual({ items: [] });
 		expect((await f.requests()).map(request => request.part)).toEqual(['current']);
@@ -159,8 +164,7 @@ it('stops extraction and removes unpublished files before shutdown completes', a
 	const f = await fixture(true);
 	const preparing = f.assets.prepare(f.channel, f.guide);
 	try {
-		await vi.waitFor(async () => expect(await f.requests()).toHaveLength(1));
-		const pid = (await f.requests())[0]!.pid;
+		const pid = await f.waitForExtraction();
 		f.assets.close();
 		await preparing;
 		expect(() => process.kill(pid, 0)).toThrow();

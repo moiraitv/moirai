@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { CHANNEL_STARTUP_SEGMENTS, channelCreateSchema } from '@moirai/shared';
 import {
 	ETV_CONTRACT_REVISION,
 	ETV_CHANNEL_VERSION,
+	ETV_HLS_SEGMENT_MS,
 	ETV_PLAYOUT_VERSION,
 	toEtvChannelConfig,
 	toEtvPlayout,
@@ -22,6 +24,17 @@ function channel(): EtvCompatibleChannel {
 }
 
 describe('ErsatzTV adapter', () => {
+	const engine = process.env.MOIRAI_TEST_PLAYBACK_ENGINE;
+	it.skipIf(!engine)('matches the pinned worker revision, schemas and HLS segment duration', () => {
+		const { binary, contract } = JSON.parse(execFileSync(engine!, ['describe'], { encoding: 'utf8' }));
+		expect(binary.commit).toBe(ETV_CONTRACT_REVISION);
+		expect(contract).toMatchObject({
+			channel_config_schema: { uri: ETV_CHANNEL_VERSION },
+			playout_schema: { uri: ETV_PLAYOUT_VERSION },
+			segment_seconds: ETV_HLS_SEGMENT_MS / 1000,
+		});
+	});
+
 	it.each([
 		['aac', 'h264', 8],
 		[null, 'hevc', 10],

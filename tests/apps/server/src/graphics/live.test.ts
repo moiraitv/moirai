@@ -106,9 +106,9 @@ it.skipIf(!engine || !existsSync(engine)).each([
 		const start = today.toZonedDateTime('UTC').toInstant().toString();
 		const finish = today.add({ days: 2 }).toZonedDateTime('UTC').toInstant().toString();
 		const begin = new Date(Date.now() - (withCustom === 'periodic' ? 25_000 : 1_000)).toISOString();
-		// The worker reports completed items. Keep always-on paced canvases within one window
-		// so the completion check doesn't require encoding the rest of a long item in real time.
-		const durationMs = weatherMode === 'current' || clockMode === 'live' ? canvasReadAheadMs(channel.readySegmentCount) : 86_000;
+		// Next reports completed items. Even transparent frames after a forecast fade are paced,
+		// so keep the weather and clock fixtures within one read-ahead window.
+		const durationMs = weatherMode !== 'none' || clockMode === 'live' ? canvasReadAheadMs(channel.readySegmentCount) : 86_000;
 		const end = new Date(Date.parse(begin) + durationMs).toISOString();
 		const common = {
 			channelId: channel.id, scheduleLayerId: null, templateId: randomUUID(), slotId: randomUUID(),

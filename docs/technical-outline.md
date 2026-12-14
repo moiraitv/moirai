@@ -2103,13 +2103,17 @@ the gap is intentional dead air.
 ### ErsatzTV-Next integration
 
 Moirai owns channel configuration and maps it through a compatibility adapter pinned to ErsatzTV-Next
-v0.2.8 revision `9d4635cfe95118f2476b47f39c9ca782a3216353`. The adapter retains only the channel and
+v0.2.11 revision `b4bb136f39c578f4a81b5f1767b881eaab70d614`. The adapter retains only the channel and
 playout schemas used by the integrated worker; vendored files retain upstream MIT attribution.
-Generated channel configuration uses schema `0.1.5` and playout uses schema `0.0.8`. Next v0.2.8
-accepts channel schemas `0.1.0` through `0.1.5` and playout schemas `0.0.0` through `0.0.8`, so it can
-read playout generated before the upgrade. Deploy the application and engine together. On rollback to
-v0.2.5 or earlier, stop workers and regenerate channel configuration with the restored application
-before tuning because those engines reject `0.1.5`. Rollback to v0.2.3 also requires regenerating
+Generated channel configuration uses schema `0.1.8` and playout uses schema `0.0.8`. Next v0.2.11
+accepts channel schemas `0.1.0` through `0.1.8` and playout schemas `0.0.0` through `0.0.8`.
+Moirai uses the worker defaults for Vulkan device selection and Vulkan and VideoToolbox
+deinterlacing filters.
+
+Deploy Moirai, Next and ErsatzTV FFmpeg together. Earlier workers reject channel schema `0.1.8`.
+To roll back, stop Moirai and its workers, restore the previous image or matching native versions,
+then restart and retune. Moirai sends fresh channel configuration over standard input at worker
+startup. Next v0.2.8 can reuse existing playout. Rollback to v0.2.3 also requires regenerating
 playout because that engine rejects `0.0.8`.
 
 The adapter supplies the configured readiness segment count and idle timeout for live workers.
@@ -2132,6 +2136,10 @@ detection, hardware padding/filter fusion, CUDA/libplacebo optimization, and AMF
 and scaling where supported. The worker also handles display rotation, AAC surround audio, AMF tone
 mapping and MPEG-2 decoding, optional VAAPI device/driver selection, and optimized canvas overlay
 conversion. Moirai continues to omit probe hints so worker probing remains active.
+
+Next v0.2.11 adds hardware overlays on VideoToolbox, AMF and NVIDIA, and improves VAAPI tone
+mapping for HDR sources without mastering metadata. Live canvas graphics still use APNG.
+On NVIDIA, 10-bit H.264 encoding uses software and can increase CPU use.
 
 `MOIRAI_DEBUG` enables engine fallback error cards for all channels after a server restart. It defaults
 to false, accepts trimmed case-insensitive `true`/`false` or `1`/`0`, treats empty values as false, and
@@ -2653,7 +2661,7 @@ Native development resolves the channel engine in this order:
 
 Native worker builds require Rust 1.99.0, selected by the upstream `rust-toolchain.toml` when using
 rustup. The build script runs Cargo from the selected checkout so that toolchain selection applies.
-Use ErsatzTV FFmpeg `8.1.2-10` for native playback. The production image bundles the same version.
+Use ErsatzTV FFmpeg `9.1-2` for native playback. The production image bundles the same version.
 
 Useful commands are:
 

@@ -118,7 +118,7 @@ See [Account and recovery](apps/docs/src/operations/account-and-recovery.md) for
 
 ### Local running
 
-To run without Docker, install Git, Node.js 24.22.1 or newer in the Node 24 release line, FFmpeg with `ffprobe` on your `PATH`, and a Rust toolchain for the playback worker. The commands below use `nvm` to select Node 24.22.1.
+To run without Docker, install Git, Node.js 24.22.1 or newer in the Node 24 release line, [ErsatzTV FFmpeg 9.1-2](https://github.com/ErsatzTV/ErsatzTV-ffmpeg/releases/tag/9.1-2) with `ffmpeg` and `ffprobe` on your `PATH`, and a Rust toolchain for the playback worker. The commands below use `nvm` to select Node 24.22.1.
 
 ```sh
 git clone https://github.com/moiraitv/moirai.git
@@ -129,7 +129,7 @@ npm run etv:setup
 npm run etv:build
 ```
 
-For a fresh checkout, copy `.env.example` to `.env` and adjust the settings for your server. Keep this file private. `MOIRAI_ETV_CHANNEL_PATH` can point to a compatible prebuilt worker if you do not want to build it with Rust.
+For a fresh checkout, copy `.env.example` to `.env` and adjust the settings for your server. Keep this file private. To skip the Rust build, set `MOIRAI_ETV_CHANNEL_PATH` to the [ErsatzTV Next v0.2.11](https://github.com/ErsatzTV/next/releases/tag/v0.2.11) worker. Upgrade Moirai, the worker and FFmpeg together.
 
 For development, run:
 

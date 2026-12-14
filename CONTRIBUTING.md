@@ -10,7 +10,7 @@ Run the commands below from the root of the checkout or worktree you want to tes
 
 ### Initial setup
 
-Use Node.js 24.22.1 or newer within the Node 24 LTS line, as specified by `.nvmrc` and `package.json`. Install FFmpeg so `ffprobe` is available on `PATH`. For live playback, install Rust 1.99.0 through rustup and build the pinned ErsatzTV Next v0.2.8 worker. The build runs from the upstream checkout so rustup selects its pinned toolchain. Use ErsatzTV FFmpeg `8.1.2-10` for native playback. The production image bundles the same version.
+Use Node.js 24.22.1 or newer within the Node 24 LTS line, as specified by `.nvmrc` and `package.json`. For live playback, install Rust 1.99.0 through rustup and build the pinned ErsatzTV Next v0.2.11 worker. The build runs from the upstream checkout so rustup selects its pinned toolchain. Install [ErsatzTV FFmpeg `9.1-2`](https://github.com/ErsatzTV/ErsatzTV-ffmpeg/releases/tag/9.1-2) with both `ffmpeg` and `ffprobe` on `PATH`. The production image bundles the same version.
 
 ```sh
 nvm use
@@ -95,6 +95,8 @@ npm run test:e2e
 ```
 
 Set `PLAYWRIGHT_CHROME_PATH` to an existing Chrome or Chromium executable if you do not use Playwright's downloaded browser. Follow the [release checklist](#before-a-release) before running `npm run build:production`; production and Docker builds require explicit approval of the current guide content.
+
+To check a playback upgrade, run `npm run etv:check` and set `MOIRAI_TEST_PLAYBACK_ENGINE` and `MOIRAI_TEST_GRAPHICS_ENGINE` to the absolute path of the built `ersatztv-channel`. Set `MOIRAI_TEST_FFMPEG` to the matching `ffmpeg` executable and put its directory first on `PATH` so tests also find the matching `ffprobe`. Run `npm test` with these variables to include the worker contract and live playback tests.
 
 ### API references
 
