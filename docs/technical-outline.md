@@ -2698,34 +2698,32 @@ refresh remain required release preparation steps documented in `CONTRIBUTING.md
 Production builds run `security:audit` before documentation approval checks and compilation.
 The audit uses better-npm-audit over npm's runtime, development, and optional dependency report.
 Every finding at low severity or above blocks the build unless its advisory has an active,
-unexpired exception in `.nsprc`; explanatory notes and expiry dates are required. The picomatch
-advisory `GHSA-fc5q-39xc-vjpf` is temporarily excepted for 14 days, ending December 1, 2026 at
-17:52:21 UTC, because no patched release is available. All other findings and unsuccessful audit
-requests remain blocking. Expired exceptions stop suppressing findings. Docker uses this same gate;
-production builds require access to the npm advisory service.
+unexpired exception in `.nsprc` with explanatory notes and an expiry date. Unsuccessful audit
+requests also block the build. Docker uses this same gate, so production builds require access
+to the npm advisory service.
 The local `build:docker` script defaults to these gates and a `moirai:local` image for `linux/amd64`.
 It streams Docker output and highlights explicit disk-space errors after a failed build.
 An explicit `--skip-build-checks` sets the build-stage-only `MOIRAI_SKIP_BUILD_CHECKS=true` argument,
 running the ordinary build without audit or approval checks. Dependency installation and compilation
 remain required; approval records and dependencies are unchanged. Release workflows retain the gated
 default.
-The documentation build uses markdown-it 14.3.3 or newer in its 14.x line and a scoped Vite 7.3.8
-override for VitePress 1.6.4 to address parser and development-server security advisories.
-The Transformers.js 3.8.1 dependency uses a scoped Sharp 0.35.5 override to remove vulnerable
+The documentation build uses markdown-it 15 and scoped Vite 7.3.8 and Vue plugin 6.1.1 overrides
+for VitePress 1.6.4. Vite 7 preserves the initial-page chunks required by this guide.
+The Transformers.js 3.8.1 dependency uses a scoped Sharp 0.35.6 override to remove vulnerable
 image libraries while retaining ONNX runtime support for Intel macOS development.
 Transformers.js 4.3.2 requires ONNX Runtime 1.30.0, whose published Node package omits Darwin x64
-binaries despite the upstream platform table. Keep the 3.8.1 / 1.21.0 inference stack until a
+binaries despite the upstream platform table. Keep the 3.8.1 / 1.22.0 inference stack until a
 compatible published runtime restores this target. TypeScript stays on the 6.0 line because
 typescript-eslint and Vue checking require the JavaScript compiler API absent from TypeScript 7.
-The direct Undici dependency starts at 8.12.4, including the provider-response process-crash fix.
+The direct Undici dependency starts at 8.14.1, including the provider-response process-crash fix.
 The web application uses Vite 8 with explicit Chrome/Edge 107, Firefox 104, and Safari 16 build
 targets to retain the previous browser compatibility floor.
-ONNX Runtime 1.21.0 uses global-agent 4.1.3 for its installer, and js-yaml 3.15.2 uses
+ONNX Runtime 1.22.0 uses global-agent 4.1.8 for its installer, and js-yaml 3.15.2 uses
 argparse 2.0.1, whose legacy API supports the YAML CLI. These scoped overrides remove the
 unpatched sprintf-js dependency without changing the model runtime or gray-matter's YAML API.
-The server uses Fastify Static 10.1.10 or newer in its 10.x line to resolve a patched glob release.
-TypeScript ESLint's parser uses a scoped minimatch 11.0.8 override for the glob-pattern denial of
-service fix. Remove this override when TypeScript ESLint depends on a patched minimatch range.
+The server uses Fastify Static 10.1.12 or newer in its 10.x line to resolve a patched glob release.
+TypeScript ESLint now accepts minimatch 11 directly. The lockfile selects 11.0.12 for the parser,
+ESLint, and glob to include the shared matcher cache fix.
 
 ## API and web application
 
