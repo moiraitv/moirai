@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.12.0 - 2026-12-14
+
+### Improvements
+
+- **Live HLS channels** now start playing sooner.
+- **On-screen graphics** now account for video already buffered when deciding how far ahead to render clocks, weather, and Custom Layers.
+
+### Changes
+
+- Updated to **ErsatzTV Next v0.2.11** and **ErsatzTV FFmpeg 9.1-2**.
+- Next upgrade adds hardware-accelerated overlays on VideoToolbox, AMD AMF, and NVIDIA, and improves VAAPI tone mapping for HDR video without mastering metadata.
+- Updated application and build dependencies to address security advisories.
+
+### Fixes
+
+- Schedules and Guide listings now distinguish repeated times when clocks move back and skip nonexistent times when clocks move forward.
+- Disabled channels no longer delay XMLTV generation when their schedules are incomplete.
+- Clearing a **Segment Leave** or **Segment Enter** preset no longer prevents recovery of other unsaved Program edits.
+- After you regenerate a channel schedule, Moirai no longer counts time spent watching the previous airing toward viewing preferences for its replacement.
+- Long-running HLS streams continue serving video and subtitles when segment numbers exceed six digits.
+- Large **Shuffle** collections can accept new items mid-cycle without interrupting schedule generation.
+- Moirai can recheck large batches of missing library items and falls back to a full scan if a database error interrupts the check.
+- If a client disconnects during a save, backups now wait for the write to finish and then proceed.
+- Restore now detects overlapping directories reached through symbolic links before cleanup can delete backups.
+
 ## 0.11.0 - 2026-12-03
 
 ### New
