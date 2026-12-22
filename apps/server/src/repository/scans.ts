@@ -1,4 +1,4 @@
-import { primaryGenreKey } from '../scanner/catalog-metadata.js';
+import { persistScanRows, persistScanTombstones } from './scan-rows.js';
 import { applyMediaIssueIgnores } from './ignored-media-issues.js';
 import { persistTailAssessments } from './media-tail-assessments.js';
 import { randomUUID } from 'node:crypto';
@@ -23,9 +23,6 @@ import {
 	libraries,
 	catalogConflicts,
 	mediaGroups,
-	mediaItemAliases,
-	mediaItemGenres,
-	mediaItemPeople,
 	mediaRemovalTombstones,
 	mediaItems,
 	scanRuns,
@@ -470,132 +467,25 @@ export abstract class ScanRepository {
 					}
 				}
 
-				// Upsert the discovered hierarchy before assigning media items to its groups.
-				for (const group of groups) {
-					const sourceKey = group.sourceKey ?? group.stableKey;
-					tx.insert(mediaGroups)
-						.values({
-							...group,
-							sourceKey,
-							libraryId: run.libraryId,
-							createdAt: completedAt,
-							updatedAt: completedAt,
-						})
-						.onConflictDoUpdate({
-							target: mediaGroups.id,
-							set: { ...group, sourceKey, updatedAt: completedAt },
-						})
-						.run();
-				}
-
-				// Upsert media rows and replace normalized metadata only when an item changed.
-				for (const item of items) {
-					const { genres, people, aliasIds, ...sourceItem } = item;
-					const indexedItem = {
-						...sourceItem,
-						primaryGenreKey: item.primaryGenreKey ?? primaryGenreKey(item.metadata) ?? primaryGenreKey({}, genres.map((genre) => genre.name)),
-					};
-					void aliasIds;
-					tx.delete(mediaItemAliases).where(eq(mediaItemAliases.aliasId, item.id)).run();
-					const prior = previous.get(item.relativePath);
-					const firstIndexedAt = prior?.createdAt ?? completedAt;
-					const dateAddedAt
-						= item.fileModifiedAt < firstIndexedAt ? item.fileModifiedAt : firstIndexedAt;
-					tx.insert(mediaItems)
-						.values({
-							...indexedItem,
-							durationSeconds: null,
-							libraryId: run.libraryId,
-							availability: 'available',
-							lastObservedAt: completedAt,
-							dateAddedAt,
-							createdAt: completedAt,
-							updatedAt: completedAt,
-						})
-						.onConflictDoUpdate({
-							target: [mediaItems.libraryId, mediaItems.relativePath],
-							set: {
-								...indexedItem,
-								durationSeconds: null,
-								availability: 'available',
-								lastObservedAt: completedAt,
-								dateAddedAt,
-								updatedAt: completedAt,
-							},
-						})
-						.run();
-					if (prior?.fingerprint !== item.fingerprint) {
-						tx.delete(mediaItemGenres).where(eq(mediaItemGenres.itemId, item.id)).run();
-						tx.delete(mediaItemPeople).where(eq(mediaItemPeople.itemId, item.id)).run();
-						if (genres.length > 0) {
-							tx.insert(mediaItemGenres)
-								.values(
-									genres.map((genre) => ({
-										itemId: item.id,
-										libraryId: run.libraryId,
-										genreKey: genre.key,
-										genreName: genre.name,
-									})),
-								)
-								.run();
-						}
-						if (people.length > 0) {
-							tx.insert(mediaItemPeople)
-								.values(
-									people.map((person) => ({
-										itemId: item.id,
-										libraryId: run.libraryId,
-										...person,
-									})),
-								)
-								.onConflictDoNothing({
-									target: [
-										mediaItemPeople.itemId,
-										mediaItemPeople.personType,
-										mediaItemPeople.normalizedName,
-									],
-								})
-								.run();
-						}
-					}
-					tx.delete(mediaRemovalTombstones).where(eq(mediaRemovalTombstones.itemId, item.id)).run();
-				}
+				persistScanRows(tx, sqlite, run.libraryId, completedAt, groups, items, previous);
 
 				// Replace absorbed physical rows with compatibility aliases to the logical item.
 				if (absorbedItemIds.size > 0) {
 					tx.delete(mediaItems).where(sql`${mediaItems.id} IN (SELECT value FROM json_each(${JSON.stringify([...absorbedItemIds])}))`).run();
+					const upsertAliases = sqlite.prepare(`
+						INSERT INTO media_item_aliases (alias_id, library_id, item_id, created_at)
+						SELECT value, ?, ?, ? FROM json_each(?) WHERE true
+						ON CONFLICT (alias_id) DO UPDATE SET item_id = excluded.item_id, library_id = excluded.library_id
+					`);
 					for (const item of items) {
-						if (item.aliasIds.length === 0) {
-							continue;
-						}
-
 						for (let offset = 0; offset < item.aliasIds.length; offset += SCAN_INSERT_BATCH_SIZE) {
-							tx.insert(mediaItemAliases)
-								.values(item.aliasIds.slice(offset, offset + SCAN_INSERT_BATCH_SIZE).map((aliasId) => ({
-									aliasId,
-									libraryId: run.libraryId,
-									itemId: item.id,
-									createdAt: completedAt,
-								})))
-								.onConflictDoUpdate({
-									target: mediaItemAliases.aliasId,
-									set: { itemId: item.id, libraryId: run.libraryId },
-								})
-								.run();
+							const aliases = item.aliasIds.slice(offset, offset + SCAN_INSERT_BATCH_SIZE);
+							upsertAliases.run(run.libraryId, item.id, completedAt, JSON.stringify(aliases));
 						}
 					}
 				}
 
-				// Persist missing-item observations for the next healthy reconciliation pass.
-				for (const tombstone of nextTombstones.values()) {
-					tx.insert(mediaRemovalTombstones)
-						.values(tombstone)
-						.onConflictDoUpdate({
-							target: mediaRemovalTombstones.itemId,
-							set: tombstone,
-						})
-						.run();
-				}
+				persistScanTombstones(tx, nextTombstones);
 
 				// Flag missing media items while their removal awaits confirmation.
 				if (missingItems.length > 0) {

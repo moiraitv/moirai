@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { catalogProgramItemQuerySchema, TOP_BILLED_ACTOR_COUNT, orderSelectedMedia, type MediaPerson, type SelectedMediaSortable } from '@moirai/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase } from '@server/db/index.js';
+import { mediaItemGenres, mediaItemPeople, mediaItems } from '@server/db/schema.js';
 import { openReadOnlyDatabase } from '@server/db/read-only.js';
 import { openWriteDatabase } from '@server/db/write-connection.js';
 import { normalizePeople } from '@server/scanner/catalog-metadata.js';
@@ -114,6 +115,53 @@ afterEach(() => {
 });
 
 describe('catalog search persist', () => {
+	it('reuses scan statements across rows with different credits and updates only changed associations', async () => {
+		const database = createDatabase(':memory:', path.resolve('drizzle'));
+		databases.push(database);
+		const repository = new Repository(database.db);
+		const library = await repository.createLibrary({
+			name: 'Shows', typeKey: 'shows', sourceType: 'on-disk',
+			sourceConfig: { scanRoot: '/shows', playbackRoot: '/media' },
+			scanIntervalMinutes: 15, watcherEnabled: false, enabled: true,
+		});
+		const groups = Array.from({ length: 16 }, (_, index) => show(crypto.randomUUID(), `Show ${index}`));
+		const items = groups.map((group, index) => ({
+			...episode(group.id, `Episode ${index}`),
+			genres: [{ key: 'drama', name: 'Drama' }],
+			people: Array.from({ length: index + 1 }, (_, sortOrder) => ({
+				personType: 'actor' as const, name: `Actor ${sortOrder}`, normalizedName: `actor ${sortOrder}`,
+				role: sortOrder === 0 ? null : 'A "guest"', sortOrder,
+			})),
+			technicalMetadata: { streams: [{ index }] },
+		}));
+		const prepare = vi.spyOn(database.sqlite, 'prepare');
+		async function scan(count: number) {
+			const run = await repository.beginScan(library.id, 'manual');
+			prepare.mockClear();
+			const result = await repository.reconcileScan(run, groups.slice(0, count), items.slice(0, count), [], true);
+			return { preparations: prepare.mock.calls.length, changed: result.changedCount };
+		}
+
+		const single = await scan(1);
+		const many = await scan(items.length);
+		expect(many).toEqual({ preparations: single.preparations, changed: items.length - 1 });
+		const last = items.at(-1)!;
+		const saved = database.db.select().from(mediaItems).all().find(row => row.id === last.id)!;
+		expect(saved.technicalMetadata).toEqual(last.technicalMetadata);
+		const cast = database.db.select().from(mediaItemPeople).all().filter(row => row.itemId === last.id);
+		expect(cast).toHaveLength(last.people.length);
+		expect(cast).toEqual(expect.arrayContaining(last.people.map(person => expect.objectContaining(person))));
+
+		last.fingerprint = 'changed';
+		last.people = [];
+		last.genres = [];
+		expect((await scan(items.length)).changed).toBe(1);
+		expect(database.db.select().from(mediaItemGenres).all().map(row => row.itemId).sort())
+			.toEqual(items.slice(0, -1).map(item => item.id).sort());
+		expect(database.db.select().from(mediaItemPeople).all().some(row => row.itemId === last.id)).toBe(false);
+		expect(database.db.select().from(mediaItems).all().find(row => row.id === last.id)?.createdAt).toBe(saved.createdAt);
+	});
+
 	it('stores item counts and rebuilds FTS once per scan without live COUNT joins', async () => {
 		const database = createDatabase(':memory:', path.resolve('drizzle'));
 		databases.push(database);

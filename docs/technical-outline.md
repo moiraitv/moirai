@@ -208,10 +208,12 @@ Provider metadata, sign-in, and artwork requests have a 30-second deadline cover
 artwork admission and response consumption. Long-running media streams use worker cancellation
 instead. Worker stdout and stderr are assembled into bounded lines and signed playback
 capabilities are redacted before diagnostics are logged, including signatures split across process chunks.
-Jellyfin discovers root library folders through the account-scoped Items endpoint, supporting ordinary
-user tokens and server API keys without requiring elevated library administration. Emby retains its
-media-folder discovery endpoint. Jellyfin and Emby select the first advertised media version instead of
-concatenating alternatives.
+Moirai requests Jellyfin's nonrecursive root Items without a type filter so Jellyfin 10.11 and 12
+return the signed-in user's libraries. If a valid root listing yields no supported libraries, Moirai
+requests recursive CollectionFolder items once with the same credential. This supports server API keys
+whose root listings contain only physical folders or playlists. Neither request requires library
+administration. Emby retains its media-folder discovery endpoint. Jellyfin and Emby select the first
+advertised media version instead of concatenating alternatives.
 Their artwork references retain provider image tags so a rescan invalidates cached item and show
 images when those tags change. Remote imports retain actors, roles, billing order, directors, ratings,
 exact release dates, sort titles,
@@ -234,7 +236,11 @@ version has invalid or repeated IDs, the scan fails and preserves the previous c
 Provider listing envelopes must identify a valid item array or a Plex page explicitly marked
 empty. A listing that stops reporting a previously declared total fails without committing partial
 results. Jellyfin and Emby presence checks require an explicit empty item array for absence.
-JSON is limited to 8 MiB per response. Each scan shares 100,000 records, 1,000 pages, and 128 MiB
+Jellyfin and Emby scans normalize each page before fetching the next. Only normalized media and
+series IDs are retained alongside pagination checks. Remote scans load cached file probes only
+when the server has local folder mappings. Reconciliation reuses prepared SQLite statements for
+catalog rows and their associations within the existing scan transaction.
+JSON is limited to 8 MiB per response. Each scan shares 100,000 records, 1,000 pages, and 192 MiB
 of decoded metadata across playable-item and series listings. Nonfinite or changing totals and
 duplicate item identifiers invalidate the affected listing. Artwork downloads enforce the configured
 source-byte limit while streaming to private temporary files, keep active work within the

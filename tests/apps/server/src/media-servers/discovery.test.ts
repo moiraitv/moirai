@@ -1,7 +1,7 @@
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { libraryCreateSchema, mediaServerUpdateSchema, type Library } from '@moirai/shared';
 import { createDatabase } from '@server/db/index.js';
 import { Repository } from '@server/repository/index.js';
@@ -130,6 +130,37 @@ function moviePage() {
 }
 
 describe('media server discovery', () => {
+	it.each([false, true])('loads prior probes only for mapped media and reuses them on rescan (mapped = %s)', async mapped => {
+		const root = await mkdtemp(path.join(tmpdir(), 'moirai-remote-cache-'));
+		roots.push(root);
+		await writeFile(path.join(root, 'Arrival.mkv'), 'video');
+		const database = createDatabase(':memory:', path.resolve('drizzle'));
+		const repository = new Repository(database.db);
+		const cache = vi.spyOn(repository, 'listMediaProbeCache');
+		const probe = vi.fn(async () => ({
+			durationMilliseconds: 120_000, fileSizeBytes: 5, container: 'mkv', streams: [], resolution: null, tags: {},
+		}));
+		const mediaProbe = { probe, inspectTail: vi.fn() } as unknown as MediaProbe;
+		const adapter = new MediaServerSourceAdapter('plex', repository.mediaServers, mediaProbe, () => async () => moviePage());
+		const manager = new ScannerManager(repository, { publish: () => undefined }, new LibrarySourceRegistry([adapter]));
+		try {
+			const provider = connection(mapped ? [{ remotePrefix: '/data/movies', localPrefix: root }] : []);
+			const server = await repository.mediaServers.createMediaServer(provider, { ...provider, libraries: [] });
+			const target = await repository.createLibrary(libraryCreateSchema.parse({
+				...library(), sourceConfig: { mediaServerId: server.id, remoteLibraryId: '1', remoteLibraryName: 'Movies' },
+			}));
+
+			expect(await manager.scan(target.id, 'initial')).toMatchObject({ status: 'complete', discoveredCount: 1 });
+			expect(await manager.scan(target.id, 'manual')).toMatchObject({ status: 'complete', changedCount: 0 });
+			expect(cache).toHaveBeenCalledTimes(mapped ? 2 : 0);
+			expect(probe).toHaveBeenCalledTimes(mapped ? 1 : 0);
+		}
+		finally {
+			await manager.close();
+			database.close();
+		}
+	});
+
 	it('indexes a Plex movie and keeps the same fingerprint when the etag is unchanged', async () => {
 		const fetch = plexFetch([
 			(url) => url.includes('/library/sections/1/all') ? moviePage() : null,
@@ -357,25 +388,36 @@ describe('media server discovery', () => {
 		]);
 	});
 
-	it.each(['account', 'api-key'] as const)('discovers Jellyfin libraries with %s credentials without administrator access', async (credential) => {
-		const requested: string[] = [];
+	it.each(['account', 'api-key'] as const)('discovers Jellyfin libraries with %s credentials through the Items endpoint', async (credential) => {
+		const recursiveQueries: Array<string | null> = [];
 		const fetch: MediaFetch = async (url, init) => {
 			const request = new URL(url);
-			requested.push(request.pathname);
 			if (request.pathname === '/Users/AuthenticateByName') {
 				return jsonResponse(200, { AccessToken: 'synthetic-account-token' });
 			}
-			if (request.pathname === '/Library/MediaFolders') {
-				return jsonResponse(403, {});
-			}
+
 			expect(init?.headers?.Authorization).toContain(credential === 'account' ? 'synthetic-account-token' : 'synthetic-api-key');
 			if (request.pathname === '/System/Info') {
 				return jsonResponse(200, { Id: 'jf-1', ServerName: 'Jellyfin' });
 			}
+
 			expect(request.pathname).toBe('/Items');
-			expect(request.searchParams.get('Recursive')).toBe('false');
-			expect(request.searchParams.get('IncludeItemTypes')).toBe('CollectionFolder');
-			return jsonResponse(200, { Items: [{ Id: 'allowed-movies', Name: 'Movies', CollectionType: 'movies' }] });
+			const recursive = request.searchParams.get('Recursive');
+			recursiveQueries.push(recursive);
+			const movies = { Id: 'allowed-movies', Name: 'Movies', CollectionType: 'movies' };
+			if (recursive === 'true') {
+				expect(request.searchParams.get('IncludeItemTypes')).toBe('CollectionFolder');
+				return jsonResponse(200, { Items: credential === 'api-key' ? [movies] : [] });
+			}
+
+			// Jellyfin 12 applies the type filter even at the root, hiding account libraries.
+			if (request.searchParams.has('IncludeItemTypes')) {
+				return jsonResponse(200, { Items: [] });
+			}
+
+			const playlists = { Id: 'playlists', Name: 'Playlists', CollectionType: 'playlists' };
+			const folder = { Id: 'physical-folder', Name: 'Movies', Type: 'Folder' };
+			return jsonResponse(200, { Items: [credential === 'account' ? movies : folder, playlists] });
 		};
 		const connection = { provider: 'jellyfin' as const, baseUrl: 'http://jellyfin.test', clientIdentifier: 'moirai-client', allowInsecureTls: false };
 		const accessToken = credential === 'account'
@@ -383,7 +425,50 @@ describe('media server discovery', () => {
 			: 'synthetic-api-key';
 		const client = new JellyfinClient(fetch, { ...connection, accessToken });
 		expect((await client.inspect()).libraries).toEqual([{ id: 'allowed-movies', name: 'Movies', typeKey: 'movies' }]);
-		expect(requested).not.toContain('/Library/MediaFolders');
+		expect(recursiveQueries).toEqual(credential === 'account' ? ['false'] : ['false', 'true']);
+	});
+
+	it.each([
+		{ provider: 'jellyfin', paths: ['/System/Info', '/Items', '/Items'] },
+		{ provider: 'emby', paths: ['/System/Info', '/Library/MediaFolders'] },
+	] as const)('returns no libraries for an empty $provider server', async ({ provider, paths }) => {
+		const requests: string[] = [];
+		const client = new JellyfinClient(async (url) => {
+			const { pathname } = new URL(url);
+			requests.push(pathname);
+			return jsonResponse(200, pathname === '/System/Info' ? { Id: 'server-1' } : { Items: [] });
+		}, { ...connection(), provider });
+
+		expect((await client.inspect()).libraries).toEqual([]);
+		expect(requests).toEqual(paths);
+	});
+
+	it.each([false, true])('propagates a denied Jellyfin listing (recursive = %s) without further retries', async (recursive) => {
+		const requests: string[] = [];
+		const client = new JellyfinClient(async (url) => {
+			const { pathname, searchParams } = new URL(url);
+			requests.push(pathname);
+			if (pathname === '/System/Info') {
+				return jsonResponse(200, { Id: 'jf-1' });
+			}
+
+			return searchParams.get('Recursive') === String(recursive) ? jsonResponse(403, {}) : jsonResponse(200, { Items: [] });
+		}, { ...connection(), provider: 'jellyfin' });
+
+		await expect(client.inspect()).rejects.toMatchObject({ status: 403 });
+		expect(requests).toEqual(recursive ? ['/System/Info', '/Items', '/Items'] : ['/System/Info', '/Items']);
+	});
+
+	it('rejects an incomplete Jellyfin root response without attempting recursive discovery', async () => {
+		const requests: string[] = [];
+		const client = new JellyfinClient(async (url) => {
+			const { pathname } = new URL(url);
+			requests.push(pathname);
+			return jsonResponse(200, pathname === '/System/Info' ? { Id: 'jf-1' } : {});
+		}, { ...connection(), provider: 'jellyfin' });
+
+		await expect(client.inspect()).rejects.toThrow(/item list/);
+		expect(requests).toEqual(['/System/Info', '/Items']);
 	});
 
 	it('accepts a remote library create payload without a credential field', () => {

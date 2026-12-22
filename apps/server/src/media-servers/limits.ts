@@ -3,7 +3,7 @@ export const MEDIA_REQUEST_TIMEOUT_MS = 30_000;
 /** Maximum decoded JSON bytes consumed by one provider request. */
 export const MEDIA_JSON_MAX_BYTES = 8 * 1_024 * 1_024;
 /** Maximum decoded metadata bytes consumed by one remote library scan. */
-export const MEDIA_LISTING_MAX_BYTES = 128 * 1_024 * 1_024;
+export const MEDIA_LISTING_MAX_BYTES = 192 * 1_024 * 1_024;
 /** Maximum records accepted from one remote library. */
 export const MEDIA_LISTING_MAX_ITEMS = 100_000;
 /** Maximum pages requested by one remote library scan. */

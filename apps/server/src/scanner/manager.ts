@@ -418,15 +418,15 @@ export class ScannerManager {
 		// Discover files and technical metadata without mutating the current index.
 		try {
 			const adapter = this.sources.require(library.sourceType);
-			const probeCache = adapter.usesMediaProbeCache
-				? new Map(
-					((await this.repository.listMediaProbeCache?.(libraryId)) ?? [])
-						.map((entry) => [entry.relativePath, entry]),
-				)
-				: new Map();
+			const loadProbeCache = async () => {
+				const entries = await this.repository.listMediaProbeCache?.(libraryId) ?? [];
+				return new Map(entries.map(entry => [entry.relativePath, entry]));
+			};
+
 			discovery = await adapter.discover(library, {
 				signal,
-				probeCache,
+				probeCache: adapter.usesMediaProbeCache === true ? await loadProbeCache() : new Map(),
+				...(adapter.usesMediaProbeCache === 'deferred' && { loadProbeCache }),
 				tailAssessments: await this.repository.listTailAssessments?.(libraryId),
 				onProgress: (progress) => this.publishScanProgress(run, progress),
 			});

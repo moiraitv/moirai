@@ -36,7 +36,7 @@ export class MediaServerSourceAdapter implements LibrarySourceAdapter {
 	 * Items that stream from the server are stored complete, so this does not schedule
 	 * a startup scan unless a local probe failed.
 	 */
-	readonly usesMediaProbeCache = true;
+	readonly usesMediaProbeCache = 'deferred';
 
 	constructor(
 		readonly sourceType: 'plex' | 'jellyfin' | 'emby',
@@ -88,7 +88,9 @@ export class MediaServerSourceAdapter implements LibrarySourceAdapter {
 			mediaServerId: connection.id,
 			items: remoteItems,
 			replacements: connection.pathReplacements,
-			probeCache: context.probeCache,
+			probeCache: connection.pathReplacements.length > 0 && context.loadProbeCache
+				? await context.loadProbeCache()
+				: context.probeCache,
 			signal: context.signal,
 			...(this.mediaProbe
 				? {

@@ -21,10 +21,15 @@ export interface ScanDiscovery {
 	conflicts: CatalogConflictObservation[];
 }
 
+/** Local file probes keyed by their library-relative path. */
+type ProbeCache = Map<string, MediaProbeCacheEntry>;
+
 /** Shared lifecycle inputs supplied to one source adapter discovery pass. */
 export interface ScanContext {
 	signal: AbortSignal;
-	probeCache: Map<string, MediaProbeCacheEntry>;
+	probeCache: ProbeCache;
+	/** Available to deferred adapters once they know whether local files can be probed. */
+	loadProbeCache?: () => Promise<ProbeCache>;
 	tailAssessments?: Map<string, NonNullable<ScanIssue['tailAssessment']>>;
 	onProgress: (progress: ScanProgress) => void;
 }
@@ -70,7 +75,8 @@ export type SourceConfigurationImpact = 'none' | 'index' | 'identity';
 /** Scanner boundary implemented once for each registered library source type. */
 export interface LibrarySourceAdapter {
 	readonly sourceType: string;
-	readonly usesMediaProbeCache?: boolean;
+	/** Both modes retry failed probes at startup. Deferred adapters request the cache during discovery. */
+	readonly usesMediaProbeCache?: boolean | 'deferred';
 	validateConfig(config: unknown): Promise<void>;
 	configurationImpact(previous: unknown, next: unknown): SourceConfigurationImpact;
 	discover(library: Library, context: ScanContext): Promise<ScanDiscovery>;

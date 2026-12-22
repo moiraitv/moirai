@@ -92,20 +92,20 @@
       }
     },
     "libraries.manage": {
-      "digest": "b2c260efaf85ee24b940e804241c6d9dba92ddf92c57abcc17d6dc765f519ca2",
-      "reviewedAt": "2026-11-26T15:56:16.848Z",
+      "digest": "9d9ff11a5fd488f1f9eaed3d340131382ae7a3b926d0fab1c0358045b73c0020",
+      "reviewedAt": "2026-12-22T04:04:01.883Z",
       "components": {
         "text": {
-          "digest": "47ea2377b7f9ce103782484c56ec952d8743455fa2bc7cd7d8a2091d54e60cf6",
-          "reviewedAt": "2026-11-26T15:56:16.848Z"
+          "digest": "31ad6cf37ff5ebbfb78b26422daee14aafe21a1048340ba420fdb99e88d2294d",
+          "reviewedAt": "2026-12-22T04:04:01.883Z"
         },
         "screenshots": {
           "digest": "0f1c5eb3c44c0affa057440b4045a59463b635b71d177ce064b5426d3cdcaee9",
-          "reviewedAt": "2026-11-26T15:56:16.848Z"
+          "reviewedAt": "2026-12-22T04:04:01.883Z"
         },
         "icons": {
           "digest": "b7de0ac7171638ed763c01109e08eb02e28218b0f3b1c1f21b81cdad54fa9051",
-          "reviewedAt": "2026-11-26T15:56:16.848Z"
+          "reviewedAt": "2026-12-22T04:04:01.883Z"
         }
       }
     },

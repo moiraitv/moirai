@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { readJson, type MediaFetchResponse } from '@server/media-servers/http.js';
+import { describe, expect, it, vi } from 'vitest';
+import * as http from '@server/media-servers/http.js';
 import { MediaScanBudget } from '@server/media-servers/listing-budget.js';
 import { MEDIA_JSON_MAX_BYTES, MEDIA_LISTING_MAX_BYTES, MEDIA_LISTING_MAX_ITEMS, MEDIA_LISTING_MAX_PAGES } from '@server/media-servers/limits.js';
 import { PlexClient } from '@server/media-servers/plex-client.js';
 import { JellyfinClient } from '@server/media-servers/jellyfin-client.js';
 
-function response(text: string): MediaFetchResponse {
+function response(text: string): http.MediaFetchResponse {
 	return { ok: true, status: 200, headers: { get: () => null }, text: async () => text, arrayBuffer: async () => new ArrayBuffer(0), body: null };
 }
 const connection = { provider: 'plex' as const, baseUrl: 'https://audit.test', accessToken: 'audit-token', clientIdentifier: 'audit-client', allowInsecureTls: false };
@@ -23,7 +23,7 @@ describe('provider resource limits', () => {
 				cancelled = true;
 			},
 		}, { highWaterMark: 0 });
-		await expect(readJson({ ...response(''), body }, 'Plex')).rejects.toThrow(/byte limit/);
+		await expect(http.readJson({ ...response(''), body }, 'Plex')).rejects.toThrow(/byte limit/);
 		expect(cancelled).toBe(true);
 		expect(pulls).toBe(2);
 	});
@@ -79,6 +79,72 @@ describe('provider resource limits', () => {
 		await expect(client.listItems('1', 'movies')).rejects.toThrow(/invalid library total/);
 		expect(requests).toBe(1);
 	});
+
+	it('normalizes Jellyfin rows before requesting the next page', async () => {
+		const first = { Id: 'a', Name: 'First', People: [{ Type: 'Actor', Name: 'Original' }] };
+		const decode = vi.spyOn(http, 'readJson').mockResolvedValueOnce({ Items: [first], TotalRecordCount: 2 });
+		const client = new JellyfinClient(async url => {
+			if (new URL(url).searchParams.get('StartIndex') === '0') {
+				return response('');
+			}
+
+			// Reuse the decoded row to detect clients that still need the previous page.
+			first.Name = 'Second';
+			first.People[0]!.Name = 'Replacement';
+			return Response.json({ Items: [{ ...first, Id: 'b' }], TotalRecordCount: 2 });
+		}, { ...connection, provider: 'jellyfin' });
+
+		try {
+			const items = await client.listItems('1', 'movies');
+			expect(items.map(item => [item.title, item.actors[0]?.name])).toEqual([
+				['First', 'Original'], ['Second', 'Replacement'],
+			]);
+		}
+		finally {
+			decode.mockRestore();
+		}
+	});
+
+	it.each(['complete', 'interrupted'] as const)('counts skipped Jellyfin rows and joins only complete series listings (%s)', async mode => {
+		const offsets: string[] = [];
+		const client = new JellyfinClient(async url => {
+			const query = new URL(url).searchParams;
+			const type = query.get('IncludeItemTypes');
+			const offset = Number(query.get('StartIndex'));
+			offsets.push(`${type}:${offset}`);
+			if (type === 'Episode') {
+				const items = offset === 0
+					? [{ Id: 'link', Name: 'Link', Path: '/movie.strm' }, { Id: 'a', Name: 'A', SeriesId: 'first' }]
+					: [{ Id: 'b', Name: 'B', SeriesId: 'second' }];
+				return Response.json({ Items: items, TotalRecordCount: 3 });
+			}
+			if (offset === 0) {
+				return Response.json({ Items: [{ Id: 'first', ProviderIds: { Tvdb: '123' } }], TotalRecordCount: 2 });
+			}
+
+			return Response.json({ Items: mode === 'complete' ? [{ Id: 'second', ProviderIds: {} }] : [], TotalRecordCount: 2 });
+		}, { ...connection, provider: 'jellyfin' });
+
+		const items = await client.listItems('1', 'shows');
+		expect(offsets).toEqual(['Episode:0', 'Episode:2', 'Series:0', 'Series:1']);
+		expect(items.map(item => item.id)).toEqual(['a', 'b']);
+		expect(items.map(item => item.show?.externalIds)).toEqual(mode === 'complete'
+			? [[{ provider: 'tvdb', value: '123' }], []]
+			: [undefined, undefined]);
+	});
+
+	it('rejects a duplicate Jellyfin item even when its earlier page was entirely skipped', async () => {
+		const client = new JellyfinClient(async url => {
+			const first = new URL(url).searchParams.get('StartIndex') === '0';
+			return Response.json({
+				Items: [{ Id: 'same', Name: 'Movie', Path: first ? '/movie.strm' : '/movie.mkv' }],
+				TotalRecordCount: 2,
+			});
+		}, { ...connection, provider: 'jellyfin' });
+
+		await expect(client.listItems('1', 'movies')).rejects.toThrow(/repeated/);
+	});
+
 	it.each(['plex', 'jellyfin', 'emby'] as const)('rejects a disappearing %s total instead of committing partial results', async (provider) => {
 		let requests = 0;
 		const fetch = async () => {
