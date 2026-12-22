@@ -54,7 +54,43 @@ it.each([
 	const id = `external:${nextId}:2026-03-01:chunk:${anchor}`;
 	expect(externalFailedItem(JSON.stringify({ message: `item ${id} ${detail}` }))).toEqual({
 		segmentId: nextId, chunk: { id, start: anchor, finish: anchor + 60_000 },
+		...(detail.startsWith('source ended') && { endedAt: anchor + 30_000 }),
 	});
+});
+
+it.each(['', `:chunk:${anchor}:${anchor + 60_000}`])('preserves buffered file output until the reported EOF (%s)', async suffix => {
+	vi.useFakeTimers();
+	vi.setSystemTime(anchor);
+	const record = airing(nextId, anchor, anchor + 60_000);
+	record.segment.externalSourceType = 'http-file';
+	record.segment.sourceStartSeconds = 12;
+	const healthy = vi.fn(async () => false);
+	const substitute = vi.fn(async () => {});
+	const restart = vi.fn(async () => {});
+	const clients = new PlaybackClientTracker();
+	clients.observe(viewer);
+	const recovery = new ExternalMediaRecovery({
+		listCurrentPlaybackSegments: async () => [record],
+		getMaterializedTimelineSegment: async () => record,
+	}, { healthy });
+	try {
+		const failure = externalFailedItem(JSON.stringify({
+			message: `item external:${nextId}:2026-03-01${suffix} source ended at 2026-03-01 12:00:15.0 +00:00:00, replacing with fallback until 2026-03-01 12:01:00.0 +00:00:00`,
+		}));
+		recovery.watch(channel, failure, clients, () => true, restart, substitute);
+		await vi.advanceTimersByTimeAsync(lead - 1);
+		expect(substitute).not.toHaveBeenCalled();
+		expect(healthy).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(1);
+		expect(substitute).toHaveBeenCalledOnce();
+		expect(healthy).toHaveBeenCalledWith(nextId, 'http-file', expect.any(AbortSignal), 12 + lead / 1_000);
+		expect(restart).not.toHaveBeenCalled();
+	}
+	finally {
+		recovery.close();
+		vi.useRealTimers();
+	}
 });
 
 it('expires recovery for the failed chunk and independently tries a failure in the next chunk', async () => {

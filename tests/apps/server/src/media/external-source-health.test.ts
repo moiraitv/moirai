@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { expect, it, vi } from 'vitest';
 import { createDatabase } from '@server/db/index.js';
 import { Repository } from '@server/repository/index.js';
+import { DatabaseWriteQueueFullError } from '@server/repository/writer.js';
 import { SOURCE_HEALTH_RETENTION_MS } from '@server/media/external-source-health.js';
 import { ACTIVE_CLIENT_WINDOW_MS } from '@server/playback/session-observability.js';
 import { ExternalMediaService } from '@server/media/external-media-service.js';
@@ -29,6 +30,64 @@ async function fixture() {
 	media.watched = () => true;
 	return { database, repo, id: program.id, media };
 }
+
+it('decides tunes while the writer is blocked and persists only the latest pending outage', async () => {
+	const { database, repo, id, media } = await fixture();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	const hook = vi.spyOn(ExternalResolverRuntime.prototype, 'availability').mockResolvedValue(false);
+	const save = repo.externalResolvers.setOutage.bind(repo.externalResolvers);
+	let release!: () => void;
+	const blocked = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	const writes = vi.spyOn(repo.externalResolvers, 'setOutage').mockImplementationOnce(async (...args) => {
+		await blocked;
+		await save(...args);
+	});
+	try {
+		await expect(media.tune(id, true)).resolves.toBe(false);
+		expect(repo.externalResolvers.hlsSource(id)?.outageSince).toBeNull();
+		now.mockReturnValue(Date.now() + 3_000);
+		hook.mockResolvedValueOnce(true);
+		await expect(media.tune(id)).resolves.toBe(true);
+		now.mockReturnValue(Date.now() + 3_000);
+		await expect(media.tune(id)).resolves.toBe(false);
+		expect(writes).toHaveBeenCalledOnce();
+
+		release();
+		await vi.waitFor(() => expect(repo.externalResolvers.hlsSource(id)?.outageSince).toBe(Date.now()));
+		expect(writes).toHaveBeenCalledTimes(2);
+	}
+	finally {
+		release();
+		media.closeResolvers();
+		database.close();
+		vi.restoreAllMocks();
+	}
+});
+
+it('retries rejected outage and recovery writes without new provider checks', async () => {
+	const { database, repo, id, media } = await fixture();
+	const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+	const hook = vi.spyOn(ExternalResolverRuntime.prototype, 'availability').mockResolvedValueOnce(false).mockResolvedValue(true);
+	const writes = vi.spyOn(repo.externalResolvers, 'setOutage').mockRejectedValueOnce(new DatabaseWriteQueueFullError());
+	try {
+		const since = Date.now();
+		await expect(media.tune(id, true)).resolves.toBe(false);
+		await vi.waitFor(() => expect(repo.externalResolvers.hlsSource(id)?.outageSince).toBe(since), { timeout: 3_000 });
+		now.mockReturnValue(since + 3_000);
+		writes.mockRejectedValueOnce(new DatabaseWriteQueueFullError());
+		await expect(media.tune(id)).resolves.toBe(true);
+		await vi.waitFor(() => expect(repo.externalResolvers.hlsSource(id)?.outageSince).toBeNull(), { timeout: 3_000 });
+		expect(writes.mock.calls.map(([, , outage]) => outage)).toEqual([since, since, null, null]);
+		expect(hook).toHaveBeenCalledTimes(2);
+	}
+	finally {
+		media.closeResolvers();
+		database.close();
+		vi.restoreAllMocks();
+	}
+});
 
 it('holds provider outages through restarts and inconclusive checks without opening media', async () => {
 	const { database, repo, id, media } = await fixture();

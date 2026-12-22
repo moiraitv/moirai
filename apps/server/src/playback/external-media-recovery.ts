@@ -20,12 +20,15 @@ interface FailedPlayoutChunk {
 export interface ExternalItemFailure {
 	segmentId: string;
 	chunk?: FailedPlayoutChunk;
+	/** First missing playout time when the worker reached EOF during read-ahead. */
+	endedAt?: number;
 }
 
 /** A failure notice retained until its playback interval ends or the session stops. */
 interface RecoveryAttempt {
 	segmentId: string | undefined;
 	chunk: FailedPlayoutChunk | undefined;
+	endedAt: number | undefined;
 	controller: AbortController;
 	waitingForViewer?: AbortController;
 }
@@ -55,9 +58,15 @@ export function externalFailedItem(line: string): ExternalItemFailure | undefine
 			if (!id || !segmentId) {
 				return undefined;
 			}
+			const failure: ExternalItemFailure = { segmentId };
+			const reached = / source ended at ([^,]+), replacing with fallback/u.exec(event.message);
+			const endedAt = reached && workerPlayoutTimestamp(reached[1]!);
+			if (typeof endedAt === 'number') {
+				failure.endedAt = endedAt;
+			}
 			const chunk = /:chunk:(-?\d+)(?::(-?\d+))?$/u.exec(id);
 			if (!chunk) {
-				return { segmentId };
+				return failure;
 			}
 
 			// Older published chunk IDs carry only the start. The worker also logs the end
@@ -66,7 +75,7 @@ export function externalFailedItem(line: string): ExternalItemFailure | undefine
 			const loggedFinish = / \(.*? \.\. ([^)]+)\) (?:is invalid|failed),|replacing with fallback until (.+)$/u.exec(event.message);
 			const finish = chunk[2] === undefined ? workerPlayoutTimestamp(loggedFinish?.[1] ?? loggedFinish?.[2] ?? '') : Number(chunk[2]);
 			return Number.isSafeInteger(start) && finish !== undefined && Number.isSafeInteger(finish) && finish > start
-				? { segmentId, chunk: { id, start, finish } } : undefined;
+				? { ...failure, chunk: { id, start, finish } } : undefined;
 		}
 	}
 	catch {
@@ -105,7 +114,7 @@ export class ExternalMediaRecovery {
 			return;
 		}
 
-		const attempt = { segmentId, chunk, controller: new AbortController() };
+		const attempt = { segmentId, chunk, endedAt: failure?.endedAt, controller: new AbortController() };
 		attempts.add(attempt);
 		this.pending.set(channelId, channel);
 		void this.recover(channelId, attempt, attempts, active, restart, substitute)
@@ -163,7 +172,7 @@ export class ExternalMediaRecovery {
 		if (!first?.programId || !type || signal.aborted) {
 			return;
 		}
-		const start = Math.max(Date.parse(first.start), chunk?.start ?? -Infinity);
+		const start = Math.max(Date.parse(first.start), chunk?.start ?? -Infinity, attempt.endedAt ?? -Infinity);
 		const finish = Math.min(Date.parse(first.finish), chunk?.finish ?? Infinity);
 		if (start >= finish || finish <= Date.now()
 			|| [...attempts].some(other => other !== attempt && other.segmentId === first.id && other.chunk?.id === chunk?.id)) {
@@ -182,7 +191,7 @@ export class ExternalMediaRecovery {
 			}
 		}
 
-		// Leave the preceding Program on air and recheck the committed schedule at the boundary.
+		// Keep preceding Programs and buffered video on air until the first missing output.
 		const startsIn = start - Date.now();
 		if (startsIn > 0 || !substitute) {
 			await delay(startsIn > 0 ? startsIn : FIRST_RETRY_MS, undefined, { ref: false, signal });

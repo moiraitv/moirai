@@ -1,4 +1,5 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createSocket, type Socket } from 'node:dgram';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -14,7 +15,10 @@ import sharp from 'sharp';
 import { Temporal } from '@js-temporal/polyfill';
 import { toEtvChannelConfig, toEtvPlayout } from '@moirai/ersatztv-contract';
 import { expect, it, vi } from 'vitest';
-import { CHANNEL_STARTUP_SEGMENTS, channelCreateSchema, channelScheduleConfigSchema, libraryCreateSchema, type ExternalMediaSourceType } from '@moirai/shared';
+import {
+	CHANNEL_STARTUP_SEGMENTS, channelCreateSchema, channelScheduleConfigSchema, libraryCreateSchema,
+	scheduleTemplateCreateSchema, SECONDS_PER_SCHEDULING_DAY, type ExternalMediaSourceType,
+} from '@moirai/shared';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import { buildApp, type AppServices } from '@server/app.js';
 import { loadConfig } from '@server/config.js';
@@ -379,6 +383,26 @@ it.skipIf(!ffmpeg || !engine)('hands off a short unavailable RTSP slot to the fo
 	}
 });
 
+// Keep the recovery inside one airing so a normal repeat cannot supply the expected frame.
+async function fileOutageSchedule(repository: Repository, programId: string, timeZone: string, duration: number) {
+	const now = Temporal.Now.zonedDateTimeISO(timeZone);
+	const start = now.hour * 3600 + now.minute * 60 + now.second;
+	const slots = [0, start, start + duration].map(startSeconds => ({
+		id: randomUUID(), startSeconds, programId: startSeconds === start ? programId : null, filler: { mode: 'disabled' },
+	}));
+	const template = await repository.createScheduleTemplate(scheduleTemplateCreateSchema.parse({
+		name: 'Single file airing', slots,
+		boundaries: slots.map((slot, index) => {
+			const next = slots[index + 1];
+			return {
+				id: randomUUID(), leftSlotId: slot.id, rightSlotId: (next ?? slots[0]!).id,
+				targetSeconds: next?.startSeconds ?? SECONDS_PER_SCHEDULING_DAY, policy: 'hard',
+			};
+		}),
+	}));
+	return { defaultTemplateId: template.id };
+}
+
 it.skipIf(!ffmpeg || !engine || !host).for([
 	{ sourceType: 'http-file', mode: 'direct' }, { sourceType: 'hls-live', mode: 'direct' },
 	{ sourceType: 'hls-live', mode: 'cutover' },
@@ -399,7 +423,9 @@ it.skipIf(!ffmpeg || !engine || !host).for([
 		const probeBinary = path.join(path.dirname(ffmpeg!), 'ffprobe');
 		const ffprobe = secure ? path.join(root, 'trusted-ffprobe.mjs') : probeBinary;
 		const workerFfmpeg = secure ? path.join(root, 'trusted-ffmpeg.mjs') : ffmpeg!;
-		const config = loadConfig({ dataDir: root, logLevel: 'silent', timeZone: 'UTC', schedulingWorkerCount: 1,
+		// Keep the single file slot away from the scheduling day's midnight boundary.
+		const timeZone = mode === 'file-outage' && [0, 23].includes(new Date().getUTCHours()) ? 'Etc/GMT+6' : 'UTC';
+		const config = loadConfig({ dataDir: root, logLevel: 'silent', timeZone, schedulingWorkerCount: 1,
 			playbackEnginePath: engine!, ffprobePath: ffprobe, playbackReadyTimeoutMs: 30_000,
 			migrationsDir: path.resolve('drizzle'), guideDays: 1 });
 		const database = createDatabase(config.databasePath, config.migrationsDir);
@@ -616,14 +642,21 @@ paths:
 			}
 
 			await app.ready();
+			const program = await services.repository.createProgram({ name: 'External test', config: { type: 'external-media', sourceType,
+				...(resolverId ? { resolverId } : {}), ...(sourceType === 'http-file' ? { durationMs: fileOutage ? finiteDuration * 1_000 : 24_000 } : {}) } }, sourceUrl);
 			if (sourceType === 'http-file' && !fileOutage) {
 				const probe = new ExternalMediaService(services.repository, 'duration-fixture', ffprobe);
 				probeServer = new MediaStreamServer(services.repository, probe.secret, probe);
 				probe.origin = await probeServer.start();
-				expect(await probe.duration(new URL(sourceUrl), AbortSignal.timeout(12_000))).toBe(24_000);
+				const duration = await probe.duration(new URL(sourceUrl), AbortSignal.timeout(12_000));
+				expect(duration).toBe(24_000);
+
+				// A seek between keyframes should succeed, but seeking past EOF can also
+				// return the last keyframe and must not trigger another worker restart.
+				const check = (offset: number) => probe.healthy(program.id, sourceType, AbortSignal.timeout(12_000), offset);
+				expect(await check(duration / 1_000 - 0.25)).toBe(true);
+				expect(await check(duration / 1_000 + 1)).toBe(false);
 			}
-			const program = await services.repository.createProgram({ name: 'External test', config: { type: 'external-media', sourceType,
-				...(resolverId ? { resolverId } : {}), ...(sourceType === 'http-file' ? { durationMs: fileOutage ? finiteDuration * 1_000 : 24_000 } : {}) } }, sourceUrl);
 			// Count only standalone source probes launched by Next, independently of Moirai's collector.
 			const workerProbeLog = path.join(root, 'worker-rtsp-probes');
 			let workerProbe = ffprobe;
@@ -651,7 +684,9 @@ process.execve(binary, [binary, ...args], process.env);
 					'-g', '25', '-threads', '1', '-c:a', 'aac', fallback]);
 				await services.fallbackFillers.store({ type: 'channel', channelId: channel.id }, 'fallback.mp4', createReadStream(fallback));
 			}
-			await services.repository.setChannelSchedule(channel.id, channelScheduleConfigSchema.parse({ defaultProgramId: program.id }));
+			const schedule = fileOutage ? await fileOutageSchedule(services.repository, program.id, timeZone, finiteDuration)
+				: { defaultProgramId: program.id };
+			await services.repository.setChannelSchedule(channel.id, channelScheduleConfigSchema.parse(schedule));
 			const session = `/iptv/session/${channel.id}`;
 			let lastSequence = -1;
 			let lastDiscontinuity = 0;

@@ -84,7 +84,7 @@ async function sendExternalBytes(
 	origin: string | null,
 	segment: boolean,
 	resource?: ExternalHlsResource,
-	programId?: string,
+	file?: { programId: string; segmentId: string },
 ): Promise<FastifyReply> {
 	const range = request.headers.range;
 	if (range && !/^bytes=\d+-\d*$/u.test(range)) {
@@ -100,8 +100,14 @@ async function sendExternalBytes(
 			reply.header(name, upstream.headers[name]);
 		}
 	}
-	const id = programId ?? (resource?.feed.segmentId ? resource.feed.programId : undefined);
-	const validated = id ? () => service.health.playback(id, true) : undefined;
+	const id = file?.programId ?? (resource?.feed.segmentId ? resource.feed.programId : undefined);
+	const validated = id ? () => {
+		// A file header can be validated before the viewer's current Program ends.
+		if (file) {
+			service.watched(id, file.segmentId);
+		}
+		service.health.playback(id, true);
+	} : undefined;
 	const bytes = Readable.from(externalMediaBytes(upstream, !range || range.startsWith('bytes=0-'), segment, validated));
 	return reply.code(upstream.statusCode ?? 200).type('application/octet-stream').send(bytes);
 }
@@ -212,8 +218,9 @@ export function registerExternalMediaWorkerRoutes(app: FastifyInstance, service:
 			throw app.httpErrors.conflict('The external file source has changed');
 		}
 		try {
-			const id = externalPlayoutSegmentId(query.item) ? query.program : undefined;
-			return await sendExternalBytes(service, request, reply, url, url.origin, false, undefined, id);
+			const segmentId = externalPlayoutSegmentId(query.item);
+			const file = segmentId ? { programId: query.program, segmentId } : undefined;
+			return await sendExternalBytes(service, request, reply, url, url.origin, false, undefined, file);
 		}
 		catch {
 			throw app.httpErrors.badGateway('The external media source could not be read');

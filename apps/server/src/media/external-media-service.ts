@@ -38,6 +38,8 @@ interface HttpGraphicsGeometry {
 const PROBE_TIMEOUT_MS = 10_000;
 /** Limit concurrent health and duration probes independently of HLS leases. */
 const MAX_PROBES = 2;
+/** Bound reads from the preceding keyframe while leaving room in the probe output buffer. */
+const FILE_RECOVERY_PACKETS = 512;
 /** Limit retained geometry for saved external Programs. */
 const MAX_HTTP_GRAPHICS_GEOMETRIES = 256;
 /** Refresh known HTTP stream sizes during idle time. */
@@ -414,8 +416,21 @@ export class ExternalMediaService {
 			}
 			const input = type === 'rtsp-live' ? ['-timeout', '5000000', '-protocol_whitelist', 'rtp,rtsp,udp,tcp,tls,crypto']
 				: externalHttpMediaInput(type);
-			const interval = type === 'http-file' ? String(position) + '%+#1' : '%+#1';
-			const { streams } = await this.probe(uri, input, ['-count_packets', '-read_intervals', interval,
+			if (type === 'http-file') {
+				// FFprobe can seek back to a keyframe even beyond EOF. Require video at the
+				// scheduled offset, accounting for the container's timestamp origin.
+				const { packets, format } = await this.probe(uri, input, [
+					'-read_intervals', `${position}%+#${FILE_RECOVERY_PACKETS}`, '-select_streams', 'v:0',
+					'-show_entries', 'packet=pts_time,duration_time:format=start_time',
+				], probeSignal);
+				const target = position + Number(format?.start_time ?? 0);
+				return !probeSignal.aborted && Boolean(packets?.some(packet => {
+					const pts = Number(packet.pts_time);
+					return pts >= target || pts + Number(packet.duration_time) > target;
+				}));
+			}
+
+			const { streams } = await this.probe(uri, input, ['-count_packets', '-read_intervals', '%+#1',
 				'-select_streams', 'v:0', '-show_entries', 'stream=nb_read_packets'], probeSignal);
 			return !probeSignal.aborted && Boolean(streams?.some(stream => Number(stream.nb_read_packets) > 0));
 		}
@@ -507,7 +522,9 @@ export class ExternalMediaService {
 
 	/** Run ffprobe for an admitted request and discard diagnostics that may contain source URLs. */
 	private async probe(uri: string, input: string[], output: string[], signal: AbortSignal): Promise<{
-		format?: { duration?: string }; streams?: Array<VideoGeometryTrack & { codec_type?: string; nb_read_packets?: string }>;
+		format?: { duration?: string; start_time?: string };
+		packets?: Array<{ pts_time?: string; duration_time?: string }>;
+		streams?: Array<VideoGeometryTrack & { codec_type?: string; nb_read_packets?: string }>;
 	}> {
 		try {
 			const env = { ...process.env };
