@@ -2,14 +2,15 @@
 import { X, Trash2 } from '@lucide/vue';
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
-import { programTypes, type SchedulingProgram } from '@moirai/shared';
+import ExternalSourceDetails from '../ExternalSourceDetails.vue';
+import { programTypes, type ExternalSourceHealth, type SchedulingProgram } from '@moirai/shared';
 import type { ProgramInspection } from '@moirai/shared/api-contracts';
 import LoadingState from '../LoadingState.vue';
 import ResourceUsage from '../ResourceUsage.vue';
 import SimilarItemsPreview from './SimilarItemsPreview.vue';
 import { programDetailComponent } from './program-inspector-registry';
 import { programValueLabel } from './program-catalog';
-const props = defineProps<{ inspection?: ProgramInspection | undefined; loading: boolean; loadError: string; modal: boolean; actionError?: string; deleting?: boolean }>();
+const props = defineProps<{ sourceHealth?: ExternalSourceHealth | undefined; healthLoading: boolean; healthError?: string; inspection?: ProgramInspection | undefined; loading: boolean; loadError: string; modal: boolean; actionError?: string; deleting?: boolean }>();
 const emit = defineEmits<{ close: []; select: [id: string]; delete: [program: SchedulingProgram]; refresh: []; retry: [] }>();
 const route = useRoute();
 const program = computed(() => props.inspection?.program);
@@ -30,6 +31,12 @@ const statuses = computed(() => new Map(props.inspection?.relatedStatuses.map(en
 					<template v-if="program.config.type === 'external-media'">{{ status.sourceLabel }}</template>
 					<template v-else>{{ programValueLabel(status.health) }} · {{ status.availableItemCount }}/{{ status.indexedItemCount }} available</template>
 				</p>
+				<template v-if="program.config.type === 'external-media' && (sourceHealth || healthLoading || healthError)">
+					<h3>Last known source health</h3>
+					<p v-if="healthError" class="notice error" role="alert">{{ healthError }}</p>
+					<ExternalSourceDetails v-if="sourceHealth" :source="sourceHealth" />
+					<LoadingState v-else-if="healthLoading" label="Loading source health…" />
+				</template>
 				<SimilarItemsPreview v-if="status && program.config.type !== 'external-media'" :class="{ 'program-sample-compact': ['similarity', 'theme'].includes(program.config.type) }" :items="status.previewItems" :heading="['similarity', 'theme'].includes(program.config.type) ? 'Sample matches' : program.config.type === 'sequence' ? 'Source preview' : 'Media preview'" :matching-count="status.matchingItemCount" :requested-count="status.requestedItemCount" :loading="Boolean(status.previewPending)" :message="status.health !== 'ready' ? status.sourceLabel : undefined" empty-message="No preview items available." />
 				<component :is="programDetailComponent(program.config.type)" v-if="programDetailComponent(program.config.type)" :program="program" :programs="programs" :status="status" :statuses="program.config.type === 'sequence' ? statuses : undefined" @select="emit('select', $event)" @refresh="emit('refresh')" />
 				<p v-else>{{ status?.sourceLabel ?? 'Open the editor to inspect this Program definition.' }}</p>

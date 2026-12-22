@@ -78,3 +78,21 @@ it.skipIf(!host)('uses brokered HTTP for exact LAN origins and rejects unapprove
 		await new Promise<void>(resolve => server.close(() => resolve()));
 	}
 });
+
+it('invokes only the optional availability hook and accepts strict boolean results', async () => {
+	const runtime = new ExternalResolverRuntime();
+	const input = new URL(publicOrigin);
+	const resolve = 'function resolve() { throw Error("unexpected resolution"); }';
+	const check = (body: string) => runtime.availability(resolver(resolve + body), input, new AbortController().signal);
+	try {
+		await expect(check('')).resolves.toBeUndefined();
+		await expect(check('/* checkAvailability */')).resolves.toBeUndefined();
+		await expect(check('async function checkAvailability(url) { return url === "https://media.example.com/"; }')).resolves.toBe(true);
+		await expect(check('function checkAvailability() { return false; }')).resolves.toBe(false);
+		await expect(check('function checkAvailability() { return "0"; }')).resolves.toBeNull();
+		await expect(check('function checkAvailability() { return null; }')).resolves.toBeNull();
+	}
+	finally {
+		runtime.close();
+	}
+}, 12_000);

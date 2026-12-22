@@ -131,7 +131,7 @@ it.each([
 	}
 });
 
-it('reserves shared probe capacity before looking up a live source and releases it after failure', async () => {
+it('reserves shared probe capacity before looking up RTSP and HTTP file sources and releases it after failure', async () => {
 	let failLookup!: (reason: Error) => void;
 	const lookup = new Promise<string | null>((_resolve, reject) => {
 		failLookup = reject;
@@ -139,7 +139,7 @@ it('reserves shared probe capacity before looking up a live source and releases 
 	const externalMediaSource = vi.fn(() => lookup);
 	const service = new ExternalMediaService({ externalMediaSource } as unknown as Repository, 'probe-test', '');
 	const signal = new AbortController().signal;
-	const pending = [service.healthy('camera', 'rtsp-live', signal), service.healthy('stream', 'hls-live', signal)];
+	const pending = [service.healthy('camera', 'rtsp-live', signal), service.healthy('file', 'http-file', signal)];
 	await expect(service.healthy('waiting', 'rtsp-live', signal)).resolves.toBe(false);
 	await expect(service.duration(new URL('https://media.example/video'), signal)).rejects.toThrow('busy');
 	expect(externalMediaSource.mock.calls).toHaveLength(2);

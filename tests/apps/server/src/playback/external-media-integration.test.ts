@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import type { LookupAllOptions } from 'node:dns';
+import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -381,12 +382,13 @@ it.skipIf(!ffmpeg || !engine)('hands off a short unavailable RTSP slot to the fo
 it.skipIf(!ffmpeg || !engine || !host).for([
 	{ sourceType: 'http-file', mode: 'direct' }, { sourceType: 'hls-live', mode: 'direct' },
 	{ sourceType: 'hls-live', mode: 'cutover' },
+	{ sourceType: 'hls-live', mode: 'signed-outage' }, { sourceType: 'http-file', mode: 'file-outage' },
 	{ sourceType: 'hls-live', mode: 'signed-media' }, { sourceType: 'hls-live', mode: 'signed-master' },
 	{ sourceType: 'hls-live', mode: 'ipcamlive' },
 	{ sourceType: 'rtsp-live', transport: 'tcp', mode: 'tcp' }, { sourceType: 'rtsp-live', transport: 'udp', mode: 'udp' },
 	{ sourceType: 'rtsp-live', transport: 'tcp', mode: 'rtsps' },
 ] satisfies Array<{ sourceType: ExternalMediaSourceType; transport?: 'tcp' | 'udp'; mode: string }>)(
-	'delivers the scheduled $sourceType ($mode) through the native channel worker and recovers live sources',
+	'delivers the scheduled $sourceType ($mode) through the native channel worker and handles source transitions',
 	{ timeout: 185_000 },
 	async ({ sourceType, transport, mode }, context) => {
 		if ((sourceType === 'rtsp-live' && !mediamtx) || (mode === 'ipcamlive' && !ipcamlive)) {
@@ -414,17 +416,22 @@ it.skipIf(!ffmpeg || !engine || !host).for([
 			await run(ffmpeg!, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=160x90:r=25',
 				'-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '24', '-c:v', 'libx264', '-g', '25', '-sc_threshold', '0',
 				'-threads', '1', '-c:a', 'aac', '-movflags', '+faststart', fixture]);
-			const finite = mode === 'cutover' ? path.join(root, 'blue.mp4') : fixture;
+			const fileOutage = mode === 'file-outage';
+			const providerOutage = mode === 'signed-outage';
+			const finite = mode === 'cutover' || fileOutage ? path.join(root, 'blue.mp4') : fixture;
 			const finiteDuration = 120;
-			if (mode === 'cutover') {
+			if (mode === 'cutover' || fileOutage) {
 				await run(ffmpeg!, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=25',
-					'-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', String(finiteDuration), '-c:v', 'libx264', '-g', '25',
+					'-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', String(finiteDuration),
+					...(fileOutage ? ['-vf', "drawbox=color=red:t=fill:enable='lt(t,3)'"] : []), '-c:v', 'libx264', '-g', '25',
 					'-threads', '1', '-c:a', 'aac', '-movflags', '+faststart', finite]);
 			}
 			const file = await readFile(finite);
 			const mediaFolder = path.join(root, 'hls');
 			await mkdir(mediaFolder);
-			let online = true;
+			let online = !fileOutage;
+			let cameraOnline = !providerOutage;
+			let checks = 0;
 			const signed = mode.startsWith('signed-');
 			let token = 1;
 			let denied = 0;
@@ -538,10 +545,15 @@ paths:
 						return;
 					}
 					if (signed) {
+						if (name === '/status') {
+							checks += 1;
+							response.end(JSON.stringify(cameraOnline));
+							return;
+						}
 						if (name === '/resolve') {
 							resolutions += 1;
 							response.setHeader('Content-Type', 'application/json');
-							response.end(JSON.stringify({ url: `${origin}/signed/${token}/${mode === 'signed-master' ? 'master' : 'index'}.m3u8` }));
+							response.end(JSON.stringify({ ...(providerOutage ? { expiresAt: Date.now() + 20_000 } : {}), url: `${origin}/signed/${token}/${mode === 'signed-master' ? 'master' : 'index'}.m3u8` }));
 							return;
 						}
 						const portion = /^\/signed\/(\d+)(\/[^/]+)$/u.exec(name);
@@ -584,7 +596,8 @@ paths:
 					sourceUrl = `${origin}/resolve`;
 					resolverId = (await services.repository.externalResolvers.save({
 						name: 'Signed HLS fixture', enabled: true, publicOrigins: [], lanOrigins: [origin],
-						script: 'async function resolve(inputUrl) { return JSON.parse((await http.get(inputUrl)).text); }',
+						script: 'async function resolve(inputUrl) { return JSON.parse((await http.get(inputUrl)).text); }'
+							+ (providerOutage ? ' async function checkAvailability(url) { return JSON.parse((await http.get(url.replace("/resolve", "/status"))).text); }' : ''),
 					})).id;
 				}
 				if (sourceType === 'hls-live') {
@@ -603,14 +616,14 @@ paths:
 			}
 
 			await app.ready();
-			if (sourceType === 'http-file') {
+			if (sourceType === 'http-file' && !fileOutage) {
 				const probe = new ExternalMediaService(services.repository, 'duration-fixture', ffprobe);
 				probeServer = new MediaStreamServer(services.repository, probe.secret, probe);
 				probe.origin = await probeServer.start();
 				expect(await probe.duration(new URL(sourceUrl), AbortSignal.timeout(12_000))).toBe(24_000);
 			}
 			const program = await services.repository.createProgram({ name: 'External test', config: { type: 'external-media', sourceType,
-				...(resolverId ? { resolverId } : {}), ...(sourceType === 'http-file' ? { durationMs: 24_000 } : {}) } }, sourceUrl);
+				...(resolverId ? { resolverId } : {}), ...(sourceType === 'http-file' ? { durationMs: fileOutage ? finiteDuration * 1_000 : 24_000 } : {}) } }, sourceUrl);
 			// Count only standalone source probes launched by Next, independently of Moirai's collector.
 			const workerProbeLog = path.join(root, 'worker-rtsp-probes');
 			let workerProbe = ffprobe;
@@ -631,13 +644,22 @@ process.execve(binary, [binary, ...args], process.env);
 				video: { width: 160, height: 90, accel: null, ...(signed ? { format: null } : {}) },
 				...(signed ? { readySegmentCount: CHANNEL_STARTUP_SEGMENTS.min, audio: { format: null, normalizeLoudness: false } } : {}),
 			}));
+			if (providerOutage || fileOutage || mode === 'direct' || sourceType === 'rtsp-live') {
+				const fallback = path.join(root, 'fallback.mp4');
+				await run(ffmpeg!, ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=lime:s=160x90:r=25',
+					'-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '40', '-c:v', 'libx264',
+					'-g', '25', '-threads', '1', '-c:a', 'aac', fallback]);
+				await services.fallbackFillers.store({ type: 'channel', channelId: channel.id }, 'fallback.mp4', createReadStream(fallback));
+			}
 			await services.repository.setChannelSchedule(channel.id, channelScheduleConfigSchema.parse({ defaultProgramId: program.id }));
 			const session = `/iptv/session/${channel.id}`;
 			let lastSequence = -1;
 			let lastDiscontinuity = 0;
 			let lastGeneration: string | null = null;
 			let rolledGeneration: string | null = null;
-			const frames = async (expected: 'red' | 'blue' | 'black' | 'camera') => {
+			let sawOpening = false;
+			let firstGreen: number | undefined;
+			const frames = async (expected: 'red' | 'blue' | 'lime' | 'camera') => {
 				const playlist = await app.inject(`${session}/live.m3u8`);
 				expect(playlist.statusCode, playlist.body).toBe(200);
 				const manifest = parsePlaylist(playlist.body);
@@ -672,11 +694,56 @@ process.execve(binary, [binary, ...args], process.env);
 				}
 				else {
 					expect(stdout.length).toBe(3);
+					firstGreen ??= stdout[1];
+					if (fileOutage && stdout[0]! > 150) {
+						sawOpening = true;
+					}
 					expect(stdout[0]! > 150).toBe(expected === 'red');
+					expect(stdout[1]! > 150).toBe(expected === 'lime');
 					expect(stdout[2]! > 150).toBe(expected === 'blue');
 				}
 			};
 			const readFirstFrame = () => vi.waitFor(() => frames(mode === 'ipcamlive' ? 'camera' : 'red'), { timeout: 20_000, interval: 650 });
+			if (providerOutage || fileOutage) {
+				const origin = new URL(config.publicUrl).origin;
+				const setup = await app.inject({ method: 'POST', url: '/api/v1/auth/setup', headers: { origin, host: new URL(origin).host },
+					payload: { username: 'Administrator', password: 'external health fixture password' } });
+				expect(setup.statusCode).toBe(201);
+				const cookie = String(setup.headers['set-cookie']).split(';', 1)[0]!;
+				const health = async () => {
+					const result = await app.inject({ url: '/api/v1/programs/external-media/health', headers: { cookie } });
+					expect(result.statusCode).toBe(200);
+					return result.json()[0].state;
+				};
+				expect(await health()).toBe('unknown');
+				expect(checks).toBe(0);
+				const master = await app.inject('/iptv/channel/1.m3u8');
+				expect(master.statusCode, master.body).toBe(200);
+				await vi.waitFor(() => frames('lime'), { timeout: 20_000, interval: 650 });
+				expect(await health()).toBe('unavailable');
+				const fallbackGeneration = lastGeneration;
+				if (providerOutage) {
+					expect(firstGreen).toBeGreaterThan(150);
+					expect(checks).toBeGreaterThan(0);
+					expect(resolutions).toBe(0);
+				}
+				// A recovered file must skip its red opening and join the blue section.
+				cameraOnline = online = true;
+				await vi.waitFor(() => frames(fileOutage ? 'blue' : 'red'), { timeout: 45_000, interval: 750 });
+				expect(lastGeneration).not.toBe(fallbackGeneration);
+				expect(sawOpening).toBe(false);
+				expect(await health()).toBe('available');
+				if (providerOutage) {
+					// Leave the playlist and all video segments working, as with an offline slate.
+					const priorChecks = checks;
+					cameraOnline = false;
+					await vi.waitFor(() => frames('lime'), { timeout: 55_000, interval: 750 });
+					expect(await health()).toBe('unavailable');
+					expect(checks).toBeGreaterThan(priorChecks);
+					expect(services.repository.externalResolvers.hlsSource(program.id)?.outageSince).toEqual(expect.any(Number));
+				}
+				return;
+			}
 			if (secure || mode === 'cutover') {
 				const master = await app.inject('/iptv/channel/1.m3u8');
 				expect(master.statusCode, master.body).toBe(200);
@@ -779,7 +846,7 @@ process.execve(binary, [binary, ...args], process.env);
 			}
 			if (sourceType !== 'http-file') {
 				await stopSource();
-				await vi.waitFor(() => frames('black'), { timeout: 30_000, interval: 750 });
+				await vi.waitFor(() => frames('lime'), { timeout: 30_000, interval: 750 });
 				const fallbackGeneration = lastGeneration;
 				if (transport === 'tcp') {
 					await vi.waitFor(() => expect(services.repository.rtspProbeHints.source(program.id, Date.now())?.cached).toBeNull());

@@ -6,7 +6,7 @@ import type {
 /** Maximum client identities retained for one shared channel worker. */
 const MAX_SESSION_CLIENTS = 16;
 /** Recent-viewer window for status, reporting, and external media recovery. */
-const ACTIVE_CLIENT_WINDOW_MS = 90_000;
+export const ACTIVE_CLIENT_WINDOW_MS = 90_000;
 /** Maximum server-visible network-address length retained in status. */
 const MAX_CLIENT_ADDRESS_LENGTH = 128;
 /** Maximum User-Agent length retained in status. */

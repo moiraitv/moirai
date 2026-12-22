@@ -1,3 +1,5 @@
+import type { FastifyBaseLogger } from 'fastify';
+import { ExternalSourceMonitor, ProviderAvailability } from './external-source-health.js';
 import { createHmac, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
@@ -58,6 +60,9 @@ const runProbe = promisify(execFile);
  */
 export class ExternalMediaService {
 	origin = '';
+	readonly health: ExternalSourceMonitor;
+	/** Demand comes from viewers of a published airing, never from graphics or catalog reads. */
+	watched: (programId: string, segmentId?: string) => boolean = () => false;
 	/** One interruptible background admission queue for external source metadata. */
 	readonly idleProbes = new IdleExternalProbes(() => this.probes < MAX_PROBES);
 	/** Persist RTSP topology without adding metadata collection to a tune. */
@@ -75,7 +80,9 @@ export class ExternalMediaService {
 		private readonly repository: Repository,
 		readonly secret: string,
 		private readonly ffprobePath: string,
+		logger?: FastifyBaseLogger,
 	) {
+		this.health = new ExternalSourceMonitor(repository.externalResolvers, logger);
 		this.rtspHints = new RtspProbeHints(
 			repository.rtspProbeHints,
 			secret,
@@ -111,9 +118,40 @@ export class ExternalMediaService {
 
 	/** Serve the signed root, using the existing direct path when no custom resolver is assigned. */
 	async hlsPlaylist(programId: string, feed: ExternalHlsFeed, signal: AbortSignal): Promise<string | null> {
+		const source = this.hlsSource(programId);
+		if (!source) {
+			return null;
+		}
+		if (source instanceof URL) {
+			return this.playlist(source, source.origin, feed, signal);
+		}
+		return this.resolvedPlaylist({ ...feed, resolver: source }, signal);
+	}
+
+	/** Check before launching the worker, including a warm tune that bypasses the root playlist. */
+	async tune(programId: string, preflight = false): Promise<boolean> {
+		try {
+			// Only a cached resolver can hold a warm rendition. Direct feeds need no extra lookup.
+			if (!preflight && !this.resolved.has(programId)) {
+				return true;
+			}
+			const source = this.hlsSource(programId);
+			if (source instanceof ResolvedHlsSession) {
+				await source.checkAvailability();
+			}
+			return Boolean(source);
+		}
+		catch {
+			// Inconclusive hooks resolve normally unless the provider previously confirmed an outage.
+			return false;
+		}
+	}
+
+	/** Reuse one resolution and provider decision across viewers of the same Program. */
+	private hlsSource(programId: string): URL | ResolvedHlsSession | null {
 		const active = this.resolved.get(programId);
 		if (active) {
-			return this.resolvedPlaylist({ ...feed, resolver: active }, signal);
+			return active;
 		}
 
 		const saved = this.repository.externalResolvers.hlsSource(programId);
@@ -122,7 +160,7 @@ export class ExternalMediaService {
 		}
 		const url = externalMediaUrl(saved.url, 'hls-live');
 		if (!saved.resolverId || saved.resolverId === DIRECT_EXTERNAL_RESOLVER_ID) {
-			return this.playlist(url, url.origin, feed, signal);
+			return url;
 		}
 		if (!saved.resolver?.enabled) {
 			throw new ExternalResolverExecutionError('The external resolver is unavailable or disabled');
@@ -131,19 +169,23 @@ export class ExternalMediaService {
 		const cutoff = Date.now() - HLS_RESOURCE_TTL_MS;
 		for (const [id, session] of this.resolved) {
 			if (session.lastAccessedAt < cutoff) {
-				this.invalidateResolverProgram(id);
+				session.close();
+				this.resolved.delete(id);
 			}
 		}
 		if (this.resolved.size >= MAX_RESOLVED_HLS_PROGRAMS) {
 			throw new ExternalResolverExecutionError('Resolved HLS capacity is busy');
 		}
-		const resolver = new ResolvedHlsSession(saved.resolverId, url, saved.resolver, this.resolverRuntime);
+		const watched = (segmentId?: string) => this.watched(programId, segmentId);
+		const availability = new ProviderAvailability(programId, saved, this.health, this.resolverRuntime, watched);
+		const resolver = new ResolvedHlsSession(saved.resolverId, url, saved.resolver, this.resolverRuntime, availability);
 		this.resolved.set(programId, resolver);
-		return this.resolvedPlaylist({ ...feed, resolver }, signal);
+		return resolver;
 	}
 
 	/** Stop old script revisions immediately after their durable configuration changes. */
 	invalidateResolverProgram(programId: string): void {
+		this.health.forget(programId);
 		this.resolved.get(programId)?.close();
 		this.resolved.delete(programId);
 		this.invalidateGraphicsGeometry(programId);
@@ -152,7 +194,10 @@ export class ExternalMediaService {
 	/** Keep issued rendition URLs usable after unrelated edits to the Program. */
 	reconcileResolverProgram(programId: string): void {
 		const session = this.resolved.get(programId);
-		if (session) {
+		if (!session) {
+			this.health.forget(programId);
+		}
+		else {
 			const saved = this.repository.externalResolvers.hlsSource(programId);
 			if (!session.matchesSource(saved?.url, saved?.resolverId) || !session.matchesSettings(saved?.resolver ?? null)) {
 				this.invalidateResolverProgram(programId);
@@ -272,7 +317,7 @@ export class ExternalMediaService {
 
 	/** Resolve the latest playlist before rewriting its relative links. */
 	private async resolvedPlaylist(feed: ExternalHlsFeed, signal: AbortSignal, target?: ResolvedHlsTarget): Promise<string> {
-		const manifest = await feed.resolver!.playlist(target, signal);
+		const manifest = await feed.resolver!.playlist(target, signal, feed.segmentId);
 		return this.publishPlaylist(
 			manifest.text,
 			manifest.url,
@@ -354,26 +399,25 @@ export class ExternalMediaService {
 		}
 	}
 
-	/** Verify that the current live source is delivering video packets before restarting a worker. */
-	async healthy(programId: string, type: ExternalMediaSourceType, signal: AbortSignal): Promise<boolean> {
-		if (type === 'http-file' || signal.aborted || this.probes >= MAX_PROBES) {
+	/** Verify that the current source is delivering video packets before restarting a worker. */
+	async healthy(programId: string, type: ExternalMediaSourceType, signal: AbortSignal, position = 0): Promise<boolean> {
+		if (signal.aborted || this.probes >= MAX_PROBES) {
 			return false;
 		}
 		const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
 		this.probes += 1;
 		try {
-			const url = await this.source(programId, type);
-			if (!url) {
+			// Ask the provider before admitting any media access for a failed camera.
+			const uri = await this.recoveryInput(programId, type, probeSignal);
+			if (!uri || probeSignal.aborted) {
 				return false;
 			}
-			const rtsp = type === 'rtsp-live';
-			const uri = rtsp ? await this.rtspSource(url, probeSignal)
-				: externalMediaWorkerUrl(this.origin, this.secret, programId, type, 'health', Date.now() + PROBE_TIMEOUT_MS);
-			const input = rtsp ? ['-timeout', '5000000', '-protocol_whitelist', 'rtp,rtsp,udp,tcp,tls,crypto']
-				: ['-protocol_whitelist', 'http,tcp'];
-			const { streams } = await this.probe(uri, input, ['-count_packets', '-read_intervals', '%+#1',
+			const input = type === 'rtsp-live' ? ['-timeout', '5000000', '-protocol_whitelist', 'rtp,rtsp,udp,tcp,tls,crypto']
+				: externalHttpMediaInput(type);
+			const interval = type === 'http-file' ? String(position) + '%+#1' : '%+#1';
+			const { streams } = await this.probe(uri, input, ['-count_packets', '-read_intervals', interval,
 				'-select_streams', 'v:0', '-show_entries', 'stream=nb_read_packets'], probeSignal);
-			return streams?.some(stream => Number(stream.nb_read_packets) > 0) ?? false;
+			return !probeSignal.aborted && Boolean(streams?.some(stream => Number(stream.nb_read_packets) > 0));
 		}
 		catch {
 			return false;
@@ -382,6 +426,31 @@ export class ExternalMediaService {
 			this.probes -= 1;
 			this.idleProbes.kick();
 		}
+	}
+
+	/** Reuse the existing source lookup and bind file recovery to the exact saved address. */
+	private async recoveryInput(programId: string, type: ExternalMediaSourceType, signal: AbortSignal): Promise<string | null> {
+		let revision: string | undefined;
+		if (type === 'hls-live') {
+			const source = this.hlsSource(programId);
+			if (!source) {
+				return null;
+			}
+			if (source instanceof ResolvedHlsSession) {
+				await source.checkAvailability();
+			}
+		}
+		else {
+			const url = await this.source(programId, type);
+			if (!url) {
+				return null;
+			}
+			if (type === 'rtsp-live') {
+				return this.rtspSource(url, signal);
+			}
+			revision = externalFileRevision(this.secret, url.href);
+		}
+		return externalMediaWorkerUrl(this.origin, this.secret, programId, type, 'health', Date.now() + PROBE_TIMEOUT_MS, revision);
 	}
 
 	/** Measure the first video stream over the same private transport the worker uses. */

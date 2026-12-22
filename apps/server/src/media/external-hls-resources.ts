@@ -3,6 +3,8 @@ import type { ResolvedHlsSession, ResolvedHlsTarget } from './resolved-hls-sessi
 /** A signed root playlist and the capability lifetime inherited by its descendants. */
 export interface ExternalHlsFeed {
 	scope: string;
+	segmentId?: string | undefined;
+	programId?: string;
 	expires: number;
 	resolver?: ResolvedHlsSession;
 }

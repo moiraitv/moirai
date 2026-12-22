@@ -35,6 +35,7 @@ export interface RemoteMediaPublishOptions {
 
 /** Effective fallback selected for one channel. */
 export interface PlayoutFallback {
+	externalSegmentId?: string | undefined;
 	path: string;
 	durationMilliseconds: number;
 	hasAudio: boolean;
@@ -460,7 +461,12 @@ export function buildEtvPlayoutFiles(
 	);
 	const firstDate = Temporal.PlainDate.from(guide.startDate);
 	for (const channel of channels) {
-		const segments = segmentsByChannel.get(channel.id) ?? [];
+		const fallback = fallbacks.get(channel.id);
+		const scheduled = segmentsByChannel.get(channel.id) ?? [];
+		// Leave the committed guide intact while filling just the failed airing as a gap.
+		const segments = fallback?.externalSegmentId
+			? scheduled.filter(segment => !segment.externalSourceType || segment.id !== fallback.externalSegmentId)
+			: scheduled;
 		const rangeStart = firstDate.toZonedDateTime(guide.timeZone).toInstant();
 		const lastDate = window
 			? Temporal.Instant.fromEpochMilliseconds(window.finish - 1).toZonedDateTimeISO(guide.timeZone).toPlainDate()
@@ -469,7 +475,6 @@ export function buildEtvPlayoutFiles(
 			.add({ days: 1 })
 			.toZonedDateTime(guide.timeZone)
 			.toInstant();
-		const fallback = fallbacks.get(channel.id);
 		const coverageStart = fallback && window ? rollingCoverageStart(segments, window, rangeStart, rangeFinish, guide.startDate, remoteMedia) : rangeStart;
 		const coverageFinish = window ? Temporal.Instant.fromEpochMilliseconds(Math.min(rangeFinish.epochMilliseconds, window.finish + FALLBACK_ITEM_MAX_MILLISECONDS)) : rangeFinish;
 		const coverageSegments = window ? segments.filter(segment => Date.parse(segment.finish) > coverageStart.epochMilliseconds

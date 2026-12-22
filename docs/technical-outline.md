@@ -1333,6 +1333,39 @@ multiple admitted addresses, playback and recovery pin a peer that accepts a TCP
 configured port or the protocol default (554 for RTSP and 322 for RTSPS). When an active live input
 fails, Moirai checks for video with bounded retries while viewer demand and the airing remain
 current, then restarts the worker after the feed returns.
+Source health is tracked per External Media Program. A viewer tune or entry into a watched
+airing can invoke an enabled HLS resolver’s optional `checkAvailability(inputUrl)` function.
+The same check runs on shared resolver refreshes during viewing and during recovery. It uses
+the existing QuickJS isolation, origin and request budgets with a 1.5 second target. A request
+started within that budget can finish by two seconds. No new request or redirect starts during
+the grace period. The script execution limit remains 1.5 seconds. Only
+literal booleans confirm availability. Inconclusive results preserve playback eligibility and
+cannot clear a provider outage. A negative result blocks cached renditions and media as well as
+new resolutions. Direct inputs use normal playback evidence without a second startup probe.
+There is no idle availability polling. Existing metadata collection is independent.
+
+A confirmed outage at tune-in replaces the affected airing in the worker publication before
+launch. A worker failure during viewing triggers the same substitution and a worker restart.
+The publication revision includes the substituted segment ID. Gap playback loops or trims the
+effective channel, global or bundled fallback video. The committed schedule and airing lookup
+retain the original source so recovery can restore its playout at the current position.
+
+Migration 0059 retains only confirmed provider outages and their start times across restarts.
+Source and resolver changes invalidate them. Display names can change independently. Runtime
+observations are excluded from configuration backups. A server restart clears the displayed
+observations. The provider outage still blocks playback independently of the displayed result.
+
+Viewer requests across all channels showing the same Program extend its active period in memory
+by the existing 90-second client window, capped at the airing end. Watching fallback counts.
+Viewing does not change the check timestamp. Observations expire one hour after the latest
+active period ends. Reads and retunes check expiry before reporting or extending activity.
+The authenticated health read returns one row per Program. Unknown rows have null timestamps
+and reasons. Status and Programs hide unknown results and keep disabled resolvers visible.
+Opening either page never invokes scripts or requests media. Only transitions produce health logs.
+
+Recovery includes seekable HTTP files. A bounded video packet check uses the signed file revision
+and the current airing offset. The replacement worker rejoins the scheduled position without
+extending the airing. Explicit provider outages require positive confirmation before probing media.
 The worker retains the fallback warnings used for recovery when a custom log filter is set.
 A failure detected before airtime is held until the scheduled start. An idle worker retains the
 failure until a viewer arrives or the airing ends. An unavailable RTSP source resolves to a

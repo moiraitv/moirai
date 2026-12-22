@@ -167,7 +167,7 @@ function inspectMediaHeader(data: Buffer, segment: boolean): boolean | number {
 }
 
 /** Reject playlists or documents disguised as video before any bytes reach the worker. */
-export async function* externalMediaBytes(response: IncomingMessage, offsetZero: boolean, segment: boolean): AsyncGenerator<Buffer> {
+export async function* externalMediaBytes(response: IncomingMessage, offsetZero: boolean, segment: boolean, onValidated?: () => void): AsyncGenerator<Buffer> {
 	let chunks: Buffer[] = [];
 	let bytes = 0;
 	let required = 189;
@@ -194,6 +194,7 @@ export async function* externalMediaBytes(response: IncomingMessage, offsetZero:
 			throw new Error('Unsupported source media container');
 		}
 		checked = true;
+		onValidated?.();
 		chunks = [];
 		yield prefix;
 	}
@@ -202,6 +203,7 @@ export async function* externalMediaBytes(response: IncomingMessage, offsetZero:
 		if (inspectMediaHeader(prefix, segment) !== true) {
 			throw new Error('Unsupported source media container');
 		}
+		onValidated?.();
 		yield prefix;
 	}
 }

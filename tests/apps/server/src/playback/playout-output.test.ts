@@ -55,6 +55,37 @@ describe('ErsatzTV playout output', () => {
 		expect([...rolling].map(([filename, content]) => [filename, JSON.parse(content).items])).toEqual(expected);
 	});
 
+	it.each(['hls-live', 'http-file', 'rtsp-live'] as const)('fills only the failed %s airing and restores the original schedule', externalSourceType => {
+		const configured = channel();
+		const programId = randomUUID();
+		const start = '2026-08-23T00:00:00Z';
+		const boundary = '2026-08-23T00:01:10Z';
+		const finish = '2026-08-23T00:02:20Z';
+		const failed = { id: randomUUID(), programId, externalSourceType, start, finish: boundary, sourceStartSeconds: 0 };
+		const following = { ...failed, id: randomUUID(), start: boundary, finish };
+		const guide = { timeZone: 'UTC', startDate: start.slice(0, 10), days: 1,
+			channels: [{ channelId: configured.id, preview: { segments: [failed, following] } }] } as ScheduleGuide;
+		const asset = fallback(configured, { durationMilliseconds: FALLBACK_FILLER_MIN_DURATION_MILLISECONDS }).get(configured.id)!;
+		const publish = (externalSegmentId?: string) => {
+			const sources = new Map([[configured.id, { ...asset, externalSegmentId }]]);
+			const media = { origin: 'http://127.0.0.1', secret: 'fixture' };
+			const window = { start: Date.parse(start), finish: Date.parse(finish) };
+			const files = buildEtvPlayoutFiles([configured], guide, sources, undefined, undefined, undefined, media, window);
+			return JSON.parse([...files.values()][0]!).items;
+		};
+
+		const original = publish();
+		const substituted = publish(failed.id);
+		expect(substituted.at(-1)).toEqual(original.at(-1));
+		expect(substituted.at(-1).start).toBe(boundary);
+		expect(substituted.at(-2).finish).toBe(boundary);
+		expect(substituted.length).toBeGreaterThan(2);
+		for (const item of substituted.slice(0, -1)) {
+			expect(item.source).toMatchObject({ source_type: 'local', path: asset.path });
+		}
+		expect(publish()).toEqual(original);
+	});
+
 	it('splits cross-midnight media into non-overlapping daily files with continued offsets', () => {
 		const configured = channel();
 		const guide: ScheduleGuide = {

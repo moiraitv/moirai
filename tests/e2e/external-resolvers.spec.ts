@@ -139,3 +139,84 @@ test('confirms resolver saves and keeps a rejected deletion visible without a su
 		await page.request.delete(`/api/v1/external-resolvers/${resolverId}`, { headers });
 	}
 });
+
+test('shows disabled resolver health in Status and Programs without exposing the URL in the health response', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const name = 'Offline pier ' + randomUUID();
+	const resolver = await page.request.post('/api/v1/external-resolvers', { headers, data: {
+		name, enabled: false, script: 'function resolve(url) { return { url }; }',
+		publicOrigins: ['https://camera.example.com'], lanOrigins: [],
+	} });
+	expect(resolver.ok()).toBe(true);
+	const { id: resolverId } = await resolver.json();
+	let programId: string | undefined;
+	try {
+		const program = await page.request.post('/api/v1/programs', { headers, data: {
+			name, config: { type: 'external-media', sourceType: 'hls-live', resolverId },
+			sourceUrl: 'https://camera.example.com/live.m3u8?private=do-not-show',
+		} });
+		expect(program.ok()).toBe(true);
+		programId = (await program.json()).id;
+		const health = await page.request.get('/api/v1/programs/external-media/health');
+		expect(health.ok()).toBe(true);
+		expect(await health.text()).not.toContain('do-not-show');
+		await page.goto('/');
+		const row = page.getByRole('link').filter({ hasText: name });
+		await expect(row).toContainText('disabled');
+		await row.click();
+		await expect(page.locator('.program-inspector')).toContainText('Resolver disabled');
+		await expect(page.locator('.program-management-identity').filter({ hasText: name })).toContainText('disabled');
+	}
+	finally {
+		if (programId) {
+			await page.request.delete('/api/v1/programs/' + programId, { headers });
+		}
+		await page.request.delete('/api/v1/external-resolvers/' + resolverId, { headers });
+	}
+});
+
+test('hides expired health on Status and in an open Program without hiding the Program', async ({ page }) => {
+	const headers = { 'x-moirai-csrf': await authenticateAdministrator(page) };
+	const name = 'Harbor ' + randomUUID();
+	const program = await page.request.post('/api/v1/programs', { headers, data: {
+		name, config: { type: 'external-media', sourceType: 'hls-live' }, sourceUrl: 'https://camera.example.com/live.m3u8',
+	} });
+	expect(program.ok()).toBe(true);
+	const programId = (await program.json()).id;
+	try {
+		const endpoint = '/api/v1/programs/external-media/health';
+		const response = await page.request.get(endpoint);
+		const unknown = (await response.json()).find((item: { programId: string }) => item.programId === programId);
+		expect(unknown).toMatchObject({ state: 'unknown', checkedAt: null });
+		const available = { ...unknown, state: 'available', checkedAt: Date.now(), lastAvailableAt: Date.now() };
+		let snapshot = [unknown];
+		await page.clock.install();
+		await page.route('**' + endpoint, route => route.fulfill({ json: snapshot }));
+		await page.goto('/');
+		const row = page.getByRole('link').filter({ hasText: name });
+		await expect(page.getByRole('heading', { name: 'No recent source health' })).toBeVisible();
+		await expect(row).toHaveCount(0);
+		snapshot = [];
+		await page.clock.fastForward(16_000);
+		await expect(page.getByRole('heading', { name: 'No external sources' })).toBeVisible();
+		snapshot = [available];
+		await page.clock.fastForward(16_000);
+		await expect(row).toContainText('available');
+		await row.click();
+
+		const identity = page.locator('.program-management-identity').filter({ hasText: name });
+		const inspector = page.locator('.program-inspector');
+		await expect(identity).toHaveAccessibleDescription('available');
+		await expect(inspector.getByRole('heading', { name: 'Last known source health' })).toBeVisible();
+		snapshot = [unknown];
+		await page.clock.fastForward(16_000);
+		await expect(identity).toHaveAccessibleDescription('ready');
+		await expect(identity.locator('.status-pill')).toHaveCount(0);
+		await expect(identity).not.toContainText(/unknown|checking status|no status data/i);
+		await expect(inspector).toContainText(name);
+		await expect(inspector).not.toContainText(/unknown|last known source health|loading source health|last checked/i);
+	}
+	finally {
+		await page.request.delete('/api/v1/programs/' + programId, { headers });
+	}
+});

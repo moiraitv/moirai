@@ -66,3 +66,12 @@
 		background: rgba(88, 27, 114, 0.46);
 	}
 }
+
+.external-source-details {
+	display: flex;
+	gap: 5px 12px;
+	align-items: center;
+	flex-wrap: wrap;
+	margin-top: 5px;
+	color: var(--muted);
+}

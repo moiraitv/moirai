@@ -4,7 +4,7 @@ import type { Repository } from '../repository/index.js';
 import { externalPlayoutSegmentId } from './external-media-reference.js';
 import { workerPlayoutTimestamp, type PlaybackClientObservation, type PlaybackClientTracker } from './session-observability.js';
 
-/** Check a failed live source promptly, then back off while the same airing is on. */
+/** Check a failed external source promptly, then back off while the same airing is on. */
 const FIRST_RETRY_MS = 3_000;
 /** Bound the retry interval so a recovered source can still be seen in a short slot. */
 const MAX_RETRY_MS = 30_000;
@@ -38,6 +38,7 @@ interface ChannelRecovery {
 
 /** Probe the feed and invalidate any stored metadata when Next falls back. */
 type RecoveryMedia = Pick<ExternalMediaService, 'healthy'> & {
+	health?: Pick<ExternalMediaService['health'], 'playback'>;
 	rtspHints?: Pick<ExternalMediaService['rtspHints'], 'discard'>;
 };
 
@@ -76,7 +77,7 @@ export function externalFailedItem(line: string): ExternalItemFailure | undefine
 
 /**
  * Retain failures reported while a worker plays ahead and probe only during the failed airing.
- * The channel engine remains responsible for HLS output and fallback while the probe runs.
+ * Switch to channel filler once for an active failure, then let the replacement worker retry.
  */
 export class ExternalMediaRecovery {
 	private readonly pending = new Map<string, ChannelRecovery>();
@@ -87,7 +88,14 @@ export class ExternalMediaRecovery {
 	) {}
 
 	/** Track each failed worker item independently, including notices from an idle worker. */
-	watch(channelId: string, failure: ExternalItemFailure | undefined, clients: PlaybackClientTracker, ownsSession: () => boolean, restart: (signal: AbortSignal) => Promise<void>): void {
+	watch(
+		channelId: string,
+		failure: ExternalItemFailure | undefined,
+		clients: PlaybackClientTracker,
+		ownsSession: () => boolean,
+		restart: (signal: AbortSignal) => Promise<void>,
+		substitute?: (signal: AbortSignal) => Promise<void>,
+	): void {
 		const segmentId = failure?.segmentId;
 		const chunk = failure?.chunk;
 		const active = () => ownsSession() && clients.active().length > 0;
@@ -100,7 +108,7 @@ export class ExternalMediaRecovery {
 		const attempt = { segmentId, chunk, controller: new AbortController() };
 		attempts.add(attempt);
 		this.pending.set(channelId, channel);
-		void this.recover(channelId, attempt, attempts, active, restart)
+		void this.recover(channelId, attempt, attempts, active, restart, substitute)
 			.catch(() => undefined).finally(() => {
 				attempts.delete(attempt);
 				if (attempts.size === 0 && this.pending.get(channelId) === channel) {
@@ -110,15 +118,16 @@ export class ExternalMediaRecovery {
 	}
 
 	/** Wake pending retries, recording stable playlist polls even while their worker is down. */
-	resume(channelId: string, disconnectedClient?: PlaybackClientObservation): void {
+	resume(channelId: string, disconnectedClient?: PlaybackClientObservation): boolean {
 		const channel = this.pending.get(channelId);
 		if (!channel) {
-			return;
+			return false;
 		}
 		if (disconnectedClient) {
 			channel.clients.observe(disconnectedClient);
 		}
 		channel.attempts.forEach(attempt => attempt.waitingForViewer?.abort());
+		return true;
 	}
 
 	/** Cancel retries associated with one worker after a stop or idle expiry. */
@@ -143,6 +152,7 @@ export class ExternalMediaRecovery {
 		attempts: Set<RecoveryAttempt>,
 		active: () => boolean,
 		restart: (signal: AbortSignal) => Promise<void>,
+		substitute?: (signal: AbortSignal) => Promise<void>,
 	): Promise<void> {
 		// A fallback notice identifies the exact airing while a generic worker exit reports no item.
 		const { segmentId, chunk, controller: { signal } } = attempt;
@@ -150,7 +160,7 @@ export class ExternalMediaRecovery {
 		const first = segmentId ? (await this.repository.getMaterializedTimelineSegment(channelId, segmentId))?.segment
 			: await current();
 		const type = first?.externalSourceType;
-		if (!first?.programId || !type || type === 'http-file' || signal.aborted) {
+		if (!first?.programId || !type || signal.aborted) {
 			return;
 		}
 		const start = Math.max(Date.parse(first.start), chunk?.start ?? -Infinity);
@@ -160,6 +170,9 @@ export class ExternalMediaRecovery {
 			return;
 		}
 		attempt.segmentId = first.id;
+		if (segmentId) {
+			this.media.health?.playback(first.programId, false);
+		}
 		if (type === 'rtsp-live') {
 			try {
 				await this.media.rtspHints?.discard(first.programId);
@@ -171,7 +184,9 @@ export class ExternalMediaRecovery {
 
 		// Leave the preceding Program on air and recheck the committed schedule at the boundary.
 		const startsIn = start - Date.now();
-		await delay(startsIn > 0 ? startsIn : FIRST_RETRY_MS, undefined, { ref: false, signal });
+		if (startsIn > 0 || !substitute) {
+			await delay(startsIn > 0 ? startsIn : FIRST_RETRY_MS, undefined, { ref: false, signal });
+		}
 		for (let wait = startsIn > 0 ? FIRST_RETRY_MS : FIRST_RETRY_MS * 2; ; wait = Math.min(wait * 2, MAX_RETRY_MS)) {
 			// Park an idle worker's failure until demand returns, the airing expires, or the worker stops.
 			const remaining = finish - Date.now();
@@ -185,11 +200,21 @@ export class ExternalMediaRecovery {
 			if (signal.aborted || finish <= Date.now() || !active() || (await current())?.id !== first.id || finish <= Date.now()) {
 				return;
 			}
-			if (await this.media.healthy(first.programId, type, signal)) {
+			if (substitute) {
+				// The replacement worker takes ownership of retries after it starts.
+				await substitute(signal).catch(() => undefined);
+				substitute = undefined;
+				if (signal.aborted) {
+					return;
+				}
+			}
+			const position = first.sourceStartSeconds + (Date.now() - Date.parse(first.start)) / 1_000;
+			if (await this.media.healthy(first.programId, type, signal, position)) {
 				if ((await current())?.id !== first.id || signal.aborted || finish <= Date.now()) {
 					return;
 				}
 				if (active()) {
+					this.media.health?.playback(first.programId, true);
 					try {
 						await restart(signal);
 						return;

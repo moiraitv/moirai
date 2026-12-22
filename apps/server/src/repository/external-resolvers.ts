@@ -5,7 +5,7 @@ import {
 	externalResolverSummarySchema, type ExternalResolver, type ExternalResolverCreate, type ExternalResolverSummary,
 } from '@moirai/shared';
 import type { MoiraiDatabase } from '../db/index.js';
-import { externalResolvers, schedulingPrograms } from '../db/schema.js';
+import { externalProviderOutages, externalResolvers, schedulingPrograms } from '../db/schema.js';
 import { SchedulingValidationError } from '../scheduling/validation.js';
 
 /** Safe administration errors for missing, immutable, or referenced resolvers. */
@@ -28,6 +28,15 @@ export interface SavedExternalHlsSource {
 	url: string | null;
 	resolverId: string | null;
 	resolver: ExternalResolverCreate | null;
+	outageSince: number | null;
+}
+
+/** Ignore presentation-only renames when matching a provider observation to a saved source. */
+export function sameProvider(left: SavedExternalHlsSource, right: SavedExternalHlsSource): boolean {
+	return left.url === right.url && left.resolverId === right.resolverId
+		&& left.resolver?.script === right.resolver?.script && left.resolver?.enabled === right.resolver?.enabled
+		&& JSON.stringify(left.resolver?.publicOrigins) === JSON.stringify(right.resolver?.publicOrigins)
+		&& JSON.stringify(left.resolver?.lanOrigins) === JSON.stringify(right.resolver?.lanOrigins);
 }
 
 /** Persist reusable scripts and prevent dangling references from scheduled Programs. */
@@ -57,9 +66,40 @@ export class ExternalResolverRepository {
 	/** Resolve the root feed's input and current script in one read. */
 	hlsSource(programId: string): SavedExternalHlsSource | undefined {
 		const resolverId = sql<string | null>`json_extract(${schedulingPrograms.config}, '$.resolverId')`;
-		return this.db.select({ url: schedulingPrograms.externalMediaUrl, resolverId, resolver: externalResolvers.config })
+		return this.db.select({ url: schedulingPrograms.externalMediaUrl, resolverId, resolver: externalResolvers.config, outageSince: externalProviderOutages.since })
 			.from(schedulingPrograms).leftJoin(externalResolvers, eq(externalResolvers.id, resolverId))
+			.leftJoin(externalProviderOutages, eq(externalProviderOutages.programId, schedulingPrograms.id))
 			.where(sql`${schedulingPrograms.id} = ${programId} and json_extract(${schedulingPrograms.config}, '$.sourceType') = 'hls-live'`).get();
+	}
+
+	/** Persist only a transition for the exact input and execution settings that were checked. */
+	async setOutage(programId: string, source: SavedExternalHlsSource, since: number | null): Promise<void> {
+		this.db.transaction(tx => {
+			const current = this.hlsSource(programId);
+			if (!current || !sameProvider(current, source)) {
+				return;
+			}
+			if (since === null) {
+				tx.delete(externalProviderOutages).where(eq(externalProviderOutages.programId, programId)).run();
+			}
+			else {
+				tx.insert(externalProviderOutages).values({ programId, since }).onConflictDoNothing().run();
+			}
+		});
+	}
+
+	/** Read display fields for every external Program without returning source addresses or scripts. */
+	healthSources() {
+		const resolverId = sql<string | null>`json_extract(${schedulingPrograms.config}, '$.resolverId')`;
+		return this.db.select({
+			programId: schedulingPrograms.id,
+			name: schedulingPrograms.name,
+			enabled: sql<number | null>`json_extract(${externalResolvers.config}, '$.enabled')`,
+			hook: sql<number | null>`instr(json_extract(${externalResolvers.config}, '$.script'), 'checkAvailability')`,
+		}).from(schedulingPrograms)
+			.leftJoin(externalResolvers, eq(externalResolvers.id, resolverId))
+			.where(sql`json_extract(${schedulingPrograms.config}, '$.type') = 'external-media'`)
+			.orderBy(asc(schedulingPrograms.nameKey)).all();
 	}
 
 	/** Create or replace a custom resolver with case-insensitive name uniqueness. */

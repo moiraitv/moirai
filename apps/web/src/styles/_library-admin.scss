@@ -112,6 +112,7 @@
 }
 
 .status-pill[data-status='scheduled'],
+.status-pill[data-status='available'],
 .status-pill[data-status='ready'],
 .status-pill[data-status='playing'],
 .status-pill[data-status='complete'],
@@ -121,6 +122,7 @@
 	background: var(--color-selected);
 }
 
+.status-pill[data-status='unavailable'],
 .status-pill[data-status='error'],
 .status-pill[data-status='failed'] {
 	color: var(--danger);
@@ -134,6 +136,7 @@
 	background: var(--color-warning-surface);
 }
 
+.status-pill[data-status='degraded'],
 .status-pill[data-status='warning'],
 .status-pill[data-status='fallback'] {
 	color: var(--gold);

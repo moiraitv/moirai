@@ -1388,3 +1388,35 @@ it('keeps a committed template schedule ready on upgrade when filler transitions
 		vi.useRealTimers();
 	}
 });
+
+it('adds provider outage storage without changing existing camera Programs or resolver settings', async () => {
+	const url = 'https://camera.example/harbor';
+	const settings = {
+		name: 'Harbor', enabled: true, publicOrigins: ['https://camera.example'], lanOrigins: [],
+		script: 'function resolve(url) { return { url }; }',
+	};
+	let id: string;
+	let resolverId: string;
+	await upgradeFrom('0058_filler_transition_defaults', async (_sqlite, database) => {
+		const repository = new Repository(database.db);
+		resolverId = (await repository.externalResolvers.save(settings)).id;
+		id = (await repository.createProgram({
+			name: 'Pier', config: { type: 'external-media', sourceType: 'hls-live', resolverId },
+		}, url)).id;
+	}, async (_sqlite, database) => {
+		const repository = new Repository(database.db);
+		const sources = repository.externalResolvers;
+		const source = sources.hlsSource(id)!;
+		expect(source).toMatchObject({ url, resolver: settings, resolverId, outageSince: null });
+		await sources.setOutage(id, source, 123);
+		await sources.save({ ...settings, name: 'Port' }, resolverId);
+		expect(sources.hlsSource(id)?.outageSince).toBe(123);
+		await repository.updateProgram(id, {}, url + '/new');
+		await sources.setOutage(id, source, 124);
+		expect(sources.hlsSource(id)?.outageSince).toBeNull();
+		await sources.setOutage(id, sources.hlsSource(id)!, 125);
+		expect(sources.hlsSource(id)?.outageSince).toBe(125);
+		await sources.save({ ...settings, enabled: false }, resolverId);
+		expect(sources.hlsSource(id)?.outageSince).toBeNull();
+	}, true);
+});

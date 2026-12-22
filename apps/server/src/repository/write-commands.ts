@@ -12,7 +12,7 @@ export const WRITE_METHODS = {
 	authentication: ['claimInitialLocalIdentity', 'replaceLocalIdentityAndSession', 'createLogtoSessionIfLogoutGenerationCurrent', 'createSessionIfLocalPasswordCurrent', 'touchSession', 'deleteSession', 'revokeLogtoSessionsForConfiguration', 'applyLogtoLogout', 'createOidcTransaction', 'consumeOidcTransaction', 'createRecoveryToken', 'consumeRecoveryToken', 'prune'],
 	mediaServers: ['createMediaServer', 'updateMediaServer', 'deleteMediaServer'],
 	encodingProfiles: ['save', 'setDefault', 'delete'],
-	externalResolvers: ['save', 'delete'],
+	externalResolvers: ['save', 'delete', 'setOutage'],
 	weatherSources: ['save', 'delete'],
 	introCreditMarkers: ['save', 'clear', 'clearItems', 'store', 'storeRefresh'],
 	customGraphics: ['save', 'delete', 'storeThumbnail'],

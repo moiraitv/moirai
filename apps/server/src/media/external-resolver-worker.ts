@@ -18,7 +18,7 @@ interface GraphicsMessage {
 }
 
 /** Resolver initialization and HTTP responses from the trusted parent process. */
-type Message = { type: 'start'; input: string; script: string; timeoutMs: number }
+type Message = { type: 'start'; check: boolean; input: string; script: string; timeoutMs: number }
 	| { type: 'http'; id: number; response: { status: number; text: string } | null } | WeatherMessage | GraphicsMessage;
 
 /** Isolate a single invocation. Only plain values can cross the HTTP bridge. */
@@ -31,6 +31,8 @@ async function run(message: Extract<Message, { type: 'start' }>): Promise<void> 
 	const vm = runtime.newContext();
 	const requests = new Map<number, QuickJSDeferredPromise>();
 	let nextId = 0;
+	// Top-level script code must not make requests while discovering an optional hook.
+	let allowHttp = !message.check;
 
 	const get = vm.newFunction('get', url => {
 		const result = vm.newPromise();
@@ -41,7 +43,7 @@ async function run(message: Extract<Message, { type: 'start' }>): Promise<void> 
 		const accepted = vm.eq(check, vm.true);
 		check.dispose();
 		valid.dispose();
-		if (accepted && requests.size < 4) {
+		if (allowHttp && accepted && requests.size < 4) {
 			requests.set(id, result);
 			process.send?.({ type: 'get', id, url: vm.getString(url) });
 		}
@@ -98,6 +100,15 @@ async function run(message: Extract<Message, { type: 'start' }>): Promise<void> 
 
 	// Capture built-ins before evaluating the script and bound the result before it leaves WASM.
 	const normalize = vm.unwrapResult(vm.evalCode(`(() => {
+		if (${message.check}) {
+			return async (check, input) => {
+				if (typeof check !== 'function') {
+					return 'missing';
+				}
+				const value = await check(input);
+				return value === true ? 'true' : value === false ? 'false' : 'null';
+			};
+		}
 		const stringify = JSON.stringify;
 		const isInteger = Number.isSafeInteger;
 		return async (resolver, input) => {
@@ -111,7 +122,9 @@ async function run(message: Extract<Message, { type: 'start' }>): Promise<void> 
 			return '[' + stringify(url) + ',' + (expiry === undefined ? 'null' : expiry) + ']';
 		};
 	})()`));
-	const resolver = vm.unwrapResult(vm.evalCode(`"use strict";\n${message.script}\n;resolve`));
+	const entry = message.check ? 'typeof checkAvailability === "function" ? checkAvailability : undefined' : 'resolve';
+	const resolver = vm.unwrapResult(vm.evalCode(`"use strict";\n${message.script}\n;${entry}`));
+	allowHttp = !message.check || vm.typeof(resolver) === 'function';
 	const input = vm.newString(message.input);
 	const result = vm.unwrapResult(vm.callFunction(normalize, vm.undefined, resolver, input));
 	const complete = vm.resolvePromise(result);

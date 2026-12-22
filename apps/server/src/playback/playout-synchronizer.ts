@@ -24,7 +24,7 @@ import path from 'node:path';
 import { Temporal } from '@js-temporal/polyfill';
 import type { FastifyBaseLogger } from 'fastify';
 import { MOCK_WEATHER_SOURCE, XMLTV_EPG_DAYS, type Channel, type ExternalMediaSourceType, type LiveEvent } from '@moirai/shared';
-import { buildEtvPlayoutFiles, MIN_PLAYOUT_DAYS, type RemoteMediaPublishOptions } from './playout-output.js';
+import { buildEtvPlayoutFiles, MIN_PLAYOUT_DAYS, type PlayoutFallback, type RemoteMediaPublishOptions } from './playout-output.js';
 import type { FallbackFillerStore } from './fallback-filler-store.js';
 import type { LiveEventPublisher } from '../operations/live-events.js';
 import type { Repository } from '../repository/index.js';
@@ -61,6 +61,7 @@ export interface PlayoutSynchronizationFailure {
 
 /** Identify the source format a worker can reach in the currently published playout. */
 interface PublishedExternalAiring {
+	segmentId: string;
 	start: number;
 	finish: number;
 	programId: string;
@@ -99,7 +100,7 @@ function currentRtspGraphics(published: PublishedRtspGraphics, previous?: Retain
 }
 
 /** Identify inputs that must be current before starting a playback worker. */
-function requiredRevision(playoutRevision: string | undefined, channel: Channel, fallback: Awaited<ReturnType<FallbackFillerStore['resolve']>>): string {
+function requiredRevision(playoutRevision: string | undefined, channel: Channel, fallback: PlayoutFallback): string {
 	return JSON.stringify([playoutRevision, channel.updatedAt, fallback]);
 }
 
@@ -165,6 +166,8 @@ export class PlayoutSynchronizer {
 	consumerProgress: (channelId: string) => number | undefined = () => undefined;
 	private readonly graphicsLeases = new Map<string, Map<string, number>>();
 	private readonly graphicsRetries = new Map<string, GraphicsSnapshotRetries>();
+	/** Current worker substitutions only. The guide and recovery lookup retain the original airing. */
+	readonly externalFallbacks = new Map<string, string>();
 	private readonly externalChannels = new Map<string, PublishedExternalAiring[]>();
 	private readonly rtspGraphics = new Map<string, Map<string, RetainedRtspGraphics>>();
 	/** Stop an incompatible worker before publishing replacement playout. */
@@ -209,6 +212,7 @@ export class PlayoutSynchronizer {
 		channel: Channel,
 		configure: (channel: Channel) => Promise<Options>,
 		launch: (options: Options, channel: Channel) => Promise<Session>,
+		preflight?: () => Promise<void>,
 	): Promise<Session> {
 		const channelId = channel.id;
 		/** Resolve options in parallel with preparation and observe errors from superseded versions. */
@@ -243,6 +247,13 @@ export class PlayoutSynchronizer {
 				continue;
 			}
 
+			if (preflight) {
+				await preflight();
+				preflight = undefined;
+				if (!reusable()) {
+					continue;
+				}
+			}
 			const configured = await options.then(value => ({ value }), error => {
 				if (reusable()) {
 					throw error;
@@ -299,7 +310,9 @@ export class PlayoutSynchronizer {
 			const now = Date.now();
 			return this.published.get(channel.id) === state && !this.externalCutovers.has(channel.id)
 				&& state.publication.start <= now && state.publication.finish >= now + PLAYOUT_TUNE_RUNWAY_MS
-				&& state.revision === requiredRevision(this.workers?.playoutRevision(channel.id), channel, fallback);
+				&& state.revision === requiredRevision(this.workers?.playoutRevision(channel.id), channel, {
+					...fallback, externalSegmentId: this.externalFallbacks.get(channel.id),
+				});
 		};
 		const owner = await realpath(this.channelFolder(channel.id)).catch(() => undefined);
 		if (current() && owner === path.dirname(state.publication.directory)
@@ -317,6 +330,13 @@ export class PlayoutSynchronizer {
 	/** Report whether the published schedule includes any external media inputs. */
 	hasExternalMedia(channelId: string): boolean {
 		return this.externalChannels.has(channelId);
+	}
+
+	/** Match a signed worker request to its published airing, including worker read-ahead. */
+	externalAiring(channelId: string, segmentId?: string): PublishedExternalAiring | undefined {
+		const now = Date.now();
+		return this.externalChannels.get(channelId)?.find(airing => segmentId
+			? airing.segmentId === segmentId && airing.finish > now : airing.start <= now && now < airing.finish);
 	}
 
 	/** Identify the live input at launch without probing the source or rereading the schedule. */
@@ -520,6 +540,7 @@ export class PlayoutSynchronizer {
 		this.graphicsRetries.delete(channelId);
 		this.subtitleModes.delete(channelId);
 		this.externalChannels.delete(channelId);
+		this.externalFallbacks.delete(channelId);
 		this.externalCutovers.delete(channelId);
 		this.rtspGraphics.delete(channelId);
 		this.published.delete(channelId);
@@ -707,7 +728,7 @@ export class PlayoutSynchronizer {
 		const publicationRevision = this.workers?.playoutRevision(channelId);
 		const labelRevision = this.workers?.playoutRevision(channelId, true);
 		const weatherRevision = this.weatherDemand?.revision;
-		const fallback = await this.fallbackFillers.resolve(channel.id);
+		const fallback = { ...await this.fallbackFillers.resolve(channel.id), externalSegmentId: this.externalFallbacks.get(channelId) };
 		let revision = requiredRevision(publicationRevision, channel, fallback);
 		const owner = this.channelFolder(channelId);
 		const stable = this.playoutFolder(channelId);
@@ -784,6 +805,7 @@ export class PlayoutSynchronizer {
 		const weatherChanged = (): boolean => Boolean(graphics) && weatherRevision !== this.weatherDemand?.revision;
 		/** Detect channel, guide or source edits before publishing a prepared snapshot. */
 		const inputsChanged = (): boolean => publicationRevision !== this.workers?.playoutRevision(channelId)
+			|| fallback.externalSegmentId !== this.externalFallbacks.get(channelId)
 			|| Boolean(graphics?.contexts && labelRevision !== this.workers?.playoutRevision(channelId, true)) || weatherChanged()
 			|| (selections.changeBefore !== undefined && selections.changeBefore <= subtitleCursor());
 		// Build documents and stage files while the current publication can still serve tunes.
@@ -861,7 +883,7 @@ export class PlayoutSynchronizer {
 			this.subtitleModes.set(channelId, subtitleMode);
 			if (external) {
 				this.externalChannels.set(channelId, externalSegments.flatMap(segment => segment.programId && segment.externalSourceType
-					? [{ start: Date.parse(segment.start), finish: Date.parse(segment.finish),
+					? [{ segmentId: segment.id, start: Date.parse(segment.start), finish: Date.parse(segment.finish),
 						programId: segment.programId, sourceType: segment.externalSourceType }] : []));
 			}
 			else {
@@ -986,7 +1008,7 @@ export class PlayoutSynchronizer {
 	private async channelFiles(
 		channel: Channel,
 		guide: Awaited<ReturnType<typeof readCommittedChannelScheduleGuide>>,
-		fallback: Awaited<ReturnType<FallbackFillerStore['resolve']>>,
+		fallback: PlayoutFallback,
 		window: PlayoutWindow,
 		subtitles?: PreparedSubtitles,
 		streams?: PreparedMediaStreams,

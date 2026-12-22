@@ -2,12 +2,12 @@ import { Readable } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ETV_EXTERNAL_RTSP_CALLBACK_TIMEOUT_MS } from '@moirai/ersatztv-contract';
-import { externalMediaSourceResponseSchema, externalMediaSourceTypeSchema, externalMediaUrlSchema } from '@moirai/shared';
+import { externalSourceHealthSchema, externalMediaSourceResponseSchema, externalMediaSourceTypeSchema, externalMediaUrlSchema } from '@moirai/shared';
 import type { ExternalHlsResource } from '../media/external-hls-resources.js';
 import type { ExternalMediaService } from '../media/external-media-service.js';
 import { externalMediaUrl } from '../media/external-media-url.js';
 import { externalMediaBytes } from '../media/external-media-http.js';
-import { externalFileRevision, externalMediaWorkerUrl, EXTERNAL_MEDIA_WORKER_PREFIX, verifyExternalMediaWorkerUrl } from '../playback/external-media-reference.js';
+import { externalPlayoutSegmentId, externalFileRevision, externalMediaWorkerUrl, EXTERNAL_MEDIA_WORKER_PREFIX, verifyExternalMediaWorkerUrl } from '../playback/external-media-reference.js';
 import type { Repository } from '../repository/index.js';
 import { apiOperation, binaryBodySchema, idParamsSchema, responseContent } from './contracts.js';
 import { parseId } from './params.js';
@@ -84,6 +84,7 @@ async function sendExternalBytes(
 	origin: string | null,
 	segment: boolean,
 	resource?: ExternalHlsResource,
+	programId?: string,
 ): Promise<FastifyReply> {
 	const range = request.headers.range;
 	if (range && !/^bytes=\d+-\d*$/u.test(range)) {
@@ -99,12 +100,23 @@ async function sendExternalBytes(
 			reply.header(name, upstream.headers[name]);
 		}
 	}
-	const bytes = Readable.from(externalMediaBytes(upstream, !range || range.startsWith('bytes=0-'), segment));
+	const id = programId ?? (resource?.feed.segmentId ? resource.feed.programId : undefined);
+	const validated = id ? () => service.health.playback(id, true) : undefined;
+	const bytes = Readable.from(externalMediaBytes(upstream, !range || range.startsWith('bytes=0-'), segment, validated));
 	return reply.code(upstream.statusCode ?? 200).type('application/octet-stream').send(bytes);
 }
 
 /** Register the administrator's per-Program source read and duration probe. */
 export function registerExternalMediaManagementRoutes(app: FastifyInstance, service: ExternalMediaService, repository: Repository): void {
+	app.get('/api/v1/programs/external-media/health', {
+		schema: apiOperation({
+			operationId: 'listExternalSourceHealth', tags: ['Programs'],
+			summary: 'Read last known external source health without contacting providers',
+			response: { 200: responseContent('External source observations', 'application/json', z.array(externalSourceHealthSchema)) },
+			errors: [500, 503],
+		}),
+	}, async (_request, reply) => reply.header('Cache-Control', 'private, no-store').send(service.health.list()));
+
 	app.get('/api/v1/programs/:id/external-media/source', {
 		schema: apiOperation({
 			operationId: 'getExternalMediaSource', tags: ['Programs'],
@@ -180,7 +192,7 @@ export function registerExternalMediaWorkerRoutes(app: FastifyInstance, service:
 		if (kind === 'index.m3u8') {
 			let playlist: string | null;
 			try {
-				playlist = await service.hlsPlaylist(query.program, { scope: query.sig, expires: query.exp }, requestSignal(reply));
+				playlist = await service.hlsPlaylist(query.program, { scope: query.sig, expires: query.exp, programId: query.program, segmentId: externalPlayoutSegmentId(query.item) }, requestSignal(reply));
 			}
 			catch {
 				throw app.httpErrors.badGateway('The external media source could not be read');
@@ -200,7 +212,8 @@ export function registerExternalMediaWorkerRoutes(app: FastifyInstance, service:
 			throw app.httpErrors.conflict('The external file source has changed');
 		}
 		try {
-			return await sendExternalBytes(service, request, reply, url, url.origin, false);
+			const id = externalPlayoutSegmentId(query.item) ? query.program : undefined;
+			return await sendExternalBytes(service, request, reply, url, url.origin, false, undefined, id);
 		}
 		catch {
 			throw app.httpErrors.badGateway('The external media source could not be read');

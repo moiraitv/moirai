@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { pendingAcceleration, type ActiveSession, type FailedSession } from './playback-session.js';
+import { ExternalPlaybackDemand } from './external-playback-demand.js';
 import { ExternalMediaRecovery, externalFailedItem, type ExternalItemFailure } from './external-media-recovery.js';
 import type { ExternalMediaService } from '../media/external-media-service.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -17,7 +19,6 @@ import {
 	PLAYBACK_RECLAIM_GRACE_SECONDS,
 	type Channel,
 	type ChannelSessionStatus,
-	type PlaybackSessionAcceleration,
 	type PlaybackEngineStatus,
 	type PlaybackSettings,
 	type PlaybackSettingsUpdate,
@@ -70,44 +71,6 @@ export class PlaybackCapacityError extends Error {
 	}
 }
 
-/** Runtime state owned for one child process. */
-interface ActiveSession {
-	channel: Channel;
-	generation: string;
-	sourceDiagnosticsEnabled: boolean;
-	liveExternalMedia: boolean;
-	recoverAfterStartupTimeout?: boolean;
-	subtitleMode: Channel['subtitleMode'];
-	child: ChildProcessWithoutNullStreams;
-	clients: PlaybackClientTracker;
-	acceleration: PlaybackSessionAcceleration;
-	completedPlayout?: number;
-	configDigest: string;
-	idleTimeoutSeconds: number;
-	lastActivityMs: number;
-	startedAt: string;
-	state: 'starting' | 'ready' | 'stale' | 'stopping';
-	staleOnReady?: boolean;
-	ready: Promise<void>;
-	resolveReady: () => void;
-	rejectReady: (error: Error) => void;
-}
-
-/** Last failed start retained for operator diagnostics. */
-interface FailedSession {
-	channel: Channel;
-	startedAt: string;
-	error: string;
-	acceleration: PlaybackSessionAcceleration;
-}
-
-/** Describe an authored acceleration before an Automatic worker pipeline has been observed. */
-function pendingAcceleration(channel: Channel): PlaybackSessionAcceleration {
-	return channel.video.accel === 'automatic'
-		? 'pending'
-		: channel.video.accel ?? 'none';
-}
-
 /**
  * Own on-demand ErsatzTV channel workers and their private HLS output. The engine enforces persisted
  * playback capacity, coalesces channel startup, bounds process shutdown, and exposes safe stream URLs
@@ -126,6 +89,7 @@ export class PlaybackEngine {
 	private running = false;
 	private viewingPreferences: ViewingPreferenceObserver | null = null;
 	private readonly mediaServerReporting: MediaServerPlaybackReporter;
+	private readonly externalDemand: ExternalPlaybackDemand | undefined;
 	private readonly externalRecovery: ExternalMediaRecovery | null;
 	private readonly idleExternalProbes: ExternalMediaService['idleProbes'] | undefined;
 
@@ -150,6 +114,7 @@ export class PlaybackEngine {
 		externalMedia?: ExternalMediaService,
 	) {
 		this.externalRecovery = externalMedia ? new ExternalMediaRecovery(repository, externalMedia) : null;
+		this.externalDemand = externalMedia?.health ? new ExternalPlaybackDemand(externalMedia, playout, this.sessions) : undefined;
 		this.idleExternalProbes = externalMedia?.idleProbes;
 		if (this.idleExternalProbes) {
 			this.idleExternalProbes.canCollect = duringPlayback => this.running && this.starts.size === 0
@@ -356,6 +321,9 @@ export class PlaybackEngine {
 			}
 
 			await this.reuseSession(current, client);
+			if (client) {
+				await this.externalDemand?.tune(channel.id);
+			}
 			return;
 		}
 
@@ -560,6 +528,11 @@ export class PlaybackEngine {
 						this.observeClient(session, client);
 					}
 					this.sessions.set(channel.id, session);
+					const substituted = this.externalDemand && this.playout.externalFallbacks.get(channel.id);
+					if (substituted && this.playout.externalAiring(channel.id)?.segmentId === substituted) {
+						this.externalDemand?.failed(session, substituted);
+						this.watchExternalRecovery(session, { segmentId: substituted });
+					}
 					this.reservations.delete(channel.id);
 					this.failures.delete(channel.id);
 					this.logChildOutput(session);
@@ -568,6 +541,7 @@ export class PlaybackEngine {
 					this.events.publish({ type: 'playback.changed', data: { channelId: channel.id, reason: 'started' } });
 					return session;
 				},
+				client && this.externalDemand ? () => this.externalDemand!.preflight(channel.id) : undefined,
 			);
 			void this.waitUntilReady(session);
 			await session.ready;
@@ -822,7 +796,9 @@ export class PlaybackEngine {
 	async openSessionFile(channelId: string, filename: string, client?: PlaybackClientObservation, generation?: string) {
 		const session = this.sessions.get(channelId);
 		if (!session && client && generation === undefined && (filename === 'live.m3u8' || filename === 'live_sub.m3u8')) {
-			this.externalRecovery?.resume(channelId, client);
+			if (this.externalRecovery?.resume(channelId, client)) {
+				this.externalDemand?.viewing(channelId);
+			}
 		}
 		if (!session || (generation !== undefined && generation !== session.generation)) {
 			throw new Error('Session file not found');
@@ -854,6 +830,7 @@ export class PlaybackEngine {
 	private observeClient(session: ActiveSession, client: PlaybackClientObservation): void {
 		const activity = session.clients.observe(client);
 		this.externalRecovery?.resume(session.channel.id);
+		this.externalDemand?.delivered(session);
 		this.viewingPreferences?.observe(session.channel.id, activity);
 	}
 
@@ -861,6 +838,7 @@ export class PlaybackEngine {
 	private async stop(channelId: string, reason: 'stop' | 'recovery-restart' | 'startup-timeout' = 'stop'): Promise<void> {
 		if (reason !== 'recovery-restart') {
 			this.externalRecovery?.cancel(channelId);
+			this.playout.externalFallbacks?.delete(channelId);
 		}
 		const session = this.sessions.get(channelId);
 		if (!session) {
@@ -1021,6 +999,7 @@ export class PlaybackEngine {
 			const expiredIdle = code === 0 && (session.state === 'ready' || session.state === 'stale');
 			const expected = session.state === 'stopping' || expiredIdle;
 			if (expiredIdle) {
+				this.playout.externalFallbacks?.delete(session.channel.id);
 				this.externalRecovery?.cancel(session.channel.id);
 			}
 			else if (!expected || session.recoverAfterStartupTimeout) {
@@ -1055,6 +1034,7 @@ export class PlaybackEngine {
 			const lines = new WorkerLogLines((message) => {
 				const failedItem = externalFailedItem(message);
 				if (failedItem) {
+					this.externalDemand?.failed(session, failedItem.segmentId);
 					this.watchExternalRecovery(session, failedItem);
 				}
 				if (stream === 'stderr') {
@@ -1084,10 +1064,23 @@ export class PlaybackEngine {
 		/** Check both wall time and completed output before tearing down a worker after a probe. */
 		const currentChunk = (): boolean => !failure?.chunk
 			|| Math.max(Date.now(), session.completedPlayout ?? -Infinity) < failure.chunk.finish;
+		const substitute = failure && this.externalDemand && this.playout.externalFallbacks.get(id) !== failure.segmentId
+			? async (signal: AbortSignal) => {
+				await this.starts.get(id);
+				if (signal.aborted || this.sessions.get(id) !== session || !currentChunk()
+					|| this.playout.externalAiring(id)?.segmentId !== failure.segmentId) {
+					return;
+				}
+				this.playout.externalFallbacks.set(id, failure.segmentId);
+				await this.restart(id, session.clients, signal, currentChunk);
+			} : undefined;
 		this.externalRecovery.watch(id, failure, session.clients, () => {
 			const current = this.sessions.get(id);
 			return this.running && (!current || current === session && session.state !== 'stopping') && currentChunk();
-		}, signal => this.restart(id, session.clients, signal, currentChunk));
+		}, signal => {
+			this.playout.externalFallbacks?.delete(id);
+			return this.restart(id, session.clients, signal, currentChunk);
+		}, substitute);
 	}
 
 	/** Derive actual item encoder acceleration from complete worker diagnostic lines. */

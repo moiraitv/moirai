@@ -8,6 +8,7 @@ import type { DataConflict, Library as LibraryRecord } from '@moirai/shared';
 import { api } from '../api';
 import { channelLogoUrl } from '../channel-logo';
 import LoadingState from '../components/LoadingState.vue';
+import ExternalHealthPanel from '../components/ExternalHealthPanel.vue';
 import BackgroundActivityPanel from '../components/BackgroundActivityPanel.vue';
 import PageHeader from '../components/PageHeader.vue';
 import PlaybackNowPlaying from '../components/PlaybackNowPlaying.vue';
@@ -364,6 +365,7 @@ onUnmounted(() => {
 			<p v-if="conflictReport?.truncated" class="notice">
 				Only the first 100 conflicts are shown.
 			</p>
+			<ExternalHealthPanel />
 		</template>
 	</section>
 </template>

@@ -440,6 +440,20 @@ export type ProgramUpdateRequest = z.infer<typeof programUpdateRequestSchema>;
 /** Saved source URL for one Program in the management interface. */
 export const externalMediaSourceResponseSchema = z.object({ sourceUrl: z.string().min(1).nullable() });
 
+/** Last observed source state, with Unix millisecond timestamps and no upstream diagnostics. */
+export const externalSourceHealthSchema = z.object({
+	programId: z.uuid(),
+	name: z.string(),
+	state: z.enum(['unknown', 'available', 'degraded', 'unavailable', 'disabled']),
+	providerCheck: z.boolean().nullable(),
+	checkedAt: z.number().int().nullable(),
+	lastAvailableAt: z.number().int().nullable(),
+	outageSince: z.number().int().nullable(),
+	reason: z.string().nullable(),
+});
+/** A saved external Program and its most recent playback or provider observation. */
+export type ExternalSourceHealth = z.infer<typeof externalSourceHealthSchema>;
+
 /** Quick-channel scenario backed by one built-in library category. */
 export const quickChannelScenarioSchema = z.enum(['movies', 'shows', 'music-videos']);
 /** Shared quick-channel scenario. */

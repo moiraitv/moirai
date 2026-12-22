@@ -1,3 +1,4 @@
+import type { ProviderAvailability } from './external-source-health.js';
 import type { IncomingMessage } from 'node:http';
 import type { ExternalResolverCreate } from '@moirai/shared';
 import { ExternalMediaAuthorizationError, externalPlaylistText, openExternalMedia } from './external-media-http.js';
@@ -53,6 +54,7 @@ export class ResolvedHlsSession {
 		private readonly input: URL,
 		private readonly resolver: ExternalResolverCreate,
 		private readonly runtime: ExternalResolverRuntime,
+		private readonly availability: ProviderAvailability,
 	) {}
 
 	/** Match the stored input locator and resolver assignment that own the issued rendition URLs. */
@@ -74,8 +76,14 @@ export class ResolvedHlsSession {
 		this.rebinds.clear();
 	}
 
+	/** Recheck an existing session on a new tune or when trying to recover from fallback. */
+	async checkAvailability(): Promise<void> {
+		await this.availability.check(this.controller.signal);
+	}
+
 	/** Read exactly one logical playlist, refreshing the resolver on upstream authorization failure. */
-	async playlist(target: ResolvedHlsTarget | undefined, signal: AbortSignal) {
+	async playlist(target: ResolvedHlsTarget | undefined, signal: AbortSignal, segmentId?: string) {
+		await this.availability.enter(segmentId, this.controller.signal);
 		this.lastAccessedAt = Date.now();
 		const request = AbortSignal.any([signal, this.controller.signal, AbortSignal.timeout(10_000)]);
 		const resolution = await this.resolve();
@@ -94,6 +102,7 @@ export class ResolvedHlsSession {
 	/** Reissue a rejected segment only if its original logical identity is still in the live window. */
 	async media(target: ResolvedHlsTarget, signal: AbortSignal, range?: string): Promise<IncomingMessage> {
 		this.lastAccessedAt = Date.now();
+		this.availability.assertAvailable();
 		const request = AbortSignal.any([signal, this.controller.signal]);
 		try {
 			return await this.open(target.url, request, range).then(result => result.response);
@@ -131,7 +140,7 @@ export class ResolvedHlsSession {
 				}
 				throw new Error('Resolved feed is awaiting refresh');
 			}
-			this.refreshing = this.runtime.run(this.resolver, this.input, false, this.controller.signal).then(async result => {
+			this.refreshing = this.refreshUrl(previous !== undefined).then(async result => {
 				const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(4_000)]);
 				const manifest = await this.readManifest(result.url, signal);
 				const targets = this.references(manifest);
@@ -161,6 +170,15 @@ export class ResolvedHlsSession {
 			return previous;
 		}
 		return this.refreshing;
+	}
+
+	/** Share the provider check with the existing refresh, including authorization retries. */
+	private async refreshUrl(refresh: boolean): Promise<ResolvedExternalUrl> {
+		if (refresh) {
+			await this.availability.check(this.controller.signal, true);
+		}
+		this.availability.assertAvailable();
+		return this.runtime.run(this.resolver, this.input, false, this.controller.signal);
 	}
 
 	/** Fetch a manifest from its original or refreshed locator. */

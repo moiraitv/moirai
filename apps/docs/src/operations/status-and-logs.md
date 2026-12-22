@@ -21,6 +21,8 @@ An active channel shows connected playback work and can be restarted from its ac
 
 **Last 10 minutes** shows results for library syncs, schedule runs, and manual marker refreshes. Automatic marker checks share a single row with outcome counts. A check can complete without finding any markers. Choose **Show all** when there are more than five rows. The list keeps up to 100 individual results and starts fresh when the server restarts.
 
+**External source health** lists recently accessed External Media Programs (**Last checked** shows when Moirai last observed the source). **Degraded** means a provider check was inconclusive. **Unavailable** means playback failed or the provider reported an outage.
+
 The **Logs** page presents retained structured server activity. Filter by level or search for the channel, library, request, or error involved. Open an entry for its timestamp and structured context.
 
 Routine successful readiness, playback, and AI generation status checks are omitted to keep the Log readable; failed checks still appear.

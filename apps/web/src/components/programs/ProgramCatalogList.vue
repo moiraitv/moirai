@@ -2,13 +2,14 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, type ComponentPublicInstance } from 'vue';
 import { useVirtualizer } from '@tanstack/vue-virtual';
 import { Ellipsis } from '@lucide/vue';
-import { programTypes } from '@moirai/shared';
+import StatusPill from '../StatusPill.vue';
+import { programTypes, type ExternalSourceHealth } from '@moirai/shared';
 import type { ProgramCatalogRow } from '@moirai/shared/api-contracts';
 import { useRoute } from 'vue-router';
 import ActionMenu from '../ActionMenu.vue';
 import ProgramThumbnails from './ProgramThumbnails.vue';
 import { programUnavailableTooltip } from './program-catalog';
-const props = defineProps<{ programs: ProgramCatalogRow[]; selected: string }>();
+const props = defineProps<{ programs: ProgramCatalogRow[]; selected: string; health: Map<string, ExternalSourceHealth>; healthLoading: boolean }>();
 const emit = defineEmits<{ select: [id: string]; delete: [program: ProgramCatalogRow] }>();
 const route = useRoute();
 const scroll = ref<HTMLElement>();
@@ -70,8 +71,12 @@ defineExpose({ focusProgram });
 		<div ref="heading" class="program-management-columns" aria-hidden="true"><span>Program / Definition</span><span>Preview</span><span>Items</span><span>Used by</span><span></span></div>
 		<div role="list" :style="{ height: `${virtualizer.getTotalSize()}px`, position: 'relative' }">
 			<article v-for="row in rows" :key="String(row.key)" :ref="measureRow" :data-index="row.index" :aria-posinset="row.index + 1" :aria-setsize="programs.length" role="listitem" class="program-management-row" :class="{ selected: selected === programs[row.index]!.id }" :style="{ transform: `translateY(${row.start - headingHeight}px)` }" @click="($event.target as Element).closest('button, a') ? undefined : emit('select', programs[row.index]!.id)">
-				<button class="program-management-identity" :aria-label="programs[row.index]!.name" :aria-description="programs[row.index]!.status.health" :data-program-id="programs[row.index]!.id" :aria-pressed="selected === programs[row.index]!.id" @keydown="navigateRows($event, row.index)" @click="emit('select', programs[row.index]!.id)">
+				<button class="program-management-identity" :aria-label="programs[row.index]!.name" :aria-description="health.get(programs[row.index]!.id)?.state ?? programs[row.index]!.status.health" :data-program-id="programs[row.index]!.id" :aria-pressed="selected === programs[row.index]!.id" @keydown="navigateRows($event, row.index)" @click="emit('select', programs[row.index]!.id)">
 					<strong><span class="status-dot" :class="`health-${programs[row.index]!.status.health}`" :title="programs[row.index]!.status.health"></span>{{ programs[row.index]!.name }}</strong>
+					<template v-if="programs[row.index]!.type === 'external-media'">
+						<StatusPill v-if="health.has(programs[row.index]!.id)" :value="health.get(programs[row.index]!.id)!.state" />
+						<small v-else-if="healthLoading">Checking status…</small>
+					</template>
 					<span class="program-definition-badges"><b class="program-type-badge" :class="`type-${programs[row.index]!.type}`">{{ programTypes[programs[row.index]!.type] }}</b><span class="program-subtype-badge" :title="programs[row.index]!.definition">{{ programs[row.index]!.definition }}</span></span>
 				</button>
 				<ProgramThumbnails :items="programs[row.index]!.status.previewItems" />

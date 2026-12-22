@@ -442,6 +442,12 @@ export const schedulingPrograms = sqliteTable('scheduling_programs', {
 	...timestamps,
 }, (table) => [uniqueIndex('scheduling_programs_name_key_unique').on(table.nameKey)]);
 
+/** A confirmed provider outage survives restarts until recovery or a change of source. */
+export const externalProviderOutages = sqliteTable('external_provider_outages', {
+	programId: text('program_id').primaryKey().notNull().references(() => schedulingPrograms.id, { onDelete: 'cascade' }),
+	since: integer('since').notNull(),
+});
+
 /** Derived RTSP metadata, scoped to a saved Program and excluded from backups. */
 export const rtspProbeHints = sqliteTable('rtsp_probe_hints', {
 	programId: text('program_id').primaryKey().notNull().references(() => schedulingPrograms.id, { onDelete: 'cascade' }),

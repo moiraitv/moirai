@@ -7,6 +7,10 @@ import { externalMediaUrl } from './external-media-url.js';
 
 /** Wall time for the helper, including startup and all upstream requests. */
 const RESOLVER_TIMEOUT_MS = 5_000;
+/** Keep an optional provider check short enough to leave the normal playback path time to start. */
+export const AVAILABILITY_TIMEOUT_MS = 1_500;
+/** Allow an already requested status response to finish without admitting another request. */
+const AVAILABILITY_FINISH_GRACE_MS = 500;
 /** Bound provider requests and total bytes across parallel reads. */
 const MAX_REQUESTS = 4;
 const MAX_RESPONSE_BYTES = 512 * 1024;
@@ -57,16 +61,47 @@ export class ExternalResolverRuntime {
 
 	/** Run one short-lived resolver; draft tests can occupy at most one slot. */
 	async run(resolver: ExternalResolverCreate, input: URL, test = false, signal?: AbortSignal): Promise<ResolvedExternalUrl> {
+		const output = await this.execute(resolver, input, test, false, signal);
+		try {
+			const [address, expiresAt] = JSON.parse(output) as [string, number | null];
+			const url = externalMediaUrl(address, 'hls-live');
+			resolverAllowedOrigin(url, resolver);
+			if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
+				throw new ExternalResolverExecutionError('The resolved URL is expired');
+			}
+			return { url, expiresAt };
+		}
+		catch (error) {
+			throw error instanceof ExternalResolverExecutionError ? error
+				: new ExternalResolverExecutionError('External resolver returned an invalid HLS URL');
+		}
+	}
+
+	/** Only literal booleans from the hook can confirm a provider's state. */
+	async availability(resolver: ExternalResolverCreate, input: URL, signal: AbortSignal): Promise<boolean | null | undefined> {
+		if (!resolver.script.includes('checkAvailability')) {
+			return undefined;
+		}
+		const result = await this.execute(resolver, input, false, true, signal);
+		if (result === 'missing') {
+			return undefined;
+		}
+		return result === 'true' ? true : result === 'false' ? false : null;
+	}
+
+	/** Share the existing sandbox capacity and cancellation across both entry points. */
+	private async execute(resolver: ExternalResolverCreate, input: URL, test: boolean, check: boolean, signal?: AbortSignal): Promise<string> {
 		if (this.closed || this.active.size >= 2 || (test && this.testing)) {
 			throw new ExternalResolverExecutionError('External resolver capacity is busy');
 		}
 		const controller = new AbortController();
 		this.active.add(controller);
 		this.testing ||= test;
-		const timeout = AbortSignal.timeout(RESOLVER_TIMEOUT_MS);
+		const timeoutMs = check ? AVAILABILITY_TIMEOUT_MS : RESOLVER_TIMEOUT_MS;
+		const timeout = AbortSignal.timeout(timeoutMs + (check ? AVAILABILITY_FINISH_GRACE_MS : 0));
 		const operation = AbortSignal.any([controller.signal, timeout, ...(signal ? [signal] : [])]);
 		try {
-			return await this.invoke(resolver, input, operation);
+			return await this.invoke(resolver, input, operation, check, timeoutMs);
 		}
 		finally {
 			controller.abort();
@@ -86,14 +121,18 @@ export class ExternalResolverRuntime {
 	}
 
 	/** Keep guest code, QuickJS memory, and guest failures out of the HTTP process. */
-	private invoke(resolver: ExternalResolverCreate, input: URL, signal: AbortSignal): Promise<ResolvedExternalUrl> {
+	private invoke(resolver: ExternalResolverCreate, input: URL, signal: AbortSignal, check: boolean, timeoutMs: number): Promise<string> {
 		signal.throwIfAborted();
+		const target = check ? performance.now() + timeoutMs : Infinity;
 		const child = forkResolverWorker();
 		let requests = 0;
 		let bytes = 0;
 
 		/** Share the request budget across script calls and every redirect hop. */
 		const countRequest = () => {
+			if (performance.now() >= target) {
+				throw new ExternalResolverExecutionError('External source check exceeded its request deadline');
+			}
 			if (++requests > MAX_REQUESTS) {
 				throw new ExternalResolverExecutionError('External resolver exceeded its request budget');
 			}
@@ -125,14 +164,15 @@ export class ExternalResolverRuntime {
 			}
 		};
 
-		return new Promise<ResolvedExternalUrl>((resolve, reject) => {
+		return new Promise<string>((resolve, reject) => {
 			let finished = false;
 			/** Close the IPC channel and reap the child independently of the guest Promise state. */
-			const finish = (error: Error | null, value?: ResolvedExternalUrl) => {
+			const finish = (error: Error | null, value?: string) => {
 				if (finished) {
 					return;
 				}
 				finished = true;
+				clearTimeout(startDeadline);
 				signal.removeEventListener('abort', cancel);
 				child.removeAllListeners('message');
 				child.kill('SIGKILL');
@@ -144,6 +184,11 @@ export class ExternalResolverRuntime {
 				}
 			};
 			const cancel = () => finish(new ExternalResolverExecutionError('External resolver exceeded its deadline or was cancelled'));
+			const startDeadline = check ? setTimeout(() => {
+				if (!requests) {
+					cancel();
+				}
+			}, Math.max(0, target - performance.now())).unref() : undefined;
 			const failed = () => finish(new ExternalResolverExecutionError('External resolver failed or exceeded its execution limits'));
 			child.once('exit', failed);
 			child.once('error', failed);
@@ -179,21 +224,9 @@ export class ExternalResolverRuntime {
 					failed();
 					return;
 				}
-				try {
-					const [address, expiresAt] = JSON.parse(message.output) as [string, number | null];
-					const url = externalMediaUrl(address, 'hls-live');
-					resolverAllowedOrigin(url, resolver);
-					if (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
-						throw new ExternalResolverExecutionError('The resolved URL is expired');
-					}
-					finish(null, { url, expiresAt });
-				}
-				catch (error) {
-					finish(error instanceof ExternalResolverExecutionError ? error
-						: new ExternalResolverExecutionError('External resolver returned an invalid HLS URL'));
-				}
+				finish(null, message.output);
 			});
-			child.send({ type: 'start', script: resolver.script, input: input.href, timeoutMs: RESOLVER_TIMEOUT_MS }, error => {
+			child.send({ type: 'start', script: resolver.script, input: input.href, timeoutMs, check }, error => {
 				if (error) {
 					failed();
 				}

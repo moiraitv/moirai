@@ -414,6 +414,13 @@
       "when": 1795058200000,
       "tag": "0058_filler_transition_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "6",
+      "when": 1795058300000,
+      "tag": "0059_external_provider_outages",
+      "breakpoints": true
     }
   ]
 }

@@ -14,6 +14,7 @@ import ProgramCatalogToolbar from '../components/programs/ProgramCatalogToolbar.
 import ProgramCatalogList from '../components/programs/ProgramCatalogList.vue';
 import ProgramInspector from '../components/programs/ProgramInspector.vue';
 import { confirmProgramDeletion } from '../components/programs/program-resource-actions';
+import { useExternalHealth } from '../composables/useExternalHealth';
 import { useProgramCatalog } from '../components/programs/use-program-catalog';
 import { useCatalogWorkspaceStyle } from '../composables/useCatalogWorkspaceStyle';
 import { errorMessage } from '../error-message';
@@ -48,6 +49,9 @@ const { page, pageLoading, pageMatchesQuery, queryLoading, pageError, inspection
 		}
 	},
 });
+const { byId: sourceHealth, error: healthError, sources } = useExternalHealth(() => !props.embedded && !editorOpen.value
+	&& (Boolean(page.value?.entries.some(entry => entry.type === 'external-media')) || inspection.value?.program.config.type === 'external-media'));
+const healthLoading = computed(() => !sources.value && !healthError.value);
 const pagination = computed(() => {
 	const info = page.value?.pagination;
 	return info && catalogPageSlice(info.totalEntries, info.page, info.pageSize);
@@ -129,10 +133,11 @@ onUnmounted(() => {
 		<p v-if="!embedded && error" class="notice error" role="alert">{{ error }}</p>
 		<div v-if="!embedded" ref="workspace" class="program-management catalog-workspace" :style="workspaceStyle">
 			<section class="program-management-catalog" aria-label="Programs catalog">
+				<p v-if="healthError" class="notice error" role="alert">Could not refresh external source health. {{ healthError }}</p>
 				<ProgramCatalogToolbar :filters="filters" @change="updateFilters" />
 				<p v-if="pageError" class="notice error" role="alert">{{ pageError }} <span v-if="page?.entries.length && !pageMatchesQuery">Showing previous results.</span> <button type="button" class="button secondary" @click="loadPage">Retry</button></p>
 				<div v-if="page?.entries.length && pagination" class="program-management-panel catalog-list-panel" :class="{ 'program-management-updating': queryLoading }">
-					<ProgramCatalogList ref="list" :programs="page.entries" :selected="selectedId" :aria-busy="queryLoading" @select="selectProgram" @delete="deleteProgram" />
+					<ProgramCatalogList ref="list" :health="sourceHealth" :health-loading="healthLoading" :programs="page.entries" :selected="selectedId" :aria-busy="queryLoading" @select="selectProgram" @delete="deleteProgram" />
 					<LoadingState v-if="queryLoading" class="program-management-progress" label="Updating programs…" />
 					<CatalogPagination
 						:pagination="pagination"
@@ -149,7 +154,7 @@ onUnmounted(() => {
 			<Teleport to="body" :disabled="!modal">
 				<Transition name="program-inspection">
 					<div v-if="inspectionId" :class="modal ? 'program-inspector-backdrop moirai-dialog-backdrop' : 'program-inspector-inline'" @click.self="modal && closeInspector()">
-						<ProgramInspector :inspection="inspection?.program.id === inspectionId ? inspection : undefined" :loading="inspectionLoading" :load-error="inspectionError" :modal="modal" :action-error="error" :deleting="deleting" @close="closeInspector" @select="selectProgram" @delete="deleteProgram" @refresh="refresh" @retry="loadInspection" />
+						<ProgramInspector :health-loading="healthLoading" :source-health="sourceHealth.get(inspectionId)" :health-error="healthError" :inspection="inspection?.program.id === inspectionId ? inspection : undefined" :loading="inspectionLoading" :load-error="inspectionError" :modal="modal" :action-error="error" :deleting="deleting" @close="closeInspector" @select="selectProgram" @delete="deleteProgram" @refresh="refresh" @retry="loadInspection" />
 					</div>
 				</Transition>
 			</Teleport>

@@ -24,6 +24,7 @@ function isRoutinePollingRead(request: FastifyRequest): boolean {
 	}
 	const endpoint = request.url.split(/[?#]/, 1)[0] ?? '';
 	return endpoint === '/api/v1/health/ready' || endpoint === '/api/v1/playback/status'
+		|| endpoint === '/api/v1/programs/external-media/health'
 		|| /^\/api\/v1\/ai\/generations\/[^/]+$/u.test(endpoint);
 }
 

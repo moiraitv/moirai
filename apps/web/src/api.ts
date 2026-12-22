@@ -5,7 +5,7 @@ import type { AnyFillerPreset, AnyFillerPresetCreate, FillerKind } from '@moirai
 import type { MidRollPreset, MidRollPresetCreate } from '@moirai/shared';
 import { XMLTV_EPG_DAYS, type AiProgress, type AiProgressDetails } from '@moirai/shared';
 import { readAiSelection } from './ai-selection-stream';
-import type { ExternalResolver, ExternalResolverCreate, ExternalResolverSummary, ExternalResolverTestResult } from '@moirai/shared';
+import type { ExternalSourceHealth, ExternalResolver, ExternalResolverCreate, ExternalResolverSummary, ExternalResolverTestResult } from '@moirai/shared';
 import { aiGenerationSchema, type AiGeneration, type AiGenerationRequest } from '@moirai/shared';
 import type { AiContentSelectionRequest, AiContentSelectionResponse, AiStatus, AiSettingsSave, AiSettingsStatus, AiProvider, SequencePreview } from '@moirai/shared';
 import type { ProgramConfig, SchedulingProgramStatus } from '@moirai/shared';
@@ -301,6 +301,7 @@ export const api = {
 	createMidRollPreset: (body: MidRollPresetCreate) => request<MidRollPreset>('/api/v1/mid-roll-presets', { method: 'POST', body: JSON.stringify(body) }),
 	updateMidRollPreset: (id: string, body: MidRollPresetCreate) => request<MidRollPreset>(`/api/v1/mid-roll-presets/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
 	deleteMidRollPreset: (id: string) => request<void>(`/api/v1/mid-roll-presets/${id}`, { method: 'DELETE' }),
+	externalSourceHealth: () => request<ExternalSourceHealth[]>('/api/v1/programs/external-media/health', { cache: 'no-store' }),
 	externalResolvers: () => request<ExternalResolverSummary[]>('/api/v1/external-resolvers'),
 	externalResolver: (id: string) => request<ExternalResolver>(`/api/v1/external-resolvers/${id}`),
 	createExternalResolver: (body: ExternalResolverCreate) => request<ExternalResolver>('/api/v1/external-resolvers', { method: 'POST', body: JSON.stringify(body) }),

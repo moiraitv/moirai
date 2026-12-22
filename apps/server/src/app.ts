@@ -173,7 +173,7 @@ export async function buildApp(
 	);
 	await fallbackFillers.start((await repository.listChannels()).map((channel) => channel.id));
 	const mediaStreamSecret = await loadMediaStreamSecret(config.dataDir);
-	const externalMedia = new ExternalMediaService(repository, mediaStreamSecret, config.ffprobePath);
+	const externalMedia = new ExternalMediaService(repository, mediaStreamSecret, config.ffprobePath, app.log);
 	const mediaStreams = new MediaStreamServer(repository, mediaStreamSecret, externalMedia);
 	const remoteMedia = { origin: '', secret: mediaStreamSecret };
 	const providerArtworkDownloads = new ProviderArtworkDownloads(config.artworkTransformConcurrency);
