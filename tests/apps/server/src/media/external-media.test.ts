@@ -15,7 +15,11 @@ import { MAX_HLS_PLAYLIST_REFERENCES, MAX_HLS_VARIANTS, rewriteExternalHls } fro
 import { HLS_RESOURCE_TTL_MS, MAX_HLS_FEED_RESOURCES, MAX_HLS_RESOURCES } from '@server/media/external-hls-resources.js';
 import * as externalHttp from '@server/media/external-media-http.js';
 import { ExternalMediaService } from '@server/media/external-media-service.js';
-import { externalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
+import { externalFileRevision, externalMediaWorkerUrl } from '@server/playback/external-media-reference.js';
+import { ExternalPlaybackDemand } from '@server/playback/external-playback-demand.js';
+import type { ActiveSession } from '@server/playback/playback-session.js';
+import type { PlayoutSynchronizer } from '@server/playback/playout-synchronizer.js';
+import { PlaybackClientTracker } from '@server/playback/session-observability.js';
 import { playoutItems } from '@server/playback/playout-output.js';
 import { prepareExternalFileRevisions } from '@server/playback/playout-preparation.js';
 import type { Repository } from '@server/repository/index.js';
@@ -255,6 +259,52 @@ it.each(['missing', 'failed lookup', 'available RTSP', 'available RTSPS'])('keep
 		expect((await app.inject(url)).statusCode).toBe(403);
 		expect(source).toHaveBeenCalledOnce();
 		expect(resolve).toHaveBeenCalledTimes(availability === 'missing' ? 0 : 1);
+	}
+	finally {
+		await app.close();
+	}
+});
+
+it('credits a validated HTTP file header during watched read-ahead but ignores idle and probe reads', async () => {
+	const programId = '11111111-1111-4111-8111-111111111111';
+	const segmentId = '22222222-2222-4222-8222-222222222222';
+	const source = 'https://media.example/next.mp4';
+	const repository = {
+		externalMediaSource: async () => source,
+		externalResolvers: { healthSources: () => [{ programId, name: 'Next', enabled: null, hook: null }] },
+	} as unknown as Repository;
+	const service = new ExternalMediaService(repository, 'read-ahead', '');
+	const start = Date.now() + 30_000;
+	const finish = start + 60_000;
+	const clients = new PlaybackClientTracker();
+	const sessions = new Map([['channel', { clients, state: 'ready' } as ActiveSession]]);
+	const playout = {
+		externalAiring: (_channel: string, id?: string) => id === segmentId ? { programId, start, finish } : undefined,
+	} as unknown as PlayoutSynchronizer;
+	new ExternalPlaybackDemand(service, playout, sessions);
+	vi.spyOn(service, 'media').mockImplementation(async () => {
+		const bytes = Buffer.alloc(196);
+		bytes.write('ftyp', 4);
+		return Object.assign(Readable.from([bytes]), { headers: {}, statusCode: 200 }) as IncomingMessage;
+	});
+	const app = Fastify();
+	app.setValidatorCompiler(validatorCompiler);
+	app.setSerializerCompiler(responseSerializerCompiler);
+	registerExternalMediaWorkerRoutes(app, service);
+	const read = async (item: string) => {
+		const revision = externalFileRevision(service.secret, source);
+		const url = externalMediaWorkerUrl('http://127.0.0.1', service.secret, programId, 'http-file', item, finish, revision);
+		expect((await app.inject(url)).statusCode).toBe(200);
+	};
+	try {
+		const item = `external:${segmentId}:2026-01-15`;
+		await read(item);
+		expect(service.health.list()[0]?.state).toBe('unknown');
+		clients.observe({ address: '127.0.0.1', userAgent: null });
+		await read('health');
+		expect(service.health.list()[0]?.state).toBe('unknown');
+		await read(item);
+		expect(service.health.list()[0]?.state).toBe('available');
 	}
 	finally {
 		await app.close();

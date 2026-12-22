@@ -1351,20 +1351,27 @@ effective channel, global or bundled fallback video. The committed schedule and 
 retain the original source so recovery can restore its playout at the current position.
 
 Migration 0059 retains only confirmed provider outages and their start times across restarts.
-Source and resolver changes invalidate them. Display names can change independently. Runtime
-observations are excluded from configuration backups. A server restart clears the displayed
+Source and resolver changes invalidate saved outages. Display names can change independently.
+Playback applies a provider decision immediately. Each resolver session saves one transition at
+a time, coalescing newer decisions while the writer is busy. Failed writes retry after one, two
+and four seconds, then wait for the next provider check. Closing the session cancels pending retries.
+Runtime observations are excluded from configuration backups. A server restart clears the displayed
 observations. The provider outage still blocks playback independently of the displayed result.
 
 Viewer requests across all channels showing the same Program extend its active period in memory
 by the existing 90-second client window, capped at the airing end. Watching fallback counts.
+When a file header is validated during read-ahead, the upcoming airing can use the current
+viewer's remaining activity window. Probe requests do not establish viewer activity.
 Viewing does not change the check timestamp. Observations expire one hour after the latest
 active period ends. Reads and retunes check expiry before reporting or extending activity.
 The authenticated health read returns one row per Program. Unknown rows have null timestamps
 and reasons. Status and Programs hide unknown results and keep disabled resolvers visible.
 Opening either page never invokes scripts or requests media. Only transitions produce health logs.
 
-Recovery includes seekable HTTP files. A bounded video packet check uses the signed file revision
-and the current airing offset. The replacement worker rejoins the scheduled position without
+Recovery includes seekable HTTP files. A signed probe checks up to 512 video packets from the
+seek point and requires a presentation timestamp or frame interval reaching the scheduled offset.
+If the worker reports early EOF during read-ahead, buffered video stays on air until the reported
+end time. The replacement worker rejoins the scheduled position without
 extending the airing. Explicit provider outages require positive confirmation before probing media.
 The worker retains the fallback warnings used for recovery when a custom log filter is set.
 A failure detected before airtime is held until the scheduled start. An idle worker retains the

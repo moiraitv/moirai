@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { ExternalSourceHealth } from '@moirai/shared';
 import type { FastifyBaseLogger } from 'fastify';
 import type { ExternalResolverRepository, SavedExternalHlsSource } from '../repository/external-resolvers.js';
@@ -19,6 +20,8 @@ interface SourceActivity {
 
 /** A provider can continue serving video while showing a camera outage notice. */
 const OFFLINE = 'Provider reported the source offline.';
+/** Retry rejected writes briefly before leaving the next attempt to a viewer-backed check. */
+const OUTAGE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 
 /**
  * Keep the latest result per Program, logging transitions only. The database retains
@@ -113,12 +116,14 @@ export class ExternalSourceMonitor {
 	}
 
 	/** Keep the playback decision even if the database is temporarily unable to store it. */
-	async persist(id: string, source: SavedExternalHlsSource, since: number | null): Promise<void> {
+	async persist(id: string, source: SavedExternalHlsSource, since: number | null): Promise<boolean> {
 		try {
 			await this.sources.setOutage(id, source, since);
+			return true;
 		}
 		catch {
 			this.logger?.warn({ programId: id }, 'Could not save external source outage change');
+			return false;
 		}
 	}
 }
@@ -132,6 +137,8 @@ export class ProviderAvailability {
 	private readonly airings = new Set<string>();
 	private lastCheck = -Infinity;
 	private since: number | null;
+	private unsaved = false;
+	private saving = false;
 
 	constructor(
 		private readonly id: string,
@@ -178,6 +185,9 @@ export class ProviderAvailability {
 			this.pending = this.observe(signal).finally(() => {
 				this.lastCheck = Date.now();
 				this.pending = undefined;
+				if (this.unsaved && !this.saving) {
+					void this.saveChanges(signal);
+				}
 			});
 		}
 		await this.pending;
@@ -216,7 +226,36 @@ export class ProviderAvailability {
 			this.monitor.record(this.id, 'unavailable', OFFLINE, this.since, elapsedMs);
 		}
 		if (previous !== this.since) {
-			await this.monitor.persist(this.id, this.source, this.since);
+			this.unsaved = true;
+		}
+	}
+
+	/** Keep one write in flight and coalesce newer decisions without blocking playback. */
+	private async saveChanges(signal: AbortSignal): Promise<void> {
+		this.saving = true;
+		try {
+			let retries = 0;
+			while (!signal.aborted) {
+				const since = this.since;
+				const saved = await this.monitor.persist(this.id, this.source, since);
+				if (since !== this.since) {
+					retries = 0;
+					continue;
+				}
+				if (saved) {
+					this.unsaved = false;
+					return;
+				}
+
+				const wait = OUTAGE_RETRY_DELAYS_MS[retries++];
+				if (wait === undefined) {
+					return;
+				}
+				await delay(wait, undefined, { signal, ref: false }).catch(() => undefined);
+			}
+		}
+		finally {
+			this.saving = false;
 		}
 	}
 }

@@ -83,7 +83,9 @@ export class ExternalResolverRepository {
 				tx.delete(externalProviderOutages).where(eq(externalProviderOutages.programId, programId)).run();
 			}
 			else {
-				tx.insert(externalProviderOutages).values({ programId, since }).onConflictDoNothing().run();
+				// Recovery and a new outage can coalesce while an older write is pending.
+				tx.insert(externalProviderOutages).values({ programId, since })
+					.onConflictDoUpdate({ target: externalProviderOutages.programId, set: { since } }).run();
 			}
 		});
 	}
