@@ -3017,6 +3017,11 @@ in protected views. Explicit topic IDs identify the correct guidance in nested e
 Tab stays inside the drawer and Escape dismisses only help. Closing help restores its opener without
 navigating, saving, or discarding the editor draft.
 
+The guide publisher compares staged screenshots with the current PNGs before writing any changes.
+It keeps the original bytes when dimensions and alpha match and each 8-bit RGB channel differs
+by at most three levels at every pixel. This prevents encoding noise and small rendering differences
+from triggering reviews or accumulating across captures.
+
 Each authored page is hashed from normalized Markdown and every referenced local screenshot. A
 versioned registry records explicitly approved digests and timestamps; prose, link, or screenshot
 changes therefore return the page to `needs-review`. Drafts remain visible in normal builds with a

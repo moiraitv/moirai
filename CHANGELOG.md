@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.12.1 - 2026-12-22
+
+### New
+
+- **External source health** in Status shows the availability of any recently-accessed External Media Program.
+- **External Resolvers** can now provide an optional `checkAvailability(inputUrl)` function for use in checking a live HLS provider’s status.
+
+### Improvements
+
+- When an external source goes offline, Moirai now plays the channel’s fallback video and retries as long as viewers are still tuned in. When the source returns, playback resumes at the current scheduled position.
+- Jellyfin and Emby scans use significantly less memory.
+
+### Fixes
+
+- Moirai can better query **Jellyfin 12** libraries with either a server API key or a user account.
+
 ## 0.12.0 - 2026-12-14
 
 ### Improvements

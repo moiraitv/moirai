@@ -160,6 +160,8 @@ Run these commands from the repository root after the release's UI and documenta
 
    This runs all isolated capture workflows into temporary staging and publishes the complete set to `apps/docs/src/public/screenshots/` only after every test succeeds. A failed capture leaves guide images unchanged. There is no background screenshot watcher. Inspect changed images for loading states, clipped controls, incorrect colors, misleading sample data, and sensitive information. Captures are not automated visual-baseline approval, and pixel identity is only expected with the same browser/platform.
 
+   The publisher lists updated screenshots and suppressed captures separately. It keeps the existing PNG when dimensions and alpha values match and every red, green, and blue channel differs by at most 3 out of 255 at every pixel. A larger difference at even one pixel publishes the new capture. The review gate still checks the exact files on disk.
+
 3. Validate and build the guide, then list the review queue:
 
    ```sh

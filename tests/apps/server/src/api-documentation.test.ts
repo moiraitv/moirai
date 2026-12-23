@@ -191,6 +191,7 @@ const EXPECTED_HTTP_OPERATIONS = [
 	'inspectProgram',
 	'getExternalMediaSource',
 	'detectExternalMediaDuration',
+	'listExternalSourceHealth',
 	'listExternalResolvers',
 	'getExternalResolver',
 	'createExternalResolver',

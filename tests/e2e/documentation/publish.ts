@@ -1,6 +1,10 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
+
+/** Largest difference allowed in each 8-bit color channel of every pixel. */
+export const SCREENSHOT_RGB_TOLERANCE = 3;
 
 /** Complete authored screenshot inventory; partial captures must never be published. */
 export const screenshotNames = [
@@ -108,14 +112,62 @@ export const screenshotNames = [
 	'templates.png',
 ] as const;
 
-/** Validate the entire stage before replacing any checked-in screenshot. */
-export async function publishScreenshots(stage: string, destination: string): Promise<void> {
-	const files = await Promise.all(screenshotNames.map(async (name) => ({ name, bytes: await readFile(path.join(stage, name)) })));
-	for (const { name, bytes } of files) {
+/** Normalize RGB and RGBA captures to the same four 8-bit channels. */
+function decodeScreenshot(bytes: Buffer) {
+	return sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+}
+
+/** Ignore encoding noise while retaining even a single changed alpha value or distinct pixel. */
+async function equivalentScreenshots(previous: Buffer, capture: Buffer): Promise<boolean> {
+	const [before, after] = await Promise.all([decodeScreenshot(previous), decodeScreenshot(capture)]);
+	if (before.info.width !== after.info.width || before.info.height !== after.info.height) {
+		return false;
+	}
+
+	for (let index = 0; index < before.data.length; index++) {
+		const tolerance = index % 4 === 3 ? 0 : SCREENSHOT_RGB_TOLERANCE;
+		if (Math.abs(before.data[index]! - after.data[index]!) > tolerance) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** Check the entire stage one image pair at a time before replacing any guide files. */
+export async function publishScreenshots(stage: string, destination: string) {
+	const changes = new Map<string, Buffer>();
+	const suppressed: string[] = [];
+	for (const name of screenshotNames) {
+		const capture = await readFile(path.join(stage, name));
+		const previous = await readFile(path.join(destination, name)).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'ENOENT') {
+				throw error;
+			}
+			return undefined;
+		});
+		if (previous?.equals(capture)) {
+			continue;
+		}
+
+		if (previous && await equivalentScreenshots(previous, capture)) {
+			suppressed.push(name);
+		}
+		else {
+			changes.set(name, capture);
+		}
+	}
+
+	// Keep the original bytes for equivalent images so small differences cannot accumulate.
+	for (const [name, bytes] of changes) {
 		await writeFile(path.join(destination, name), bytes);
 	}
+	return { published: [...changes.keys()], suppressed };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	await publishScreenshots(path.resolve('test-results/docs-screenshots'), path.resolve('apps/docs/src/public/screenshots'));
+	const stage = path.resolve('test-results/docs-screenshots');
+	const destination = path.resolve('apps/docs/src/public/screenshots');
+	const { published, suppressed } = await publishScreenshots(stage, destination);
+	console.log(`Published ${published.length} screenshots: ${published.join(', ') || 'none'}`);
+	console.log(`Suppressed ${suppressed.length} equivalent captures: ${suppressed.join(', ') || 'none'}`);
 }
